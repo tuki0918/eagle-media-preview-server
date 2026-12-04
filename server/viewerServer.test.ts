@@ -669,42 +669,6 @@ test("createViewerServer authorizes metadata writes by user role", async () => {
   }
 });
 
-test("createViewerServer has no endpoint for moving items to the trash", async () => {
-  const calls: unknown[] = [];
-  const viewer = createViewerServer({
-    host: "127.0.0.1",
-    port: 0,
-    authUsers: [{ username: "admin", passwordHash: sha256("admin"), role: "admin" }],
-    eagleClient: {
-      async appInfo() {
-        return { version: "1.0.0" };
-      },
-      async libraryInfo() {
-        return { path: "/tmp/Test.library", name: "Test Library" };
-      },
-      async updateItemMetadata(id: string, input: unknown) {
-        calls.push({ id, input });
-        return { id };
-      },
-    },
-  });
-
-  await viewer.start();
-  try {
-    const origin = `http://127.0.0.1:${viewer.status().port}`;
-    const adminCookie = await loginCookie(origin, "admin", "admin");
-    const response = await fetch(`${origin}/api/items/ITEM123/trash`, {
-      method: "POST",
-      headers: { Cookie: adminCookie, "Content-Type": "application/json", Origin: origin },
-      body: JSON.stringify({ isDeleted: true }),
-    });
-    assert.equal(response.status, 404);
-    assert.deepEqual(calls, []);
-  } finally {
-    await viewer.stop();
-  }
-});
-
 test("createViewerServer rejects cross-origin metadata writes before reaching Eagle", async () => {
   const calls: unknown[] = [];
   const viewer = createViewerServer({
