@@ -24,7 +24,7 @@ Goals:
 
 Non-goals:
 
-- **No writes.** No upload, rating, tag, folder, or trash edits in standalone mode. Eagle keeps its library in memory and writes it back, so a second writer would lose edits or corrupt the library. Write features stay with the plugin.
+- **No writes.** No upload, rating, tag, or folder edits in standalone mode. Eagle keeps its library in memory and writes it back, so a second writer would lose edits or corrupt the library. Write features stay with the plugin.
 - No thumbnail generation. Items get the thumbnails Eagle made; an item without one shows the file itself or a type icon, as the viewer already does for `noThumbnail` items.
 - Not a replacement for the plugin. The plugin stays the default way to run the server; standalone is a second way to run the same server.
 
@@ -81,7 +81,6 @@ interface LibraryBackend {
     addItemFromPath(input: AddItemFromPathInput): Promise<unknown>;
     updateItemStar(id: string, star: unknown): Promise<unknown>;
     updateItemMetadata(id: string, input: UpdateMetadataInput): Promise<unknown>;
-    updateItemTrash(id: string, isDeleted: boolean): Promise<unknown>;
   };
 
   dispose(): Promise<void>;

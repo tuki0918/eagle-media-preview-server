@@ -250,9 +250,9 @@ test("public viewer exposes sign out when authenticated", async () => {
   assert.match(app, /async function savePreviewMetadata\([\s\S]*handleAuthError\(error\);/);
   assert.match(app, /showLogin\(\);/);
   assert.match(types, /export interface AuthStatusPermissions extends Partial<ViewerPermissions>/);
-  assert.match(types, /manageLibrary: boolean;/);
+  assert.doesNotMatch(types, /manageLibrary/);
   assert.match(types, /permissions\?: AuthStatusPermissions;/);
-  assert.match(app, /manageLibrary: Boolean\(value\?\.manageLibrary\)/);
+  assert.doesNotMatch(app, /manageLibrary/);
 
   setLoginConnectState({
     authenticated: false,
@@ -562,7 +562,7 @@ test("public UI exposes direct original file URLs for each media item", async ()
   const html = await readAppSources();
   const app = await readViewerSources();
   const directFileUrlSource = app.match(/function directFileUrl\(item[^)]*\) \{[\s\S]*?\n\}/)?.[0] || "";
-  const actions = renderToStaticMarkup(createElement(PreviewActions, { canManageLibrary: true, item: { id: "item 1" } }));
+  const actions = renderToStaticMarkup(createElement(PreviewActions, { canEditMetadata: true, item: { id: "item 1" } }));
   const nonAdminActions = renderToStaticMarkup(createElement(PreviewActions, { item: { id: "item 1" } }));
 
   assert.doesNotMatch(html, /class="direct-file-link"/);
@@ -849,7 +849,7 @@ test("public preview info uses chip lists and a full-width open file CTA", async
   assert.match(html, /<div id="previewDetails" className="preview-details grid gap-6">/);
   assert.match(html, /\{previewInfoState \? <PreviewDetailsPanel key=\{String\(previewInfoState\.item\.id \|\| ""\)\} \{\.\.\.previewInfoState\} \/> : null\}/);
   assert.match(html, /<div id="previewActions" className="preview-info-actions/);
-  assert.match(html, /<PreviewActions key=\{String\(previewInfoState\.item\.id \|\| ""\)\} canEditMetadata=\{previewInfoState\.canEditMetadata\} canManageLibrary=\{previewInfoState\.canManageLibrary\}/);
+  assert.match(html, /<PreviewActions key=\{String\(previewInfoState\.item\.id \|\| ""\)\} canEditMetadata=\{previewInfoState\.canEditMetadata\} item=\{previewInfoState\.item\} \/>/);
   assert.match(html, /const previewDetailsSectionClassName =[\s\S]*gap-6/);
   assert.doesNotMatch(css, /\.preview-detail-row-divider\s*\{/);
   assert.match(html, /preview-rating-section flex min-h-12/);

@@ -1315,7 +1315,7 @@ describe("ViewerAppShell", () => {
       await act(async () => { footerButton("Done").click(); });
       expect(getItemActionsVisible()).toBe(false);
       expect(dom.window.localStorage.getItem("eagleShowItemActions")).toBe("false");
-      expect(renderToStaticMarkup(<PreviewActions canManageLibrary item={{ id: "item-1" }} />)).toBe("");
+      expect(renderToStaticMarkup(<PreviewActions item={{ id: "item-1" }} />)).toBe("");
       expect(renderToStaticMarkup(<PreviewInfoActions />)).toBe("");
       const openPreferences = async () => {
         await act(async () => { account?.click(); });
@@ -1730,9 +1730,8 @@ describe("ViewerAppShell", () => {
         onSaveMetadata={async (_item, patch) => patch}
       />,
     );
-    const actions = renderToStaticMarkup(<PreviewActions canManageLibrary item={{ id: "item-1" }} onToggleTrash={async () => {}} />);
-    const deletedActions = renderToStaticMarkup(<PreviewActions canManageLibrary item={{ id: "item-1", isDeleted: true }} onToggleTrash={async () => {}} />);
-    const editorActions = renderToStaticMarkup(<PreviewActions canEditMetadata item={{ id: "item-1" }} onToggleTrash={async () => {}} />);
+    const actions = renderToStaticMarkup(<PreviewActions item={{ id: "item-1" }} />);
+    const editorActions = renderToStaticMarkup(<PreviewActions canEditMetadata item={{ id: "item-1" }} />);
     const nonAdminActions = renderToStaticMarkup(<PreviewActions item={{ id: "item-1" }} />);
 
     expect(details).toContain("preview-details-section");
@@ -1752,7 +1751,6 @@ describe("ViewerAppShell", () => {
     expect(actions).toContain("More actions");
     expect(actions).toContain("lucide-ellipsis");
     expect(actions).not.toContain("Move to trash");
-    expect(deletedActions).toContain("preview-admin-menu-trigger");
     expect(editorActions).toContain("Open file");
     expect(editorActions).toContain("direct-file-link");
     expect(editorActions).toContain("preview-admin-menu-trigger");
@@ -1764,10 +1762,9 @@ describe("ViewerAppShell", () => {
   });
 
   test.each([
-    { role: "admin", canManageLibrary: true, trashVisible: true },
-    { role: "editor", canManageLibrary: false, trashVisible: false },
-    { role: "viewer", canManageLibrary: false, trashVisible: false },
-  ])("opens preview actions menu from the ellipsis button for $role", async ({ canManageLibrary, trashVisible }) => {
+    { role: "editor", canEditMetadata: true },
+    { role: "viewer", canEditMetadata: false },
+  ])("opens preview actions menu from the ellipsis button for $role", async ({ canEditMetadata }) => {
     const dom = new JSDOM("<!doctype html><div id=\"root\"></div>", { url: "http://localhost/" });
     const testGlobal = globalThis as typeof globalThis & {
       IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -1791,7 +1788,7 @@ describe("ViewerAppShell", () => {
       root = createRoot(container);
 
       await act(async () => {
-        root?.render(<PreviewActions canManageLibrary={canManageLibrary} item={{ id: "item-1" }} onToggleTrash={async () => {}} />);
+        root?.render(<PreviewActions canEditMetadata={canEditMetadata} item={{ id: "item-1" }} />);
       });
 
       const menuButton = container.querySelector(".preview-admin-menu-trigger");
@@ -1808,16 +1805,9 @@ describe("ViewerAppShell", () => {
       const shareButton = menu?.querySelector(".preview-share-action");
       if (!(shareButton instanceof dom.window.HTMLButtonElement)) throw new Error("Missing share action");
       expect(shareButton.disabled).toBe(false);
-      if (trashVisible) {
-        expect(menu?.textContent).toContain("Move to trash");
-        // A separator sits between Share and the destructive trash action.
-        const separator = menu?.querySelector('[role="separator"]');
-        expect(separator?.previousElementSibling).toBe(shareButton);
-        expect(separator?.nextElementSibling?.classList.contains("preview-trash-action")).toBe(true);
-      } else {
-        expect(menu?.querySelector(".preview-trash-action")).toBeNull();
-        expect(menu?.querySelector('[role="separator"]')).toBeNull();
-      }
+      // Moving to the trash was removed: Share is the only action, for every role.
+      expect(menu?.textContent).not.toContain("trash");
+      expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
     } finally {
       await act(async () => {
         root?.unmount();

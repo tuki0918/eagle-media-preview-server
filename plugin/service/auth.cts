@@ -81,11 +81,6 @@ function hasRatingWriteAccess(req: AuthenticatedRequest, auth: AuthContext) {
   return !auth.readOnly && rolePermissions(user?.role).writeRating;
 }
 
-function hasAdminAccess(req: AuthenticatedRequest, auth: AuthContext) {
-  const user = authenticatedUser(req, auth);
-  return !auth.readOnly && rolePermissions(user?.role).manageLibrary;
-}
-
 function hasUploadAccess(req: AuthenticatedRequest, auth: AuthContext) {
   return !auth.readOnly && canUserUpload(authenticatedUser(req, auth));
 }
@@ -195,7 +190,6 @@ function permissionsForUser(user: AuthSession | AuthUser | null, { authenticated
   const read = authenticated;
   const roleAccess = rolePermissions(user?.role);
   return {
-    manageLibrary: !readOnly && roleAccess.manageLibrary,
     read,
     upload: !readOnly && canUserUpload(user),
     writeMetadata: !readOnly && roleAccess.writeMetadata,
@@ -208,11 +202,9 @@ function canUserUpload(user: AuthSession | AuthUser | null) {
 }
 
 function rolePermissions(role: UserRole | undefined) {
-  const manageLibrary = role === "admin";
   const writeMetadata = role === "admin" || role === "editor";
   const writeRating = writeMetadata;
   return {
-    manageLibrary,
     writeMetadata,
     writeRating,
   };
@@ -328,7 +320,6 @@ module.exports = {
   authStatusResponse,
   authenticatedUser,
   findPasswordUser,
-  hasAdminAccess,
   hasUploadAccess,
   hasMetadataWriteAccess,
   hasRatingWriteAccess,

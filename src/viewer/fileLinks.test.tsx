@@ -40,9 +40,9 @@ test.each([[true, false], [false, true]])("standalone apps disable direct file v
   expect(html).not.toContain("Unavailable in PWA");
   expect(html).not.toContain("href=");
   expect(html).not.toContain("Download file");
-  const adminHtml = renderToStaticMarkup(<PreviewActions canManageLibrary item={{ id: "item 1" }} />);
-  expect(adminHtml).toMatch(/<button[^>]*disabled=""/);
-  expect(adminHtml).toContain("Open file");
-  expect(adminHtml).toContain("More actions");
-  expect(adminHtml).toMatch(/<button(?![^>]*\sdisabled=)[^>]*aria-label="More actions"/);
+  const editorHtml = renderToStaticMarkup(<PreviewActions canEditMetadata item={{ id: "item 1" }} />);
+  expect(editorHtml).toMatch(/<button[^>]*disabled=""/);
+  expect(editorHtml).toContain("Open file");
+  expect(editorHtml).toContain("More actions");
+  expect(editorHtml).toMatch(/<button(?![^>]*\sdisabled=)[^>]*aria-label="More actions"/);
 });

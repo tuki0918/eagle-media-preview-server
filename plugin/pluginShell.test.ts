@@ -1404,7 +1404,6 @@ test("plugin server caches authenticated users per request", async () => {
   assert.match(authSource, /function rolePermissions\(role\)/);
   assert.match(authSource, /return !auth\.readOnly && rolePermissions\(user\?\.role\)\.writeMetadata;/);
   assert.match(authSource, /return !auth\.readOnly && rolePermissions\(user\?\.role\)\.writeRating;/);
-  assert.match(authSource, /return !auth\.readOnly && rolePermissions\(user\?\.role\)\.manageLibrary;/);
   assert.match(authSource, /const roleAccess = rolePermissions\(user\?\.role\);/);
   assert.doesNotMatch(authSource, /\^Basic\\s\+\/i/);
   assert.doesNotMatch(serverSource, /WWW-Authenticate/);
@@ -1465,7 +1464,7 @@ test("plugin server caches authenticated users per request", async () => {
   assert.doesNotMatch(authSource, /function canRoleEditMetadata/);
   assert.doesNotMatch(authSource, /const writeMetadata = Boolean\(user && canRoleEditMetadata\(user\.role\)\)/);
   assert.doesNotMatch(authSource, /writeRating: roleAccess\.writeMetadata/);
-  assert.doesNotMatch(authSource, /const manageLibrary = user\?\.role === "admin"/);
+  assert.doesNotMatch(authSource, /manageLibrary/);
 });
 
 test("plugin server serves text and markdown media as inline raw text", async () => {

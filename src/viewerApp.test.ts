@@ -187,7 +187,7 @@ describe("viewer app data refresh", () => {
         return jsonResponse({
           authenticated: true,
           required: false,
-          permissions: { manageLibrary: true, read: true, writeMetadata: true, writeRating: true },
+          permissions: { read: true, writeMetadata: true, writeRating: true },
         });
       }
       if (url === "/api/connect" && options?.method === "POST") {

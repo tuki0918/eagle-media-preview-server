@@ -21,7 +21,6 @@ const {
   authenticatedUser,
   expiredAuthSessionCookies,
   findPasswordUser,
-  hasAdminAccess,
   hasUploadAccess,
   hasMetadataWriteAccess,
   hasRatingWriteAccess,
@@ -116,7 +115,6 @@ const INVALID_LOGIN_MESSAGE = "Invalid username or password";
 const LOGIN_RATE_LIMIT_MESSAGE = "Too many failed login attempts. Try again later.";
 const RATING_WRITE_FORBIDDEN_MESSAGE = "Rating editing is not allowed for this viewer";
 const METADATA_WRITE_FORBIDDEN_MESSAGE = "Metadata editing is not allowed for this viewer";
-const ADMIN_WRITE_FORBIDDEN_MESSAGE = "Admin actions are not allowed for this viewer";
 const UPLOAD_FORBIDDEN_MESSAGE = "Uploading is not allowed for this viewer";
 const LIBRARY_NOT_SHARED_MESSAGE = "The library open in Eagle is not shared";
 const READ_ONLY_MESSAGE = "This server can't change the library";
@@ -210,17 +208,16 @@ interface EagleClient {
   tagOverview(): Promise<{ groups: unknown[]; starred: unknown[]; tags: unknown[] }>;
   updateItemMetadata(id: string, input: { folders?: unknown; tags?: unknown }): Promise<EagleItem>;
   updateItemStar(id: string, star: unknown): Promise<EagleItem>;
-  updateItemTrash(id: string, isDeleted: boolean): Promise<EagleItem>;
 }
 
 // Where every request reads the library from (libraryBackend.cts). `write` is absent on a read-only
 // backend, and every write is then refused.
-interface LibraryBackend extends Omit<EagleClient, "addItemFromPath" | "updateItemMetadata" | "updateItemStar" | "updateItemTrash"> {
+interface LibraryBackend extends Omit<EagleClient, "addItemFromPath" | "updateItemMetadata" | "updateItemStar"> {
   readonly kind: string;
   clearLibraryInfo?: () => void;
   lastLibraryInfo?: () => unknown;
   libraryInfo(): Promise<EagleLibraryInfo>;
-  write?: Pick<EagleClient, "addItemFromPath" | "updateItemMetadata" | "updateItemStar" | "updateItemTrash">;
+  write?: Pick<EagleClient, "addItemFromPath" | "updateItemMetadata" | "updateItemStar">;
   /** A backend that keeps every item in memory sorts by itself; otherwise Advanced Sort builds an index. */
   sortIndexes?: SortIndexManager;
   /** False for an item whose file must not be served (in the trash, or in a locked folder). */
@@ -1348,34 +1345,6 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
     return;
   }
 
-  const trashMatch = url.pathname.match(/^\/api\/items\/([^/]+)\/trash$/);
-  if (trashMatch) {
-    if (req.method !== "POST") {
-      sendMethodNotAllowed(res, ["POST"]);
-      return;
-    }
-    const write = writableBackend(session, res);
-    if (!write) return;
-    if (!hasAdminAccess(req, auth)) {
-      sendJson(res, 403, { error: ADMIN_WRITE_FORBIDDEN_MESSAGE });
-      return;
-    }
-    const itemId = decodeURIComponent(trashMatch[1]);
-    const body = await readJson(req);
-    if (typeof body.isDeleted !== "boolean") {
-      throw new HttpError(400, "isDeleted must be a boolean");
-    }
-    editedItems.set(res, { event: body.isDeleted ? "trash" : "restore" });
-    await confirmLibraryBeforeWrite(res);
-    const sortIndex = sortIndexFor(session, sortIndexes);
-    const item = await write.updateItemTrash(itemId, body.isDeleted);
-    const isDeleted = typeof item.isDeleted === "boolean" ? item.isDeleted : body.isDeleted;
-    sortIndex?.noteItem({ id: itemId, isDeleted });
-    dropItemTypeScans(session);
-    sendJson(res, 200, { id: item.id || itemId, isDeleted });
-    return;
-  }
-
   if (url.pathname === UPLOAD_PATH) {
     if (req.method !== "POST") {
       sendMethodNotAllowed(res, ["POST"]);
@@ -1629,10 +1598,10 @@ function logAccess(accessLog: AccessLogRecorder, req: IncomingMessage, res: Serv
     accessLog.record({ ...base, type: "edit", event: "upload", ext: noted?.ext || undefined, itemId: noted?.itemId, path: pathname, size: noted?.size });
     return;
   }
-  const edit = pathname.match(/^\/api\/items\/([^/]+)\/(star|metadata|trash)$/);
+  const edit = pathname.match(/^\/api\/items\/([^/]+)\/(star|metadata)$/);
   if (edit) {
     const noted = editedItems.get(res);
-    accessLog.record({ ...base, type: "edit", event: noted?.event || edit[2], fields: noted?.fields, itemId: safeDecode(edit[1]), path: pathname });
+    accessLog.record({ ...base, type: "edit", event: edit[2], fields: noted?.fields, itemId: safeDecode(edit[1]), path: pathname });
     return;
   }
   // Browsing itself isn't kept, only that this device is connected. A failure is kept for working
@@ -1908,7 +1877,7 @@ function normalizeStar(value: unknown) {
 }
 
 // What an edit request changed, for the access log: the field names, never their values.
-const editedItems = new WeakMap<ServerResponse, { event?: string; ext?: string; fields?: string[]; itemId?: string; size?: number }>();
+const editedItems = new WeakMap<ServerResponse, { ext?: string; fields?: string[]; itemId?: string; size?: number }>();
 
 function sendLibraryNotShared(res: ServerResponse) {
   sendJson(res, 503, { error: LIBRARY_NOT_SHARED_MESSAGE, code: "LIBRARY_NOT_SHARED" });

@@ -136,9 +136,7 @@ Use this tab to choose which users can sign in to the viewer. To let other devic
 - Viewer: browse and preview media
 - Editor: edit rating, tags, and categories from the preview panel
 - Editor + Upload: everything an Editor can do, plus uploading files
-- Admin: everything an Editor can do, including uploads, plus:
-  - Move items to Eagle's trash and restore them. Files are not permanently deleted.
-  - Open every shared library, including libraries limited to selected users
+- Admin: everything an Editor can do, including uploads, plus opening every shared library, including libraries limited to selected users
 
 Authentication is optional. When password protection is enabled, browser access uses the built-in login screen and cookie-based sessions. Sessions expire after the configured session duration, 7 days by default.
 
@@ -235,7 +233,7 @@ The standalone server lets the viewer browse Eagle libraries **without Eagle run
 <details>
 <summary><strong>Overview and usage</strong></summary>
 
-- **Read only.** Starring, editing, uploading, and moving to the trash need the plugin in Eagle.
+- **Read only.** Starring, editing, and uploading need the plugin in Eagle.
 - **Same users and address as the plugin.** It uses the plugin's `settings.json` for users, sign-in, HTTPS, port, and hostname. Use the optional management panel to edit those settings. A server whose port is in use, by the running plugin for example, is skipped.
 - **Limits.** Smart folders aren't shown, each start reads the whole library (about 16 s per 300,000 items), and it runs with Node.js from this repository; there's no app or installer yet.
 

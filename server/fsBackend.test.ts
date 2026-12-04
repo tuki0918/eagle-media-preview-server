@@ -208,7 +208,7 @@ test("the viewer server browses, sorts, and serves files from it, and never serv
     const origin = `http://127.0.0.1:${viewer.status().port}`;
     const health = await (await fetch(`${origin}/api/health`)).json();
     assert.equal(health.library.name, "Test");
-    assert.deepEqual(health.permissions, { manageLibrary: false, read: true, upload: false, writeMetadata: false, writeRating: false });
+    assert.deepEqual(health.permissions, { read: true, upload: false, writeMetadata: false, writeRating: false });
     const headers = { "X-Library-Id": health.library.id };
     const connect = await (await fetch(`${origin}/api/connect`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", Origin: origin }, body: "{}" })).json();
     assert.equal(connect.features.sort, true);

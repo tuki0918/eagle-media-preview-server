@@ -78,7 +78,7 @@ test("a read-only server says so under the library name and in the account menu"
     try {
       expect(container.querySelector("#readOnlyBadge")?.textContent).toBe("Read only");
       await act(async () => { container.querySelector<HTMLButtonElement>("#authAccountLabel")!.click(); });
-      expect(container.querySelector("#readOnlyNotice")?.textContent).toContain("ratings, tags, trash, and uploads are turned off for every account");
+      expect(container.querySelector("#readOnlyNotice")?.textContent).toContain("ratings, tags, and uploads are turned off for every account");
     } finally {
       await act(async () => { setServerReadOnly(false); });
     }

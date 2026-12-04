@@ -227,7 +227,6 @@ test("createViewerServer starts and stops without the CLI entrypoint", async () 
     sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
     user: null,
     permissions: {
-      manageLibrary: false,
       upload: false,
       read: true,
       writeMetadata: false,
@@ -263,7 +262,6 @@ test("createViewerServer starts and stops without the CLI entrypoint", async () 
     sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
     user: null,
     permissions: {
-      manageLibrary: false,
       upload: false,
       read: true,
       writeMetadata: false,
@@ -282,7 +280,6 @@ test("createViewerServer starts and stops without the CLI entrypoint", async () 
     sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
     user: null,
     permissions: {
-      manageLibrary: false,
       upload: false,
       read: true,
       writeMetadata: false,
@@ -493,7 +490,6 @@ test("createViewerServer allows metadata writes when editing is enabled for an a
         username: "eagle",
       },
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: true,
         writeMetadata: true,
@@ -614,7 +610,6 @@ test("createViewerServer authorizes metadata writes by user role", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: { username: "reader", role: "viewer" },
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: true,
         writeMetadata: false,
@@ -674,15 +669,12 @@ test("createViewerServer authorizes metadata writes by user role", async () => {
   }
 });
 
-test("createViewerServer allows trash updates only for admins", async () => {
+test("createViewerServer has no endpoint for moving items to the trash", async () => {
   const calls: unknown[] = [];
   const viewer = createViewerServer({
     host: "127.0.0.1",
     port: 0,
-    authUsers: [
-      { username: "ed", passwordHash: sha256("edit"), role: "editor" },
-      { username: "admin", passwordHash: sha256("admin"), role: "admin" },
-    ],
+    authUsers: [{ username: "admin", passwordHash: sha256("admin"), role: "admin" }],
     eagleClient: {
       async appInfo() {
         return { version: "1.0.0" };
@@ -690,43 +682,24 @@ test("createViewerServer allows trash updates only for admins", async () => {
       async libraryInfo() {
         return { path: "/tmp/Test.library", name: "Test Library" };
       },
-      async updateItemTrash(id: string, isDeleted: boolean) {
-        calls.push({ id, isDeleted });
-        return { id, isDeleted };
+      async updateItemMetadata(id: string, input: unknown) {
+        calls.push({ id, input });
+        return { id };
       },
     },
   });
 
   await viewer.start();
   try {
-    const status = viewer.status();
-    const origin = `http://127.0.0.1:${status.port}`;
-    const editorCookie = await loginCookie(origin, "ed", "edit");
+    const origin = `http://127.0.0.1:${viewer.status().port}`;
     const adminCookie = await loginCookie(origin, "admin", "admin");
-
-    const denied = await fetch(`${origin}/api/items/ITEM123/trash`, {
+    const response = await fetch(`${origin}/api/items/ITEM123/trash`, {
       method: "POST",
-      headers: {
-        Cookie: editorCookie,
-        "Content-Type": "application/json",
-        Origin: origin,
-      },
+      headers: { Cookie: adminCookie, "Content-Type": "application/json", Origin: origin },
       body: JSON.stringify({ isDeleted: true }),
     });
-    assert.equal(denied.status, 403);
-
-    const allowed = await fetch(`${origin}/api/items/ITEM123/trash`, {
-      method: "POST",
-      headers: {
-        Cookie: adminCookie,
-        "Content-Type": "application/json",
-        Origin: origin,
-      },
-      body: JSON.stringify({ isDeleted: true }),
-    });
-    assert.equal(allowed.status, 200);
-    assert.deepEqual(await allowed.json(), { id: "ITEM123", isDeleted: true });
-    assert.deepEqual(calls, [{ id: "ITEM123", isDeleted: true }]);
+    assert.equal(response.status, 404);
+    assert.deepEqual(calls, []);
   } finally {
     await viewer.stop();
   }
@@ -1075,7 +1048,6 @@ test("createViewerServer logs out cookie sessions", async () => {
         username: "eagle",
       },
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: true,
         writeMetadata: false,
@@ -1095,7 +1067,6 @@ test("createViewerServer logs out cookie sessions", async () => {
         username: "eagle",
       },
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: true,
         writeMetadata: false,
@@ -1114,7 +1085,6 @@ test("createViewerServer logs out cookie sessions", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: null,
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: false,
         writeMetadata: false,
@@ -1136,7 +1106,6 @@ test("createViewerServer logs out cookie sessions", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: null,
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: false,
         writeMetadata: false,
@@ -1156,7 +1125,6 @@ test("createViewerServer logs out cookie sessions", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: null,
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: false,
         writeMetadata: false,
@@ -1174,7 +1142,6 @@ test("createViewerServer logs out cookie sessions", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: null,
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: false,
         writeMetadata: false,
@@ -1389,7 +1356,6 @@ test("createViewerServer accepts signed session cookies after restart and invali
         username: "eagle",
       },
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: true,
         writeMetadata: false,
@@ -1637,7 +1603,6 @@ test("createViewerServer expires cookie sessions server side", async () => {
       sessionMaxAgeSeconds: 7 * 24 * 60 * 60,
       user: null,
       permissions: {
-        manageLibrary: false,
         upload: false,
         read: false,
         writeMetadata: false,
@@ -3985,9 +3950,6 @@ test("createViewerServer logs which fields an edit touched and the library, with
         tags = patch.tags;
         return { id: "ITEM1", ...patch };
       },
-      async updateItemTrash(_id: string, isDeleted: boolean) {
-        return { id: "ITEM1", isDeleted };
-      },
       async folders() {
         if (folderFailure) throw new Error("Eagle is not answering");
         return [];
@@ -4006,16 +3968,12 @@ test("createViewerServer logs which fields an edit touched and the library, with
     assert.equal((await post("metadata", { tags: ["a", "secret-tag"] })).status, 200);
     assert.equal((await post("metadata", { tags: ["b"], folders: ["F2"] })).status, 200);
     assert.equal(itemLookups, 0);
-    assert.equal((await post("trash", { isDeleted: true })).status, 200);
-    assert.equal((await post("trash", { isDeleted: false })).status, 200);
     await new Promise((resolveWait) => setTimeout(resolveWait, 20));
     const edits = entries.filter((entry) => entry.type === "edit");
     assert.deepEqual(edits.map((entry) => [entry.event, entry.fields]), [
       ["star", ["rating"]],
       ["metadata", ["tags"]],
       ["metadata", ["tags", "folders"]],
-      ["trash", undefined],
-      ["restore", undefined],
     ]);
     assert.ok(edits.every((entry) => entry.libraryId === health.library.id && entry.itemId === "ITEM1"));
     assert.equal(JSON.stringify(edits).includes("secret-tag"), false);
@@ -5742,10 +5700,6 @@ test("a read-only backend grants no write permissions, refuses every write befor
         writes.push("metadata");
         return {};
       },
-      async updateItemTrash() {
-        writes.push("trash");
-        return {};
-      },
       async addItemFromPath() {
         writes.push("upload");
         return {};
@@ -5764,7 +5718,7 @@ test("a read-only backend grants no write permissions, refuses every write befor
   try {
     const origin = `http://127.0.0.1:${viewer.status().port}`;
     const cookie = await loginCookie(origin, "admin", "admin");
-    const readOnlyPermissions = { manageLibrary: false, read: true, upload: false, writeMetadata: false, writeRating: false };
+    const readOnlyPermissions = { read: true, upload: false, writeMetadata: false, writeRating: false };
     const authStatus = await fetch(`${origin}/api/auth/status`, { headers: { Cookie: cookie } });
     assert.deepEqual((await authStatus.json()).permissions, readOnlyPermissions);
     const health = await (await fetch(`${origin}/api/health`, { headers: { Cookie: cookie } })).json();
@@ -5786,7 +5740,6 @@ test("a read-only backend grants no write permissions, refuses every write befor
     for (const response of [
       await post("/api/items/ITEM1/star", JSON.stringify({ star: 3 })),
       await post("/api/items/ITEM1/metadata", JSON.stringify({ tags: ["a"] })),
-      await post("/api/items/ITEM1/trash", JSON.stringify({ isDeleted: true })),
       await post(`/api/uploads?${new URLSearchParams({ name: "new.png" })}`, "image-bytes", "application/octet-stream"),
     ]) {
       assert.equal(response.status, 403);

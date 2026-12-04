@@ -22,7 +22,6 @@ interface EagleApiClient {
   addItemFromPath(input: unknown): Promise<unknown>;
   updateItemStar(id: string, star: unknown): Promise<unknown>;
   updateItemMetadata(id: string, input: unknown): Promise<unknown>;
-  updateItemTrash(id: string, isDeleted: boolean): Promise<unknown>;
 }
 
 interface EagleApiBackendOptions {
@@ -63,7 +62,6 @@ function createEagleApiBackend({ client, libraryInfoTtlMs }: EagleApiBackendOpti
       addItemFromPath: (input: unknown) => client.addItemFromPath(input),
       updateItemStar: (id: string, star: unknown) => client.updateItemStar(id, star),
       updateItemMetadata: (id: string, input: unknown) => client.updateItemMetadata(id, input),
-      updateItemTrash: (id: string, isDeleted: boolean) => client.updateItemTrash(id, isDeleted),
     },
   };
 }

@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** Admins can no longer move items to Eagle's trash or restore them from the viewer. The "Move to trash" and "Restore from trash" actions are gone from the preview's More actions menu, and the server no longer answers `POST /api/items/:id/trash` (it returns `404`). Move and restore items in the Eagle app instead.
+
 ## [0.8.1] - 2026-11-26
 
 ### Added

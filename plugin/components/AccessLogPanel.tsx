@@ -88,6 +88,7 @@ const EVENT_LABELS: Record<string, string> = {
   log_cleared: "Cleared log",
   logout: "Signed out",
   metadata: "Edited metadata",
+  // Moving to the trash was removed from the viewer; kept so entries already in the log still read well.
   restore: "Restored from trash",
   server_start: "Server started",
   server_start_failed: "Server failed to start",

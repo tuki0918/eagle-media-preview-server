@@ -406,7 +406,6 @@ async function loadAuthStatus() {
 
 function defaultPermissions(read = true): ViewerPermissions {
   return {
-    manageLibrary: false,
     read,
     upload: false,
     writeMetadata: false,
@@ -417,7 +416,6 @@ function defaultPermissions(read = true): ViewerPermissions {
 function normalizePermissions(value: AuthStatusResponse["permissions"], readFallback = true): ViewerPermissions {
   return {
     ...defaultPermissions(readFallback),
-    manageLibrary: Boolean(value?.manageLibrary),
     read: Boolean(value?.read ?? readFallback),
     upload: Boolean(value?.upload),
     writeMetadata: Boolean(value?.writeMetadata),
@@ -1599,47 +1597,11 @@ function renderPreviewDetails(item: EagleItem) {
     item,
     detailRows: previewDetailRows(item),
     canEditMetadata: state.permissions.writeMetadata,
-    canManageLibrary: state.permissions.manageLibrary,
     folders: state.folders,
     onTagSuggestions: tagSuggestionItems,
     onFolderSuggestions: folderSuggestionItems,
     onSaveMetadata: savePreviewMetadata,
-    onToggleTrash: setItemTrash,
   });
-}
-
-async function setItemTrash(item: EagleItem, isDeleted: boolean) {
-  if (!state.permissions.manageLibrary) {
-    throw new Error("Admin actions are not allowed for this viewer");
-  }
-  const itemId = String(item.id || "");
-  if (!itemId) return;
-  const previous = Boolean(item.isDeleted);
-  item.isDeleted = isDeleted;
-  updateItemInState(itemId, { isDeleted });
-  render();
-  if (isCurrentPreviewItem(itemId)) renderPreviewDetails(item);
-  try {
-    const data = await postJson<{ isDeleted?: unknown }>(`/api/items/${encodeURIComponent(itemId)}/trash`, { isDeleted });
-    const savedIsDeleted = typeof data.isDeleted === "boolean" ? data.isDeleted : isDeleted;
-    item.isDeleted = savedIsDeleted;
-    updateItemInState(itemId, { isDeleted: savedIsDeleted });
-    forgetItemTypes();
-    showSuccessToast(savedIsDeleted ? "Moved to trash" : "Restored from trash", {
-      description: savedIsDeleted ? "Item was moved to trash." : "Item was restored from trash.",
-    });
-  } catch (error) {
-    item.isDeleted = previous;
-    updateItemInState(itemId, { isDeleted: previous });
-    if (handleAuthError(error)) return;
-    showErrorToast(isDeleted ? "Unable to move to trash" : "Unable to restore from trash", {
-      description: errorMessage(error),
-    });
-    throw error;
-  } finally {
-    render();
-    if (isCurrentPreviewItem(itemId)) renderPreviewDetails(item);
-  }
 }
 
 async function savePreviewMetadata(item: EagleItem, { tags, folders }: { tags: string[]; folders: string[] }, field: "tags" | "folders") {

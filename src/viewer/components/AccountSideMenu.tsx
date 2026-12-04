@@ -1153,7 +1153,7 @@ function AccountDropdown({
             {readOnly ? (
               <p id="readOnlyNotice" className="m-0 mb-1.5 flex gap-2 rounded-lg bg-muted px-2.5 py-2 text-xs leading-snug text-muted-foreground [&_svg]:mt-px [&_svg]:size-3.5 [&_svg]:shrink-0">
                 <LockIcon aria-hidden="true" />
-                <span>This server is read only: you can browse and preview, but ratings, tags, trash, and uploads are turned off for every account.</span>
+                <span>This server is read only: you can browse and preview, but ratings, tags, and uploads are turned off for every account.</span>
               </p>
             ) : null}
             <div className="-mx-1.5 my-1 h-px bg-border" />

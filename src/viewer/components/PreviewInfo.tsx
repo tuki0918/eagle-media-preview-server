@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { EllipsisIcon, ExternalLinkIcon as LucideExternalLinkIcon, FolderIcon, LinkIcon, LoaderCircleIcon, PencilIcon, RotateCcwIcon, ShareIcon, TagIcon, Trash2Icon, XIcon } from "lucide-react";
+import { EllipsisIcon, ExternalLinkIcon as LucideExternalLinkIcon, FolderIcon, LinkIcon, LoaderCircleIcon, PencilIcon, ShareIcon, TagIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "../api";
@@ -22,14 +22,12 @@ export interface PreviewDetailRow {
 
 export interface PreviewInfoProps {
   canEditMetadata?: boolean;
-  canManageLibrary?: boolean;
   detailRows: readonly PreviewDetailRow[];
   folders: readonly EagleFolder[];
   item: EagleItem;
   onFolderSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
   onSaveMetadata: (item: EagleItem, patch: { tags: string[]; folders: string[] }, field: "tags" | "folders") => Promise<{ tags: string[]; folders: string[] }>;
   onTagSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
-  onToggleTrash?: (item: EagleItem, isDeleted: boolean) => Promise<void>;
 }
 
 const previewLabelClassName = "preview-detail-label text-[13px] font-normal text-muted-foreground";
@@ -139,15 +137,14 @@ export function PreviewInfoActions() {
   return (
     // Beside the image, the buttons line up with its zoom toolbar, which sits 24px up without the safe area.
     <div id="previewActions" className="preview-info-actions sticky bottom-0 z-[1] -mx-5 mt-auto border-t border-border bg-card px-5 pb-[calc(16px+env(safe-area-inset-bottom))] pt-4 max-[540px]:static desktop:pb-6">
-      {previewInfoState ? <PreviewActions key={String(previewInfoState.item.id || "")} canEditMetadata={previewInfoState.canEditMetadata} canManageLibrary={previewInfoState.canManageLibrary} item={previewInfoState.item} onToggleTrash={previewInfoState.onToggleTrash} /> : null}
+      {previewInfoState ? <PreviewActions key={String(previewInfoState.item.id || "")} canEditMetadata={previewInfoState.canEditMetadata} item={previewInfoState.item} /> : null}
     </div>
   );
 }
 
-export function PreviewActions({ canEditMetadata = false, canManageLibrary = false, item, onToggleTrash }: { canEditMetadata?: boolean; canManageLibrary?: boolean; item: EagleItem; onToggleTrash?: (item: EagleItem, isDeleted: boolean) => Promise<void> }) {
+export function PreviewActions({ canEditMetadata = false, item }: { canEditMetadata?: boolean; item: EagleItem }) {
   const actionsVisible = useSyncExternalStore(subscribeItemActionsVisible, getItemActionsVisible, getItemActionsVisible);
   const standalone = isStandaloneApp();
-  const [trashSaving, setTrashSaving] = useState(false);
   // "sharing" covers the time the OS share sheet is open, after the file has finished loading.
   const [sharePhase, setSharePhase] = useState<"idle" | "preparing" | "sharing">("idle");
   const [shareReady, setShareReady] = useState(false);
@@ -159,8 +156,6 @@ export function PreviewActions({ canEditMetadata = false, canManageLibrary = fal
   }, [actionsVisible]);
   const actionsRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const nextDeletedState = !Boolean(item.isDeleted);
-  const trashLabel = item.isDeleted ? "Restore from trash" : "Move to trash";
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -231,18 +226,6 @@ export function PreviewActions({ canEditMetadata = false, canManageLibrary = fal
     }
   };
 
-  const handleToggleTrash = async () => {
-    if (trashSaving || !onToggleTrash) return;
-    setMenuOpen(false);
-    setTrashSaving(true);
-    try {
-      await onToggleTrash(item, nextDeletedState);
-    } finally {
-      setTrashSaving(false);
-    }
-  };
-  const canToggleTrash = canManageLibrary && Boolean(onToggleTrash);
-
   if (!actionsVisible) return null;
 
   return (
@@ -270,7 +253,6 @@ export function PreviewActions({ canEditMetadata = false, canManageLibrary = fal
         aria-expanded={menuOpen}
         aria-controls="previewAdminMenu"
         title="More actions"
-        disabled={trashSaving}
         onClick={(event) => {
           event.stopPropagation();
           setMenuOpen((open) => !open);
@@ -299,24 +281,6 @@ export function PreviewActions({ canEditMetadata = false, canManageLibrary = fal
             {sharePhase === "preparing" ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : <ShareIcon aria-hidden="true" />}
             <span>{sharePhase === "preparing" ? "Preparing…" : sharePhase === "sharing" ? "Sharing…" : shareReady ? "Tap to share" : "Share"}</span>
           </button>
-          {canToggleTrash ? (
-            <>
-              {/* Keeps the destructive action apart from Share; same look as the dropdown menu separator. */}
-              <div role="separator" aria-orientation="horizontal" className="preview-menu-separator -mx-1 my-1 h-px bg-border" />
-              <button
-                type="button"
-                role="menuitem"
-                className="preview-trash-action relative flex w-full cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-destructive outline-hidden select-none hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0"
-                disabled={trashSaving}
-                onClick={() => {
-                  void handleToggleTrash();
-                }}
-              >
-                {item.isDeleted ? <RotateCcwIcon aria-hidden="true" /> : <Trash2Icon aria-hidden="true" />}
-                <span>{trashSaving ? "Saving" : trashLabel}</span>
-              </button>
-            </>
-          ) : null}
         </div>
       ) : null}
     </section>
