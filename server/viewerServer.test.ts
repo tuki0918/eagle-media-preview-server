@@ -522,6 +522,72 @@ test("createViewerServer allows metadata writes when editing is enabled for an a
   }
 });
 
+test("createViewerServer edits an item's annotation and URL, and rejects invalid values before reaching Eagle", async () => {
+  const calls: unknown[] = [];
+  const viewer = createViewerServer({
+    host: "127.0.0.1",
+    port: 0,
+    allowMetadataEditing: true,
+    passwordHash: sha256("secret"),
+    basicAuthUsername: "eagle",
+    eagleClient: {
+      async appInfo() {
+        return { version: "1.0.0" };
+      },
+      async libraryInfo() {
+        return { path: "/tmp/Test.library", name: "Test Library" };
+      },
+      async updateItemMetadata(id: string, input: Record<string, unknown>) {
+        calls.push({ id, input });
+        return { id, ...input };
+      },
+    },
+  });
+
+  await viewer.start();
+  try {
+    const origin = `http://127.0.0.1:${viewer.status().port}`;
+    const cookie = await loginCookie(origin, "eagle", "secret");
+    const post = (body: unknown) => fetch(`${origin}/api/items/ITEM123/metadata`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify(body),
+    });
+
+    const edited = await post({ annotation: "  Line one\r\nLine two  ", url: " https://example.com/a?b=1 " });
+    assert.equal(edited.status, 200);
+    assert.deepEqual(await edited.json(), { id: "ITEM123", annotation: "Line one\nLine two", url: "https://example.com/a?b=1" });
+
+    // Empty values clear the field in Eagle.
+    const cleared = await post({ annotation: "", url: "   " });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(await cleared.json(), { id: "ITEM123", annotation: "", url: "" });
+
+    assert.deepEqual(calls, [
+      { id: "ITEM123", input: { annotation: "Line one\nLine two", url: "https://example.com/a?b=1" } },
+      { id: "ITEM123", input: { annotation: "", url: "" } },
+    ]);
+
+    calls.length = 0;
+    for (const [body, error] of [
+      [{ url: "javascript:alert(1)" }, "url must be an http:// or https:// URL"],
+      [{ url: "example.com" }, "url must be an http:// or https:// URL"],
+      [{ url: `https://example.com/${"a".repeat(2048)}` }, "url must be an http:// or https:// URL"],
+      [{ url: 42 }, "url must be a string"],
+      [{ annotation: ["note"] }, "annotation must be a string"],
+      [{ annotation: "a".repeat(10_001) }, "annotation must be at most 10,000 characters"],
+      [{}, "tags, folders, annotation, or url is required"],
+    ] as const) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body).slice(0, 80));
+      assert.deepEqual(await response.json(), { error });
+    }
+    assert.deepEqual(calls, []);
+  } finally {
+    await viewer.stop();
+  }
+});
+
 test("createViewerServer rejects invalid star values before reaching Eagle", async () => {
   const calls: unknown[] = [];
   const viewer = createViewerServer({
@@ -638,6 +704,12 @@ test("createViewerServer authorizes metadata writes by user role", async () => {
       body: JSON.stringify({ tags: ["cat"], folders: ["folder-1"] }),
     });
     assert.equal(deniedMetadata.status, 403);
+    const deniedText = await fetch(`${origin}/api/items/ITEM123/metadata`, {
+      method: "POST",
+      headers: { Cookie: readerCookie, "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({ annotation: "note", url: "https://example.com" }),
+    });
+    assert.equal(deniedText.status, 403);
 
     const allowedStar = await fetch(`${origin}/api/items/ITEM123/star`, {
       method: "POST",
@@ -3931,6 +4003,7 @@ test("createViewerServer logs which fields an edit touched and the library, with
     // The fields named by the request, with no extra Eagle lookup between the library check and the write.
     assert.equal((await post("metadata", { tags: ["a", "secret-tag"] })).status, 200);
     assert.equal((await post("metadata", { tags: ["b"], folders: ["F2"] })).status, 200);
+    assert.equal((await post("metadata", { annotation: "secret-note", url: "https://example.com/secret-url" })).status, 200);
     assert.equal(itemLookups, 0);
     await new Promise((resolveWait) => setTimeout(resolveWait, 20));
     const edits = entries.filter((entry) => entry.type === "edit");
@@ -3938,9 +4011,12 @@ test("createViewerServer logs which fields an edit touched and the library, with
       ["star", ["rating"]],
       ["metadata", ["tags"]],
       ["metadata", ["tags", "folders"]],
+      ["metadata", ["annotation", "url"]],
     ]);
     assert.ok(edits.every((entry) => entry.libraryId === health.library.id && entry.itemId === "ITEM1"));
     assert.equal(JSON.stringify(edits).includes("secret-tag"), false);
+    assert.equal(JSON.stringify(edits).includes("secret-note"), false);
+    assert.equal(JSON.stringify(edits).includes("secret-url"), false);
 
     // Successful browsing isn't kept; a failure is, once per interval.
     entries.length = 0;

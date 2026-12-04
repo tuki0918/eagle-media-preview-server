@@ -28,7 +28,7 @@ External devices connect to the plugin server, not directly to Eagle's Web API.
 
 - Public Internet exposure
 - Folder-level or item-level ACLs
-- Full Eagle metadata editing beyond rating, tags, and categories
+- Full Eagle metadata editing beyond rating, tags, categories, annotation, and URL
 - Persistent request logs or a log viewer screen
 - Custom video transcoding or audio transcoding
 
@@ -263,7 +263,7 @@ Settings path:
 - Filter by folder, uncategorized state, extension/type, rating, keyword, and tag chips
 - Switch between tiles, grid, and list views
 - Preview images, videos, audio, text-like files, PDFs, and unsupported media
-- Change rating, tags, and categories from the preview panel when authenticated metadata editing is enabled
+- Change rating, tags, categories, annotation, and URL from the preview panel when authenticated metadata editing is enabled
 - Open the original file in a new tab
 - Sync search filters, page, view mode, and preview state into the URL
 - Clear viewer state and return to the login screen when an authenticated viewer API request returns `401`
@@ -402,7 +402,7 @@ Media URLs carry the library id as the `library` query parameter, since media el
 - `POST /api/items/:id/star` — Editor or Admin
   - Updates rating
 - `POST /api/items/:id/metadata` — Editor or Admin
-  - Updates tags and folders/categories from the preview panel
+  - Updates tags, folders/categories, annotation, and URL from the preview panel. Each field is optional, but at least one is required. `annotation` and `url` are strings, and an empty string clears them; `url` must be an `http://` or `https://` URL
 - `POST /api/uploads` — Admin, or Editor with `canUpload`
   - Adds one file to the open library; the raw request body is the file, up to `uploadMaxSizeMB` (2 GB by default), and `Content-Length` is required
   - Query: `name` (required), `folderId`, and `tag` (repeatable)
@@ -416,7 +416,7 @@ Media URLs carry the library id as the `library` query parameter, since media el
 The viewer server calls Eagle's local Web API at `http://localhost:41595/api/v2/`. Viewer clients never call it.
 
 - `app/info`, `library/info`: Eagle version and the open library
-- `item/get`, `item/query`, `item/update`: items, search, and rating, tag, and folder changes; Advanced Sort fetches each page with `item/get` `ids`
+- `item/get`, `item/query`, `item/update`: items, search, and rating, tag, folder, annotation, and URL changes; Advanced Sort fetches each page with `item/get` `ids`
 - `folder/get`, `smartFolder/get`: folders and smart folders
 - `tag/get`, `tagGroup/get`: tags and tag groups
 
@@ -493,7 +493,7 @@ Supported authentication paths:
 Roles:
 
 - Viewer: can browse and preview media
-- Editor: can browse and update rating, tags, and categories
+- Editor: can browse and update rating, tags, categories, annotation, and URL
 - Admin: highest available role; includes metadata editing and any admin-only server capabilities exposed by the current UI/API
 
 Password handling:

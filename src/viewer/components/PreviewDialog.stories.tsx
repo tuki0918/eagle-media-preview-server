@@ -33,6 +33,7 @@ export const DetailsOpen: Story = {
         onFolderSuggestions: () => [],
         onTagSuggestions: () => [],
         onSaveMetadata: async (_item, patch) => patch,
+        onSaveItemText: async (_item, _field, value) => value,
       });
       return () => {
         resetPreviewDialogState();

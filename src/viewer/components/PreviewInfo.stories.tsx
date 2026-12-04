@@ -20,6 +20,7 @@ const meta = {
     item: sampleItems[0],
     onFolderSuggestions: suggestions,
     onSaveMetadata: async (_item, patch) => patch,
+    onSaveItemText: async (_item, _field, value) => value,
     onTagSuggestions: suggestions,
   },
 } satisfies Meta<typeof PreviewDetailsPanel>;
