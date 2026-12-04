@@ -2,12 +2,12 @@
 title: "STANDALONE: browse libraries without Eagle (experimental)"
 ---
 block-beta
-    accDescr: The standalone server reads library folders directly, so **Eagle doesn't need to run**. It is **read only**: rating, tagging, uploads and trash need the plugin.<br>With several libraries, choose one with **Switch library** in the viewer's side menu. If the plugin already uses the same port, that server doesn't start.<br>Without **--panel**, it shares the libraries in standalone.json, or, without that file, those selected under **Share only selected libraries**.
+    accDescr: The standalone server reads library folders directly, so **Eagle doesn't need to run**. It is **read only**: rating, tagging and uploads need the plugin.<br>With several libraries, choose one with **Switch library** in the viewer's side menu. If the plugin already uses the same port, that server doesn't start.<br>Without **--panel**, it shares the libraries in standalone.json, or, without that file, those selected under **Share only selected libraries**.
     columns 3
 
     block:clients["OTHER DEVICES"]
         columns 1
-        browser("BROWSER ── Phone, Tablet, PC / PWA<br>Browse, play and slideshow<br>Switch between libraries<br>✕ No edits, uploads or trash")
+        browser("BROWSER ── Phone, Tablet, PC / PWA<br>Browse, play and slideshow<br>Switch between libraries<br>✕ No edits or uploads")
     end
     block:host["HOST MACHINE (Eagle not needed)"]
         columns 1

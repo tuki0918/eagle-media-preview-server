@@ -15,7 +15,7 @@ block-beta
         window("PLUGIN WINDOW ── settings UI<br>On / off, URL, QR code<br>Password, Public Network, HTTPS<br>Users and shared libraries<br>*Locked while the server runs*")
         service("BACKGROUND SERVICE ── no UI<br>Runs the preview server<br>Loads and saves settings<br>Follows library switches in Eagle")
         server["MEDIA PREVIEW SERVER<br>**Listens on**<br>127.0.0.1:41532 (default)<br>0.0.0.0:41532 (Public Network)<br>**Access control**<br>✓ Origin check for writes<br>✓ Session cookie (Password protection)<br>✓ Roles: Viewer, Editor, Editor + Upload, Admin<br>✓ Shared libraries only<br>**File access**<br>✓ Media files are read only<br>✓ Edits and uploads go through Eagle's API<br>✓ Viewers get item ids, never paths"]
-        eagle("EAGLE APP<br>Opens one library at a time<br>Writes rating, tags, folders, trash<br>Imports uploads<br>*API: http://localhost:41595*")
+        eagle("EAGLE APP<br>Opens one library at a time<br>Writes rating, tags, folders<br>Imports uploads<br>*API: http://localhost:41595*")
     end
     block:storage["STORAGE"]
         columns 1
