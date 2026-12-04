@@ -572,6 +572,7 @@ test("createViewerServer edits an item's annotation and URL, and rejects invalid
     for (const [body, error] of [
       [{ url: "javascript:alert(1)" }, "url must be an http:// or https:// URL"],
       [{ url: "example.com" }, "url must be an http:// or https:// URL"],
+      [{ url: "https:example.org" }, "url must be an http:// or https:// URL"],
       [{ url: `https://example.com/${"a".repeat(2048)}` }, "url must be an http:// or https:// URL"],
       [{ url: 42 }, "url must be a string"],
       [{ annotation: ["note"] }, "annotation must be a string"],

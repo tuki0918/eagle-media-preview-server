@@ -97,15 +97,24 @@ test("viewers without write access see annotation and URL as read-only, and noth
 });
 
 test("a non-http URL from Eagle is shown as text, not a link", () => {
-  const html = renderToStaticMarkup(panel({ id: "a", url: "javascript:alert(1)" }, undefined, false));
-  expect(html).toContain("javascript:alert(1)");
-  expect(html).not.toContain("href=");
+  // `https:example.org` parses as absolute without a base, but an HTTPS page reads it as a relative link.
+  for (const url of ["javascript:alert(1)", "https:example.org"]) {
+    const html = renderToStaticMarkup(panel({ id: "a", url }, undefined, false));
+    expect(html).toContain(url);
+    expect(html).not.toContain("href=");
+  }
+});
+
+test("a link uses the parsed absolute URL", () => {
+  const html = renderToStaticMarkup(panel({ id: "a", url: "HTTPS://Example.com" }, undefined, false));
+  expect(html).toContain('href="https://example.com/"');
 });
 
 test("editors can add a note to an item that has none", async () => {
   const saves: Array<[string, string]> = [];
-  await render(panel({ id: "a" }, async (_item, field, value) => {
+  await render(panel({ id: "a" }, async (item, field, value) => {
     saves.push([field, value]);
+    item[field] = value;
     return value;
   }));
 
@@ -124,8 +133,9 @@ test("editors can add a note to an item that has none", async () => {
 
 test("editors change a URL, with http(s) validation before saving", async () => {
   const saves: Array<[string, string]> = [];
-  await render(panel({ id: "a", url: "https://old.example.com/" }, async (_item, field, value) => {
+  await render(panel({ id: "a", url: "https://old.example.com/" }, async (item, field, value) => {
     saves.push([field, value]);
+    item[field] = value;
     return value;
   }));
 
@@ -137,6 +147,11 @@ test("editors change a URL, with http(s) validation before saving", async () => 
   expect(saves).toEqual([]);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("http:// or https://");
   expect(input.getAttribute("aria-invalid")).toBe("true");
+
+  await type(input, "https:example.org");
+  await click(button("Save"));
+  expect(saves).toEqual([]);
+  expect(container.querySelector('[role="alert"]')).not.toBeNull();
 
   await type(input, "https://new.example.com/page");
   expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -150,8 +165,9 @@ test("editors change a URL, with http(s) validation before saving", async () => 
 
 test("saving an empty value clears the field", async () => {
   const saves: Array<[string, string]> = [];
-  await render(panel({ id: "a", annotation: "Old note", url: "https://example.com/" }, async (_item, field, value) => {
+  await render(panel({ id: "a", annotation: "Old note", url: "https://example.com/" }, async (item, field, value) => {
     saves.push([field, value]);
+    item[field] = value;
     return value;
   }));
 
@@ -166,7 +182,10 @@ test("saving an empty value clears the field", async () => {
 });
 
 test("cancel and Escape leave the value unchanged, and an unchanged value is not saved", async () => {
-  const onSave = vi.fn(async (_item: EagleItem, _field: ItemTextField, value: string) => value);
+  const onSave = vi.fn(async (item: EagleItem, field: ItemTextField, value: string) => {
+    item[field] = value;
+    return value;
+  });
   await render(panel({ id: "a", annotation: "Keep me" }, onSave));
 
   await click(button("Edit note"));
@@ -202,4 +221,35 @@ test("a failed save keeps the form open with the draft and shows an error", asyn
   expect(toasts.showErrorToast).toHaveBeenCalledWith("Unable to save note", { description: "Eagle is not answering" });
   expect(container.querySelector("textarea")?.value).toBe("New");
   expect(container.querySelector("textarea")?.disabled).toBe(false);
+});
+
+test("a save that finishes after leaving and coming back to the item shows the saved value", async () => {
+  const itemA: EagleItem = { id: "a", annotation: "Old" };
+  const itemB: EagleItem = { id: "b", annotation: "Other" };
+  let finishSave: () => void = () => {};
+  const onSave = async (item: EagleItem, field: ItemTextField, value: string) => {
+    await new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    item[field] = value;
+    return value;
+  };
+  // Keyed by item like PreviewInfoDetails, so moving to another item mounts a new editor.
+  const show = (item: EagleItem) => render(<div key={String(item.id)}>{panel(item, onSave)}</div>);
+
+  await show(itemA);
+  await click(button("Edit note"));
+  await type(container.querySelector("textarea")!, "New");
+  await click(button("Save"));
+  await show(itemB);
+  await show(itemA);
+  expect(container.querySelector(".preview-item-annotation")?.textContent).toBe("Old");
+
+  await act(async () => {
+    finishSave();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  // The app re-renders the current preview once the save lands, as renderPreviewDetails does.
+  await show(itemA);
+  expect(container.querySelector(".preview-item-annotation")?.textContent).toBe("New");
 });

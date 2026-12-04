@@ -29,7 +29,7 @@ export interface PreviewInfoProps {
   item: EagleItem;
   onFolderSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
   onSaveMetadata: (item: EagleItem, patch: { tags: string[]; folders: string[] }, field: "tags" | "folders") => Promise<{ tags: string[]; folders: string[] }>;
-  /** Saves the note or source URL; an empty value clears it. Resolves with the saved value. */
+  /** Saves the note or source URL and applies it to the item; an empty value clears it. Resolves with the saved value. */
   onSaveItemText?: (item: EagleItem, field: ItemTextField, value: string) => Promise<string>;
   onTagSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
 }
@@ -121,8 +121,9 @@ function AnnotationText({ value }: { value: string }) {
 }
 
 function SourceLink({ url }: { url: string }) {
-  // Only http(s) links open; anything else Eagle holds is shown as text.
-  if (!isHttpUrl(url)) {
+  // Only http(s) links open, through the parsed URL; anything else Eagle holds is shown as text.
+  const href = httpUrlHref(url);
+  if (!href) {
     return (
       <p className={`${previewUrlClassName} m-0 hover:bg-transparent`} title={url}>
         <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
@@ -131,7 +132,7 @@ function SourceLink({ url }: { url: string }) {
     );
   }
   return (
-    <a className={previewUrlClassName} href={url} target="_blank" rel="noopener" title={url} onClick={(event) => event.stopPropagation()}>
+    <a className={previewUrlClassName} href={href} target="_blank" rel="noopener" title={url} onClick={(event) => event.stopPropagation()}>
       <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{urlLabel(url)}</span>
       <LucideExternalLinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
@@ -139,11 +140,14 @@ function SourceLink({ url }: { url: string }) {
   );
 }
 
+// Shows the item's current values rather than a copy taken when it opened: a save started before
+// the preview left and came back to this item lands on the item, and the next render picks it up.
+// Only the draft being typed lives in the form.
 function PreviewItemTextEditor({ item, onSave }: { item: EagleItem; onSave: NonNullable<PreviewInfoProps["onSaveItemText"]> }) {
-  const [values, setValues] = useState<Record<ItemTextField, string>>(() => ({
+  const values: Record<ItemTextField, string> = {
     annotation: itemTextValue(item.annotation),
     url: itemTextValue(item.url),
-  }));
+  };
   const [editing, setEditing] = useState<ItemTextField | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -157,7 +161,6 @@ function PreviewItemTextEditor({ item, onSave }: { item: EagleItem; onSave: NonN
     setSaving(true);
     try {
       const saved = itemTextValue(await onSave(item, field, value));
-      setValues((current) => ({ ...current, [field]: saved }));
       setEditing(null);
       const { heading, noun } = ITEM_TEXT_LABELS[field];
       showSuccessToast(`${heading} saved`, { description: saved ? `The ${noun} was updated.` : `The ${noun} was cleared.` });
@@ -267,7 +270,7 @@ function ItemTextForm({
 
   const submit = async () => {
     const value = draft.trim();
-    if (field === "url" && value && !isHttpUrl(value)) {
+    if (field === "url" && value && !httpUrlHref(value)) {
       setInvalid(true);
       inputRef.current?.focus();
       return;
@@ -355,12 +358,15 @@ function ItemTextForm({
   );
 }
 
-function isHttpUrl(value: string) {
+// The absolute URL to link to, or "" when the value isn't a spelled-out http(s) URL. Without the
+// `//`, `https:example.org` would parse as absolute here but resolve as a relative link on an HTTPS page.
+function httpUrlHref(value: string) {
+  if (!/^https?:\/\//i.test(value)) return "";
   try {
     const parsed = new URL(value);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.host);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host ? parsed.href : "";
   } catch {
-    return false;
+    return "";
   }
 }
 

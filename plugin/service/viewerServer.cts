@@ -1903,7 +1903,10 @@ function normalizeItemUrl(value: unknown) {
   return url;
 }
 
+// The scheme must be spelled out: `https:example.org` parses as an absolute URL here, but a page
+// served over HTTPS reads it as a relative link.
 function isHttpUrl(value: string) {
+  if (!/^https?:\/\//i.test(value)) return false;
   try {
     const parsed = new URL(value);
     return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.host);
