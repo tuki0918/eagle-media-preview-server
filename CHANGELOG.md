@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
 ### Removed
 
 - **Breaking:** Admins can no longer move items to Eagle's trash or restore them from the viewer. The "Move to trash" and "Restore from trash" actions are gone from the preview's More actions menu, and the `POST /api/items/:id/trash` route was removed. Move and restore items in the Eagle app instead.
@@ -431,7 +433,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Initial release of Eagle Media Preview Server.
 
-[Unreleased]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/tuki0918/eagle-media-preview-server/compare/v0.7.2...v0.7.3
