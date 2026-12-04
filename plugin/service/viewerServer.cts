@@ -1892,24 +1892,32 @@ function normalizeAnnotation(value: unknown) {
   return annotation;
 }
 
-// Only http(s) links are kept, since the viewer opens the URL as a link. An empty string clears it.
+// The viewer opens the URL as a link, so only web links and app links (eagle://, say) are kept.
+// An empty string clears it.
 function normalizeItemUrl(value: unknown) {
   if (typeof value !== "string") throw new HttpError(400, "url must be a string");
   const url = value.trim();
   if (!url) return "";
-  if (url.length > MAX_URL_LENGTH || !isHttpUrl(url)) {
-    throw new HttpError(400, "url must be an http:// or https:// URL");
+  if (url.length > MAX_URL_LENGTH || !isItemUrl(url)) {
+    throw new HttpError(400, ITEM_URL_INVALID_MESSAGE);
   }
   return url;
 }
 
-// The scheme must be spelled out: `https:example.org` parses as an absolute URL here, but a page
-// served over HTTPS reads it as a relative link.
-function isHttpUrl(value: string) {
-  if (!/^https?:\/\//i.test(value)) return false;
+const ITEM_URL_INVALID_MESSAGE = "url must be a scheme:// URL, such as https:// or eagle://, and not javascript:, data:, file:, or similar";
+// The `scheme://` must be spelled out: `https:example.org` parses as an absolute URL here, but a
+// page served over HTTPS reads it as a relative link.
+const ITEM_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+// Schemes that run code or reach local or in-page content instead of opening a page or an app.
+const BLOCKED_URL_PROTOCOLS = new Set(["about:", "blob:", "data:", "file:", "filesystem:", "javascript:", "vbscript:"]);
+
+// Keep in step with parseItemUrl in src/viewer/itemUrl.ts, which decides what the viewer links.
+function isItemUrl(value: string) {
+  if (!ITEM_URL_PATTERN.test(value)) return false;
   try {
     const parsed = new URL(value);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.host);
+    if (BLOCKED_URL_PROTOCOLS.has(parsed.protocol)) return false;
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? Boolean(parsed.host) : true;
   } catch {
     return false;
   }

@@ -98,7 +98,7 @@ test("viewers without write access see annotation and URL as read-only, and noth
 
 test("a non-http URL from Eagle is shown as text, not a link", () => {
   // `https:example.org` parses as absolute without a base, but an HTTPS page reads it as a relative link.
-  for (const url of ["javascript:alert(1)", "https:example.org"]) {
+  for (const url of ["javascript:alert(1)", "javascript://example.com/%0Aalert(1)", "data://text/html,hi", "file:///etc/hosts", "https:example.org"]) {
     const html = renderToStaticMarkup(panel({ id: "a", url }, undefined, false));
     expect(html).toContain(url);
     expect(html).not.toContain("href=");
@@ -108,6 +108,29 @@ test("a non-http URL from Eagle is shown as text, not a link", () => {
 test("a link uses the parsed absolute URL", () => {
   const html = renderToStaticMarkup(panel({ id: "a", url: "HTTPS://Example.com" }, undefined, false));
   expect(html).toContain('href="https://example.com/"');
+  expect(html).toContain('target="_blank"');
+});
+
+test("an app link such as eagle:// opens in its app, without a new tab", () => {
+  const html = renderToStaticMarkup(panel({ id: "a", url: "eagle://item/ABC123" }, undefined, false));
+  expect(html).toContain('href="eagle://item/ABC123"');
+  expect(html).toContain(">eagle://item/ABC123<");
+  expect(html).not.toContain("target=");
+});
+
+test("editors can save an app link", async () => {
+  const saves: Array<[string, string]> = [];
+  await render(panel({ id: "a" }, async (item, field, value) => {
+    saves.push([field, value]);
+    item[field] = value;
+    return value;
+  }));
+  await click(button("Add source URL"));
+  await type(container.querySelector<HTMLInputElement>('input[name="url"]')!, "eagle://item/ABC123");
+  await click(button("Save"));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(saves).toEqual([["url", "eagle://item/ABC123"]]);
+  expect(container.querySelector<HTMLAnchorElement>("a.preview-item-url")?.getAttribute("href")).toBe("eagle://item/ABC123");
 });
 
 test("editors can add a note to an item that has none", async () => {
@@ -131,7 +154,7 @@ test("editors can add a note to an item that has none", async () => {
   expect(toasts.showSuccessToast).toHaveBeenCalledWith("Notes saved", { description: "The note was updated." });
 });
 
-test("editors change a URL, with http(s) validation before saving", async () => {
+test("editors change a URL, with validation before saving", async () => {
   const saves: Array<[string, string]> = [];
   await render(panel({ id: "a", url: "https://old.example.com/" }, async (item, field, value) => {
     saves.push([field, value]);
@@ -145,7 +168,7 @@ test("editors change a URL, with http(s) validation before saving", async () => 
   await type(input, "example.com");
   await click(button("Save"));
   expect(saves).toEqual([]);
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("http:// or https://");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("eagle://");
   expect(input.getAttribute("aria-invalid")).toBe("true");
 
   await type(input, "https:example.org");

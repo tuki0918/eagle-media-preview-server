@@ -122,6 +122,23 @@ test("non-web URLs and missing values render as plain text", () => {
   expect(html.match(/>-<\/span>/g)?.length).toBe(5);
 });
 
+test("app links such as eagle:// are links without a new tab, and blocked schemes stay text", () => {
+  const html = renderToStaticMarkup(
+    <ResultList
+      items={[
+        { id: "e", name: "e.png", ext: "png", url: "eagle://item/ABC123" },
+        { id: "j", name: "j.png", ext: "png", url: "javascript://example.com/%0Aalert(1)" },
+      ]}
+      viewMode="list"
+      onOpenPreview={() => {}}
+      listColumns={["url"]}
+    />,
+  );
+  expect(html).toMatch(/<a [^>]*href="eagle:\/\/item\/ABC123"[^>]*>eagle:\/\/item\/ABC123<\/a>/);
+  expect(html.match(/<a [^>]*href="eagle:[^>]*>/)?.[0]).not.toContain("target=");
+  expect(html).not.toContain('href="javascript');
+});
+
 test("the dock offers the column picker in list view and the zoom slider elsewhere", () => {
   const list = renderToStaticMarkup(<ViewerDock viewMode="list" />);
   expect(list).toContain('id="listColumnsButton"');

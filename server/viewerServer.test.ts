@@ -558,6 +558,11 @@ test("createViewerServer edits an item's annotation and URL, and rejects invalid
     assert.equal(edited.status, 200);
     assert.deepEqual(await edited.json(), { id: "ITEM123", annotation: "Line one\nLine two", url: "https://example.com/a?b=1" });
 
+    // App links, such as Eagle's own, are kept as written.
+    const appLink = await post({ url: "eagle://item/ABC123" });
+    assert.equal(appLink.status, 200);
+    assert.deepEqual(await appLink.json(), { id: "ITEM123", url: "eagle://item/ABC123" });
+
     // Empty values clear the field in Eagle.
     const cleared = await post({ annotation: "", url: "   " });
     assert.equal(cleared.status, 200);
@@ -565,15 +570,23 @@ test("createViewerServer edits an item's annotation and URL, and rejects invalid
 
     assert.deepEqual(calls, [
       { id: "ITEM123", input: { annotation: "Line one\nLine two", url: "https://example.com/a?b=1" } },
+      { id: "ITEM123", input: { url: "eagle://item/ABC123" } },
       { id: "ITEM123", input: { annotation: "", url: "" } },
     ]);
 
     calls.length = 0;
+    const invalidUrl = "url must be a scheme:// URL, such as https:// or eagle://, and not javascript:, data:, file:, or similar";
     for (const [body, error] of [
-      [{ url: "javascript:alert(1)" }, "url must be an http:// or https:// URL"],
-      [{ url: "example.com" }, "url must be an http:// or https:// URL"],
-      [{ url: "https:example.org" }, "url must be an http:// or https:// URL"],
-      [{ url: `https://example.com/${"a".repeat(2048)}` }, "url must be an http:// or https:// URL"],
+      [{ url: "javascript:alert(1)" }, invalidUrl],
+      // A `//` doesn't let a script through: the line break ends the comment in a browser.
+      [{ url: "javascript://example.com/%0Aalert(1)" }, invalidUrl],
+      [{ url: "JavaScript://x" }, invalidUrl],
+      [{ url: "data://text/html,hi" }, invalidUrl],
+      [{ url: "file:///etc/passwd" }, invalidUrl],
+      [{ url: "example.com" }, invalidUrl],
+      [{ url: "https:example.org" }, invalidUrl],
+      [{ url: "https://" }, invalidUrl],
+      [{ url: `https://example.com/${"a".repeat(2048)}` }, invalidUrl],
       [{ url: 42 }, "url must be a string"],
       [{ annotation: ["note"] }, "annotation must be a string"],
       [{ annotation: "a".repeat(10_001) }, "annotation must be at most 10,000 characters"],

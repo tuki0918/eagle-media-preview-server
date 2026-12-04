@@ -18,6 +18,7 @@ import {
   originalFileName,
 } from "../format";
 import { COMPACT_LIST_MAX_WIDTH, getListAreaWidth, getListColumns, listColumnLayout, subscribeListAreaWidth, subscribeListColumns, type ListColumnId, type ListColumnLayout } from "../listColumns";
+import { isWebUrl, parseItemUrl } from "../itemUrl";
 import { hasNoThumbnail, thumbnailAriaLabel, thumbnailMediaType, thumbnailOverlayIcon } from "../media";
 import type { EagleItem, ViewerMode } from "../types";
 import { RatingStars } from "./RatingStars";
@@ -466,10 +467,16 @@ function firstDate(item: EagleItem, keys: readonly string[]) {
 function ListUrlCell({ cellProps, item }: { cellProps: ListCellProps; item: EagleItem }) {
   const url = typeof item.url === "string" ? item.url.trim() : "";
   if (!url) return <ListTableCell value="-" className={`url-cell ${listTextCellClassName}`} cellProps={cellProps} />;
-  const linkable = /^https?:\/\//i.test(url);
+  const parsed = parseItemUrl(url);
+  const web = parsed ? isWebUrl(parsed) : false;
   return (
     <span className={`url-cell ${listTextCellClassName}`} title={url} {...cellProps}>
-      {linkable ? <a className={listUrlLinkClassName} href={url} target="_blank" rel="noopener noreferrer">{url.replace(/^https?:\/\/(www\.)?/i, "")}</a> : url}
+      {parsed ? (
+        // An app link (eagle://, say) hands off to its app, so it doesn't open an empty tab.
+        <a className={listUrlLinkClassName} href={parsed.href} {...(web ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+          {web ? url.replace(/^https?:\/\/(www\.)?/i, "") : url}
+        </a>
+      ) : url}
     </span>
   );
 }

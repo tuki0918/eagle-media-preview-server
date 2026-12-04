@@ -402,7 +402,7 @@ Media URLs carry the library id as the `library` query parameter, since media el
 - `POST /api/items/:id/star` — Editor or Admin
   - Updates rating
 - `POST /api/items/:id/metadata` — Editor or Admin
-  - Updates tags, folders/categories, annotation, and URL from the preview panel. Each field is optional, but at least one is required. `annotation` and `url` are strings, and an empty string clears them; `url` must be an `http://` or `https://` URL
+  - Updates tags, folders/categories, annotation, and URL from the preview panel. Each field is optional, but at least one is required. `annotation` and `url` are strings, and an empty string clears them; `url` must be a `scheme://` URL, such as `https://` or an app link like `eagle://item/ID`; `javascript:`, `vbscript:`, `data:`, `blob:`, `file:`, `filesystem:`, and `about:` are rejected. The viewer opens web links in a new tab and app links in their app, and shows any other stored value as text
 - `POST /api/uploads` — Admin, or Editor with `canUpload`
   - Adds one file to the open library; the raw request body is the file, up to `uploadMaxSizeMB` (2 GB by default), and `Content-Length` is required
   - Query: `name` (required), `folderId`, and `tag` (repeatable)

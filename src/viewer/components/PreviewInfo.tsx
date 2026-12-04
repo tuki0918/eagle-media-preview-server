@@ -8,6 +8,7 @@ import { directFileUrl, isStandaloneApp } from "../fileLinks";
 import { getItemActionsVisible, subscribeItemActionsVisible } from "../itemActionsVisibilityState";
 import { folderIds, itemTags } from "../format";
 import { uniqueValues, type MetadataSuggestion } from "../metadata";
+import { isWebUrl, parseItemUrl } from "../itemUrl";
 import { getPreviewInfoState, subscribePreviewInfoState } from "../previewInfoState";
 import { errorName, fetchShareFile, shareOrDownloadFile } from "../shareFile";
 import { showErrorToast, showSuccessToast } from "../toasts";
@@ -121,9 +122,9 @@ function AnnotationText({ value }: { value: string }) {
 }
 
 function SourceLink({ url }: { url: string }) {
-  // Only http(s) links open, through the parsed URL; anything else Eagle holds is shown as text.
-  const href = httpUrlHref(url);
-  if (!href) {
+  // Web and app links (eagle://, say) open through the parsed URL; anything else Eagle holds is shown as text.
+  const parsed = parseItemUrl(url);
+  if (!parsed) {
     return (
       <p className={`${previewUrlClassName} m-0 hover:bg-transparent`} title={url}>
         <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
@@ -132,9 +133,16 @@ function SourceLink({ url }: { url: string }) {
     );
   }
   return (
-    <a className={previewUrlClassName} href={href} target="_blank" rel="noopener" title={url} onClick={(event) => event.stopPropagation()}>
+    <a
+      className={previewUrlClassName}
+      href={parsed.href}
+      // An app link hands off to its app, so it doesn't leave an empty tab behind.
+      {...(isWebUrl(parsed) ? { target: "_blank", rel: "noopener" } : {})}
+      title={url}
+      onClick={(event) => event.stopPropagation()}
+    >
       <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
-      <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{urlLabel(url)}</span>
+      <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{isWebUrl(parsed) ? urlLabel(parsed) : parsed.href}</span>
       <LucideExternalLinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
     </a>
   );
@@ -270,7 +278,7 @@ function ItemTextForm({
 
   const submit = async () => {
     const value = draft.trim();
-    if (field === "url" && value && !httpUrlHref(value)) {
+    if (field === "url" && value && !parseItemUrl(value)) {
       setInvalid(true);
       inputRef.current?.focus();
       return;
@@ -339,7 +347,7 @@ function ItemTextForm({
       )}
       {invalid ? (
         <p id={errorId} className="preview-item-text-error m-0 text-xs text-destructive" role="alert">
-          Enter a URL starting with http:// or https://
+          Enter a URL like https://example.com or eagle://item/…
         </p>
       ) : null}
       <div className="flex items-center justify-between gap-2">
@@ -358,25 +366,8 @@ function ItemTextForm({
   );
 }
 
-// The absolute URL to link to, or "" when the value isn't a spelled-out http(s) URL. Without the
-// `//`, `https:example.org` would parse as absolute here but resolve as a relative link on an HTTPS page.
-function httpUrlHref(value: string) {
-  if (!/^https?:\/\//i.test(value)) return "";
-  try {
-    const parsed = new URL(value);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host ? parsed.href : "";
-  } catch {
-    return "";
-  }
-}
-
-function urlLabel(url: string) {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
-  } catch {
-    return url;
-  }
+function urlLabel(url: URL) {
+  return `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
 }
 
 export function PreviewInfoDetails() {
