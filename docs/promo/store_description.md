@@ -9,8 +9,6 @@ Browse your Eagle library from phones, tablets, and other computers on your loca
 Turn the Eagle on your Mac or PC into a self-hosted media server.
 Start it with one click, then browse your library from any browser on your local network. Other devices don't need Eagle or a copy of your files.
 
-![Media Preview Server: your Eagle library, on every screen](cover_1.png)
-
 ![Library grid view](../screenshot.png)
 
 ![Media detail view](../screenshot_detail.png)
@@ -49,6 +47,7 @@ Start it with one click, then browse your library from any browser on your local
 - Eagle must be running on the host computer.
 - Viewers see the library currently open in Eagle.
 - Library content requires a connection to the running server.
+- Picture-in-Picture depends on your browser and OS.
 - If an uploaded file is already in the library, Eagle shows its duplicate dialog on the host computer, and someone has to answer it there.
 
 ### Disclaimer

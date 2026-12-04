@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1280px; overflow: hidden; }
+  body {
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
+    color: #f5f7fb;
+    background:
+      radial-gradient(1100px 700px at 50% 75%, rgba(62, 139, 255, 0.30), transparent 70%),
+      radial-gradient(900px 400px at 50% 0%, rgba(30, 94, 222, 0.18), transparent 70%),
+      #0d0f14;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .brand { margin-top: 36px; display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 60px; height: 60px; border-radius: 14px; box-shadow: 0 0 0 1px rgba(255,255,255,0.08); }
+  .brand .name { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand .sub { font-size: 30px; font-weight: 500; color: #8b93a7; }
+  h1 { font-size: 92px; line-height: 1.05; font-weight: 800; letter-spacing: -0.035em; text-align: center; white-space: nowrap; }
+  h1 span { background: linear-gradient(90deg, #5aa2ff, #3e8bff 60%, #8cc4ff); -webkit-background-clip: text; color: transparent; }
+  .ipad { margin-top: 50px; width: 1100px; filter: drop-shadow(0 40px 80px rgba(0,0,0,0.6)); }
+</style>
+</head>
+<body>
+  <h1>Your Eagle library, <span>on every screen.</span></h1>
+  <img class="ipad" src="../screenshot.png" />
+  <div class="brand">
+    <img src="../../plugin/assets/icon_on.png" />
+    <span class="name">Media Preview Server</span>
+    <span class="sub">for Eagle</span>
+  </div>
+</body>
+</html>
