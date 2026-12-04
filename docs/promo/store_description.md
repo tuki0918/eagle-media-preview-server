@@ -23,10 +23,14 @@ Start it with one click, then browse your library from any browser on your local
 - Installable as a web app (HTTPS required on other devices)
 - Multiple users with Viewer, Editor, Editor + Upload, and Admin roles
 - Editors can change ratings, tags, and categories
-- File Upload (experimental): add files to the library open in Eagle
 - Share only selected libraries, with optional per-user limits
 - Optional password protection and HTTPS
 - Activity log with address blocking
+
+#### Experimental
+
+- File Upload: add files to the library open in Eagle
+- Advanced Sort: sort by date, name, type, file size, resolution, rating, or duration
 
 ### Use cases
 
@@ -48,6 +52,7 @@ Start it with one click, then browse your library from any browser on your local
 - Viewers see the library currently open in Eagle.
 - Library content requires a connection to the running server.
 - Picture-in-Picture depends on your browser and OS.
+- Advanced Sort is off by default. When on, it reads item details from Eagle in the background when the server starts. The library itself is never changed.
 - If an uploaded file is already in the library, Eagle shows its duplicate dialog on the host computer, and someone has to answer it there.
 
 ### Disclaimer
