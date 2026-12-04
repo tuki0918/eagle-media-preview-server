@@ -130,6 +130,7 @@ interface EagleLibraryInfo {
 }
 
 interface EagleItem {
+  annotation?: unknown;
   data?: EagleItem[];
   ext?: string;
   filePath?: string;
@@ -143,6 +144,7 @@ interface EagleItem {
   thumbnailPath?: string;
   thumbnailURL?: string;
   title?: string;
+  url?: unknown;
 }
 
 interface ItemExtension {
@@ -206,7 +208,7 @@ interface EagleClient {
   smartFolders(): Promise<unknown>;
   tagCoverItem(tag: string): Promise<unknown>;
   tagOverview(): Promise<{ groups: unknown[]; starred: unknown[]; tags: unknown[] }>;
-  updateItemMetadata(id: string, input: { folders?: unknown; tags?: unknown }): Promise<EagleItem>;
+  updateItemMetadata(id: string, input: { annotation?: unknown; folders?: unknown; tags?: unknown; url?: unknown }): Promise<EagleItem>;
   updateItemStar(id: string, star: unknown): Promise<EagleItem>;
 }
 
@@ -1330,7 +1332,7 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
     const body = await readJson(req);
     const metadataPatch = normalizeMetadataPatch(body);
     // Named from the request: no await may separate the library check below from the write.
-    editedItems.set(res, { fields: (["tags", "folders"] as const).filter((field) => metadataPatch[field] !== undefined) });
+    editedItems.set(res, { fields: METADATA_FIELDS.filter((field) => metadataPatch[field] !== undefined) });
     await confirmLibraryBeforeWrite(res);
     const sortIndex = sortIndexFor(session, sortIndexes);
     const item = await write.updateItemMetadata(itemId, metadataPatch);
@@ -1338,6 +1340,8 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       id: item.id || itemId,
       tags: Array.isArray(item.tags) ? item.tags : metadataPatch.tags,
       folders: Array.isArray(item.folders) ? item.folders : metadataPatch.folders,
+      annotation: typeof item.annotation === "string" ? item.annotation : metadataPatch.annotation,
+      url: typeof item.url === "string" ? item.url : metadataPatch.url,
     };
     sortIndex?.noteItem({ ...updated, id: itemId });
     dropItemTypeScans(session);
@@ -1861,11 +1865,62 @@ function sendMethodNotAllowed(res: ServerResponse, methods: string[]) {
   res.end(JSON.stringify({ error: "Method not allowed" }));
 }
 
+const METADATA_FIELDS = ["tags", "folders", "annotation", "url"] as const;
+const MAX_ANNOTATION_LENGTH = 10_000;
+const MAX_URL_LENGTH = 2_048;
+
 function normalizeMetadataPatch(body: JsonObject) {
-  return {
-    tags: body.tags === undefined ? undefined : normalizeStringArray(body.tags, "tags"),
-    folders: body.folders === undefined ? undefined : normalizeStringArray(body.folders, "folders"),
-  };
+  // Fields the request leaves out stay out, so Eagle keeps their current values.
+  const patch: { annotation?: string; folders?: string[]; tags?: string[]; url?: string } = {};
+  if (body.tags !== undefined) patch.tags = normalizeStringArray(body.tags, "tags");
+  if (body.folders !== undefined) patch.folders = normalizeStringArray(body.folders, "folders");
+  if (body.annotation !== undefined) patch.annotation = normalizeAnnotation(body.annotation);
+  if (body.url !== undefined) patch.url = normalizeItemUrl(body.url);
+  if (METADATA_FIELDS.every((field) => patch[field] === undefined)) {
+    throw new HttpError(400, "tags, folders, annotation, or url is required");
+  }
+  return patch;
+}
+
+// An empty string clears the note in Eagle.
+function normalizeAnnotation(value: unknown) {
+  if (typeof value !== "string") throw new HttpError(400, "annotation must be a string");
+  const annotation = value.replace(/\r\n?/g, "\n").trim();
+  if (annotation.length > MAX_ANNOTATION_LENGTH) {
+    throw new HttpError(400, `annotation must be at most ${MAX_ANNOTATION_LENGTH.toLocaleString("en-US")} characters`);
+  }
+  return annotation;
+}
+
+// The viewer opens the URL as a link, so only web links and app links (eagle://, say) are kept.
+// An empty string clears it.
+function normalizeItemUrl(value: unknown) {
+  if (typeof value !== "string") throw new HttpError(400, "url must be a string");
+  const url = value.trim();
+  if (!url) return "";
+  if (url.length > MAX_URL_LENGTH || !isItemUrl(url)) {
+    throw new HttpError(400, ITEM_URL_INVALID_MESSAGE);
+  }
+  return url;
+}
+
+const ITEM_URL_INVALID_MESSAGE = "url must be a scheme:// URL, such as https:// or eagle://, and not javascript:, data:, file:, or similar";
+// The `scheme://` must be spelled out: `https:example.org` parses as an absolute URL here, but a
+// page served over HTTPS reads it as a relative link.
+const ITEM_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+// Schemes that run code or reach local or in-page content instead of opening a page or an app.
+const BLOCKED_URL_PROTOCOLS = new Set(["about:", "blob:", "data:", "file:", "filesystem:", "javascript:", "vbscript:"]);
+
+// Keep in step with parseItemUrl in src/viewer/itemUrl.ts, which decides what the viewer links.
+function isItemUrl(value: string) {
+  if (!ITEM_URL_PATTERN.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    if (BLOCKED_URL_PROTOCOLS.has(parsed.protocol)) return false;
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? Boolean(parsed.host) : true;
+  } catch {
+    return false;
+  }
 }
 
 function normalizeStar(value: unknown) {

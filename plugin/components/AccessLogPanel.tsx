@@ -101,7 +101,7 @@ const EVENT_LABELS: Record<string, string> = {
 
 const FAILED_EVENTS = new Set(["blocked", "library_denied", "login_failure", "login_locked", "server_start_failed"]);
 
-// Saved setting names as the panel calls them; other logged fields (tags, folders, rating) read as they are.
+// Saved setting names as the panel calls them; other logged fields (tags, folders, annotation, rating) read as they are.
 const FIELD_LABELS: Record<string, string> = {
   authEnabled: "password protection",
   authUsers: "users",
@@ -117,6 +117,7 @@ const FIELD_LABELS: Record<string, string> = {
   trustForwardedFor: "X-Forwarded-For",
   uploadMaxSizeMB: "upload size limit",
   uploadTimeoutMinutes: "upload timeout",
+  url: "URL",
 };
 // The log holds keys like login_failure, but people search for what the panel shows.
 export function accessLogSearchKeys(search: string, libraryNames?: ReadonlyMap<string, string>): AccessLogSearchKeys {

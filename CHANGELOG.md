@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Editors and Admins can add, change, and clear an item's note (annotation) and source URL from the preview panel. URLs can be web links (`https://…`) or app links such as `eagle://item/…`; `javascript:`, `data:`, `file:`, and similar schemes are rejected. Saving an empty value clears the field. The list view shows the new value right away, and the access log records which fields were edited. `POST /api/items/:id/metadata` now accepts `annotation` and `url`.
+
 ## [0.8.2] - 2026-12-04
 
 ### Removed

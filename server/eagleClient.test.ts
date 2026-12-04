@@ -817,6 +817,27 @@ test("updateItemMetadata uses V2 item/update with tags and folders", async () =>
   });
 });
 
+test("updateItemMetadata sends annotation and url, including empty values that clear them", async () => {
+  const calls: RequestCall[] = [];
+  const client = createEagleClient({
+    baseUrl: "http://localhost:41595",
+    fetchImpl: async (url: string, init: { method?: string; body: string }) => {
+      calls.push({ url, init });
+      return jsonResponse({ status: "success", data: { id: "abc" } });
+    },
+  });
+
+  await client.updateItemMetadata("abc", { annotation: " A note ", url: "https://example.com " });
+  await client.updateItemMetadata("abc", { annotation: "", url: "" });
+
+  assert.deepEqual(calls.map((call) => JSON.parse(call.init.body)), [
+    { id: "abc", annotation: "A note", url: "https://example.com" },
+    { id: "abc", annotation: "", url: "" },
+  ]);
+  await assert.rejects(() => client.updateItemMetadata("abc", { annotation: 1 }), /annotation must be a string/);
+  await assert.rejects(() => client.updateItemMetadata("abc", {}), /tags, folders, annotation, or url is required/);
+});
+
 test("client surfaces Eagle HTTP error messages", async () => {
   const client = createEagleClient({
     baseUrl: "http://localhost:41595",

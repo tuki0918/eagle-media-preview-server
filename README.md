@@ -134,7 +134,7 @@ Users and sign-in session settings.
 Use this tab to choose which users can sign in to the viewer. To let other devices on the LAN open the viewer, turn on **Public Network** in Server Status. User roles define the available actions:
 
 - Viewer: browse and preview media
-- Editor: edit rating, tags, and categories from the preview panel
+- Editor: edit rating, tags, categories, notes (annotation), and source URL from the preview panel
 - Editor + Upload: everything an Editor can do, plus uploading files
 - Admin: everything an Editor can do, including uploads, plus opening every shared library, including libraries limited to selected users
 

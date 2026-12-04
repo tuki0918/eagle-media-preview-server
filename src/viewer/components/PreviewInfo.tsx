@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { EllipsisIcon, ExternalLinkIcon as LucideExternalLinkIcon, FolderIcon, LinkIcon, LoaderCircleIcon, PencilIcon, ShareIcon, TagIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,11 +8,14 @@ import { directFileUrl, isStandaloneApp } from "../fileLinks";
 import { getItemActionsVisible, subscribeItemActionsVisible } from "../itemActionsVisibilityState";
 import { folderIds, itemTags } from "../format";
 import { uniqueValues, type MetadataSuggestion } from "../metadata";
+import { isWebUrl, parseItemUrl } from "../itemUrl";
 import { getPreviewInfoState, subscribePreviewInfoState } from "../previewInfoState";
 import { errorName, fetchShareFile, shareOrDownloadFile } from "../shareFile";
 import { showErrorToast, showSuccessToast } from "../toasts";
 import type { EagleFolder, EagleItem } from "../types";
 import { MetadataPickerDialog } from "./MetadataPickerDialog";
+
+export type ItemTextField = "annotation" | "url";
 
 export interface PreviewDetailRow {
   label: string;
@@ -27,6 +30,8 @@ export interface PreviewInfoProps {
   item: EagleItem;
   onFolderSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
   onSaveMetadata: (item: EagleItem, patch: { tags: string[]; folders: string[] }, field: "tags" | "folders") => Promise<{ tags: string[]; folders: string[] }>;
+  /** Saves the note or source URL and applies it to the item; an empty value clears it. Resolves with the saved value. */
+  onSaveItemText?: (item: EagleItem, field: ItemTextField, value: string) => Promise<string>;
   onTagSuggestions: (query: string, selectedValues: string[]) => Promise<MetadataSuggestion[]> | MetadataSuggestion[];
 }
 
@@ -49,10 +54,14 @@ const previewEditChipClassName = "preview-edit-chip inline-flex h-auto min-h-7 m
 const previewMetadataRowClassName = "preview-metadata-row grid gap-2.5";
 const previewMetadataEmptyClassName = "preview-metadata-empty m-0 text-[13px] text-muted-foreground";
 
-export function PreviewDetailsPanel({ canEditMetadata = false, detailRows, folders, item, onFolderSuggestions, onSaveMetadata, onTagSuggestions }: PreviewInfoProps) {
+export function PreviewDetailsPanel({ canEditMetadata = false, detailRows, folders, item, onFolderSuggestions, onSaveItemText, onSaveMetadata, onTagSuggestions }: PreviewInfoProps) {
   return (
     <section className={previewDetailsSectionClassName}>
-      <PreviewItemText item={item} />
+      {canEditMetadata && onSaveItemText ? (
+        <PreviewItemTextEditor key={String(item.id || item.name || "")} item={item} onSave={onSaveItemText} />
+      ) : (
+        <PreviewItemText item={item} />
+      )}
       {canEditMetadata ? (
         <PreviewMetadataEditor
           key={String(item.id || item.name || "")}
@@ -77,6 +86,15 @@ export function PreviewDetailsPanel({ canEditMetadata = false, detailRows, folde
   );
 }
 
+const previewAnnotationClassName =
+  "preview-item-annotation m-0 whitespace-pre-wrap rounded-xl bg-[color-mix(in_srgb,var(--muted)_70%,transparent)] px-3.5 py-3 text-[13px] leading-[1.6] text-foreground [overflow-wrap:anywhere]";
+const previewUrlClassName =
+  "preview-item-url grid min-h-10 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl border border-border px-3.5 text-[13px] leading-[1.35] text-foreground no-underline transition-colors hover:bg-muted hover:text-foreground";
+const ITEM_TEXT_LABELS: Record<ItemTextField, { add: string; heading: string; noun: string }> = {
+  annotation: { add: "Add note", heading: "Notes", noun: "note" },
+  url: { add: "Add source URL", heading: "Source", noun: "source URL" },
+};
+
 function PreviewItemText({ item }: { item: EagleItem }) {
   const annotation = itemTextValue(item.annotation);
   const url = itemTextValue(item.url);
@@ -86,39 +104,270 @@ function PreviewItemText({ item }: { item: EagleItem }) {
       {annotation ? (
         <section className="preview-item-text grid gap-2.5" aria-label="Notes">
           <h3 className={previewSectionHeadingClassName}>Notes</h3>
-          <p className="preview-item-annotation m-0 whitespace-pre-wrap rounded-xl bg-[color-mix(in_srgb,var(--muted)_70%,transparent)] px-3.5 py-3 text-[13px] leading-[1.6] text-foreground [overflow-wrap:anywhere]">
-            {annotation}
-          </p>
+          <AnnotationText value={annotation} />
         </section>
       ) : null}
       {url ? (
         <section className="preview-item-source grid gap-2.5" aria-label="Source">
           <h3 className={previewSectionHeadingClassName}>Source</h3>
-          <a
-            className="preview-item-url grid min-h-10 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-xl border border-border px-3.5 text-[13px] leading-[1.35] text-foreground no-underline transition-colors hover:bg-muted hover:text-foreground"
-            href={url}
-            target="_blank"
-            rel="noopener"
-            title={url}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
-            <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{urlLabel(url)}</span>
-            <LucideExternalLinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
-          </a>
+          <SourceLink url={url} />
         </section>
       ) : null}
     </>
   );
 }
 
-function urlLabel(url: string) {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
-  } catch {
-    return url;
+function AnnotationText({ value }: { value: string }) {
+  return <p className={previewAnnotationClassName}>{value}</p>;
+}
+
+function SourceLink({ url }: { url: string }) {
+  // Web and app links (eagle://, say) open through the parsed URL; anything else Eagle holds is shown as text.
+  const parsed = parseItemUrl(url);
+  if (!parsed) {
+    return (
+      <p className={`${previewUrlClassName} m-0 hover:bg-transparent`} title={url}>
+        <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{url}</span>
+      </p>
+    );
   }
+  return (
+    <a
+      className={previewUrlClassName}
+      href={parsed.href}
+      // An app link hands off to its app, so it doesn't leave an empty tab behind.
+      {...(isWebUrl(parsed) ? { target: "_blank", rel: "noopener" } : {})}
+      title={url}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <LinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
+      <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{isWebUrl(parsed) ? urlLabel(parsed) : parsed.href}</span>
+      <LucideExternalLinkIcon className="size-4 flex-none text-muted-foreground" aria-hidden="true" />
+    </a>
+  );
+}
+
+// Shows the item's current values rather than a copy taken when it opened: a save started before
+// the preview left and came back to this item lands on the item, and the next render picks it up.
+// Only the draft being typed lives in the form.
+function PreviewItemTextEditor({ item, onSave }: { item: EagleItem; onSave: NonNullable<PreviewInfoProps["onSaveItemText"]> }) {
+  const values: Record<ItemTextField, string> = {
+    annotation: itemTextValue(item.annotation),
+    url: itemTextValue(item.url),
+  };
+  const [editing, setEditing] = useState<ItemTextField | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const save = async (field: ItemTextField, nextValue: string) => {
+    if (saving) return false;
+    const value = nextValue.trim();
+    if (value === values[field]) {
+      setEditing(null);
+      return true;
+    }
+    setSaving(true);
+    try {
+      const saved = itemTextValue(await onSave(item, field, value));
+      setEditing(null);
+      const { heading, noun } = ITEM_TEXT_LABELS[field];
+      showSuccessToast(`${heading} saved`, { description: saved ? `The ${noun} was updated.` : `The ${noun} was cleared.` });
+      return true;
+    } catch (error) {
+      showErrorToast(`Unable to save ${ITEM_TEXT_LABELS[field].noun}`, { description: errorMessage(error) });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="preview-item-text-editor grid gap-6" aria-busy={saving}>
+      {(["annotation", "url"] as const).map((field) => (
+        <EditableItemTextRow
+          key={field}
+          field={field}
+          value={values[field]}
+          editing={editing === field}
+          disabled={saving || (editing !== null && editing !== field)}
+          saving={saving && editing === field}
+          onEdit={() => {
+            if (!saving) setEditing(field);
+          }}
+          onCancel={() => {
+            if (!saving) setEditing(null);
+          }}
+          onSave={(value) => save(field, value)}
+        />
+      ))}
+    </section>
+  );
+}
+
+function EditableItemTextRow({
+  disabled,
+  editing,
+  field,
+  onCancel,
+  onEdit,
+  onSave,
+  saving,
+  value,
+}: {
+  disabled: boolean;
+  editing: boolean;
+  field: ItemTextField;
+  onCancel: () => void;
+  onEdit: () => void;
+  onSave: (value: string) => Promise<boolean>;
+  saving: boolean;
+  value: string;
+}) {
+  const { add, heading, noun } = ITEM_TEXT_LABELS[field];
+  const editLabel = `Edit ${noun}`;
+  const sectionClassName = field === "annotation" ? "preview-item-text grid gap-2.5" : "preview-item-source grid gap-2.5";
+  return (
+    <section className={sectionClassName} aria-label={heading}>
+      <MetadataHeading
+        label={heading}
+        count={0}
+        action={(
+          <Button type="button" variant="ghost" size="icon" className="preview-item-text-edit -my-2 size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground max-[540px]:size-9 [&_svg]:size-4" title={editLabel} aria-label={editLabel} disabled={disabled || editing} onClick={onEdit}>
+            <PencilIcon aria-hidden="true" />
+          </Button>
+        )}
+      />
+      {editing ? (
+        <ItemTextForm field={field} initialValue={value} saving={saving} onCancel={onCancel} onSave={onSave} />
+      ) : value ? (
+        field === "annotation" ? <AnnotationText value={value} /> : <SourceLink url={value} />
+      ) : (
+        <button type="button" className="preview-item-text-add flex min-h-9 w-full cursor-pointer items-center rounded-xl border border-dashed border-border bg-transparent px-3 text-left text-[13px] text-muted-foreground transition-colors hover:border-input hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45" disabled={disabled} onClick={onEdit}>
+          {add}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function ItemTextForm({
+  field,
+  initialValue,
+  onCancel,
+  onSave,
+  saving,
+}: {
+  field: ItemTextField;
+  initialValue: string;
+  onCancel: () => void;
+  onSave: (value: string) => Promise<boolean>;
+  saving: boolean;
+}) {
+  const [draft, setDraft] = useState(initialValue);
+  const [invalid, setInvalid] = useState(false);
+  const inputRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const { heading } = ITEM_TEXT_LABELS[field];
+  const errorId = `previewItemTextError-${field}`;
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, []);
+
+  const submit = async () => {
+    const value = draft.trim();
+    if (field === "url" && value && !parseItemUrl(value)) {
+      setInvalid(true);
+      inputRef.current?.focus();
+      return;
+    }
+    await onSave(value);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.key === "Escape") {
+      // Keeps Escape from also closing the preview.
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    } else if (event.key === "Enter" && (field === "url" || event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  return (
+    <form
+      className="preview-item-text-form grid gap-2"
+      // The URL check below shows its own message in place of the browser's.
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {field === "annotation" ? (
+        <textarea
+          ref={inputRef}
+          name="annotation"
+          aria-label={heading}
+          rows={4}
+          value={draft}
+          disabled={saving}
+          placeholder="Add a note"
+          className="preview-item-annotation-input min-h-24 w-full resize-y rounded-xl border border-input bg-transparent px-3.5 py-3 text-base leading-[1.6] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 md:text-[13px] dark:bg-input/30"
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={handleKeyDown}
+        />
+      ) : (
+        <input
+          ref={inputRef}
+          name="url"
+          type="url"
+          inputMode="url"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-label={heading}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? errorId : undefined}
+          value={draft}
+          disabled={saving}
+          placeholder="https://"
+          className="preview-item-url-input h-10 w-full min-w-0 rounded-xl border border-input bg-transparent px-3.5 text-base text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-[13px] dark:bg-input/30"
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setInvalid(false);
+          }}
+          onKeyDown={handleKeyDown}
+        />
+      )}
+      {invalid ? (
+        <p id={errorId} className="preview-item-text-error m-0 text-xs text-destructive" role="alert">
+          Enter a URL like https://example.com or eagle://item/…
+        </p>
+      ) : null}
+      <div className="flex items-center justify-between gap-2">
+        <p className="m-0 text-xs text-muted-foreground">Leave empty to clear.</p>
+        <div className="flex gap-2">
+          <Button type="button" variant="ghost" size="sm" className="rounded-full" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" className="preview-item-text-save rounded-full" disabled={saving}>
+            {saving ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
+            {saving ? "Saving…" : "Save"}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function urlLabel(url: URL) {
+  return `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
 }
 
 export function PreviewInfoDetails() {

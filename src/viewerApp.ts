@@ -1601,7 +1601,32 @@ function renderPreviewDetails(item: EagleItem) {
     onTagSuggestions: tagSuggestionItems,
     onFolderSuggestions: folderSuggestionItems,
     onSaveMetadata: savePreviewMetadata,
+    onSaveItemText: savePreviewItemText,
   });
+}
+
+async function savePreviewItemText(item: EagleItem, field: "annotation" | "url", value: string) {
+  if (!state.permissions.writeMetadata) {
+    throw new Error("Metadata editing is not allowed for this viewer");
+  }
+  const itemId = String(item.id || "");
+  try {
+    const data = await postJson<{ annotation?: unknown; url?: unknown }>(
+      `/api/items/${encodeURIComponent(itemId)}/metadata`,
+      field === "annotation" ? { annotation: value } : { url: value },
+    );
+    const saved = typeof data[field] === "string" ? data[field] : value;
+    const patch = { [field]: saved };
+    Object.assign(item, patch);
+    updateItemInState(itemId, patch);
+    // List rows show the note and URL, so they pick up the new value right away.
+    render();
+    if (isCurrentPreviewItem(itemId)) renderPreviewDetails(item);
+    return saved;
+  } catch (error) {
+    handleAuthError(error);
+    throw error instanceof Error ? error : new Error(errorMessage(error));
+  }
 }
 
 async function savePreviewMetadata(item: EagleItem, { tags, folders }: { tags: string[]; folders: string[] }, field: "tags" | "folders") {

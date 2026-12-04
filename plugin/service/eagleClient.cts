@@ -36,8 +36,10 @@ interface ListItemsOptions extends PageOptions {
 }
 
 interface UpdateMetadataInput {
+  annotation?: unknown;
   folders?: unknown;
   tags?: unknown;
+  url?: unknown;
 }
 
 interface SearchItemsOptions extends PageOptions {
@@ -635,13 +637,15 @@ function createEagleClient(options: EagleClientOptions = {}) {
       );
     },
 
-    async updateItemMetadata(id: string, { tags, folders }: UpdateMetadataInput = {}) {
-      const body: { folders?: string[]; id: unknown; tags?: string[] } = { id };
+    async updateItemMetadata(id: string, { annotation, folders, tags, url }: UpdateMetadataInput = {}) {
+      const body: { annotation?: string; folders?: string[]; id: unknown; tags?: string[]; url?: string } = { id };
       if (tags !== undefined) body.tags = normalizeStringArray(tags, "tags");
       if (folders !== undefined) body.folders = normalizeStringArray(folders, "folders");
+      if (annotation !== undefined) body.annotation = normalizeString(annotation, "annotation");
+      if (url !== undefined) body.url = normalizeString(url, "url");
       if (!body.id) throw new Error("id is required");
-      if (body.tags === undefined && body.folders === undefined) {
-        throw new Error("tags or folders is required");
+      if (body.tags === undefined && body.folders === undefined && body.annotation === undefined && body.url === undefined) {
+        throw new Error("tags, folders, annotation, or url is required");
       }
       return unwrapData(
         await request("/api/v2/item/update", {
@@ -651,6 +655,13 @@ function createEagleClient(options: EagleClientOptions = {}) {
       );
     },
   };
+}
+
+function normalizeString(value: unknown, fieldName: string) {
+  if (typeof value !== "string") {
+    throw new Error(`${fieldName} must be a string`);
+  }
+  return value.trim();
 }
 
 function normalizeStringArray(value: unknown, fieldName: string) {
