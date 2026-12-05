@@ -210,6 +210,55 @@ test("listItems pages across rating groups when several ratings are selected", a
   );
 });
 
+// "Search in": exactly one item/get, with the field in the shape Eagle reads (a wrong type is ignored
+// by Eagle, which then answers every item).
+function searchInClient() {
+  const bodies: Array<Record<string, unknown>> = [];
+  const urls: string[] = [];
+  const client = createEagleClient({
+    baseUrl: "http://eagle.local:41595",
+    fetchImpl: async (url: string, init: { method?: string; body: string }) => {
+      urls.push(url);
+      bodies.push(JSON.parse(init.body));
+      return jsonResponse({ status: "success", data: { data: [{ id: "x" }], total: 69, offset: 30, limit: 30 } });
+    },
+  });
+  return { bodies, client, urls };
+}
+
+test("listItems sends Search in Name as Eagle's keywords array, one item/get", async () => {
+  const { bodies, client, urls } = searchInClient();
+  const result = await client.listItems({ offset: 30, limit: 30, nameWords: ["red", "", "fox"], folderId: "F1", ext: "jpg", rating: "3", tags: ["wild"] });
+  assert.deepEqual(result, { items: [{ id: "x" }], total: 69, offset: 30, limit: 30 });
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /\/api\/v2\/item\/get/);
+  const { fields, ...body } = bodies[0];
+  assert.ok(Array.isArray(fields));
+  assert.deepEqual(body, { offset: 30, limit: 30, folders: ["F1"], ext: "jpg", keywords: ["red", "fox"], tags: ["wild"], rating: 3 });
+});
+
+test("listItems sends Search in Note and URL as one string each", async () => {
+  const note = searchInClient();
+  await note.client.listItems({ annotation: "red fox\nline", rating: "0" });
+  const { fields: _noteFields, ...noteBody } = note.bodies[0];
+  assert.deepEqual(noteBody, { offset: 0, limit: 30, annotation: "red fox\nline", rating: 0 });
+
+  const url = searchInClient();
+  await url.client.listItems({ url: "example.com/?a=b&c", isUnfiled: true });
+  const { fields: _urlFields, ...urlBody } = url.bodies[0];
+  assert.deepEqual(urlBody, { offset: 0, limit: 30, isUnfiled: true, url: "example.com/?a=b&c" });
+  assert.equal(note.bodies.length + url.bodies.length, 2);
+});
+
+test("listItems leaves out empty or mistyped Search in values, and never splits a limited search by rating", async () => {
+  const { bodies, client } = searchInClient();
+  await client.listItems({ nameWords: [""], annotation: "", url: 5 as unknown as string });
+  assert.ok(!("keywords" in bodies[0]) && !("annotation" in bodies[0]) && !("url" in bodies[0]));
+  await assert.rejects(client.listItems({ annotation: "x", rating: "3,0" }), /one rating at a time/);
+  await assert.rejects(client.listItems({ nameWords: ["x"], rating: "5,4" }), /one rating at a time/);
+  assert.equal(bodies.length, 1);
+});
+
 test("listItems sends multiple tag filters with keywords", async () => {
   const calls: RequestCall[] = [];
   const client = createEagleClient({

@@ -789,3 +789,100 @@ test("the ids a check acts on stay in step with each item's state", async () => 
   assert.deepEqual(names(await backend.listItems()), ["late", "banana", "cat photo", "apple"]);
   assert.deepEqual(inStep().indexed, { unreadable: 0, recheck: 0, outside: 0 });
 });
+
+// "Search in": one field, matched like Eagle's item/get over the rows already loaded.
+const SEARCH_IN_ITEMS: TestItem[] = [
+  { id: "N1", name: "Red Fox Photo", ext: "jpg", star: 3, tags: ["wild"], folders: ["F1"], modificationTime: 900, annotation: "zzneedle\nline two", url: "https://Example.com/fox?a=b&c" },
+  { id: "N2", name: "fox red", star: 0, tags: ["wild", "red"], modificationTime: 800, annotation: "plain", url: "https://example.com/other" },
+  { id: "N3", name: "red panda", ext: "jpg", star: 3, folders: ["F1A"], modificationTime: 700, annotation: "ZZNEEDLE too" },
+  { id: "N4", name: "a.c -y OR \"q\"", star: 5, modificationTime: 600, annotation: "fox red", url: "fox red" },
+  { id: "N5", name: "no note", modificationTime: 500 },
+  // Locked: in the locked folder's child, and in both an open and the locked folder.
+  { id: "LK1", name: "red fox locked", folders: ["LOCKCHILD"], modificationTime: 1000, annotation: "zzneedle", url: "https://example.com/fox" },
+  { id: "LK2", name: "red fox mixed", folders: ["F1", "LOCK"], modificationTime: 1100, annotation: "zzneedle", url: "https://example.com/fox" },
+  { id: "LK3", name: "red fox top", folders: ["LOCK"], star: 3, modificationTime: 1200, annotation: "zzneedle", url: "https://example.com/fox" },
+];
+const ids = (page: { items: Array<{ id?: string }> }) => page.items.map((item) => item.id);
+
+test("Search in Name requires every word, case-insensitively, in any order", async () => {
+  const backend = createFsBackend({ libraryPath: await createLibrary({ items: SEARCH_IN_ITEMS }) });
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["RED", "fox"] })), ["N1", "N2"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["fox", "red"] })), ["N1", "N2"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"] })), ["N1", "N2", "N3"]);
+  // Literal: no operators or regular expressions.
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["a.c", "-y", "OR", "\"q\""] })), ["N4"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["a?c"] })), []);
+  // Not the note or URL.
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["zzneedle"] })), []);
+});
+
+test("Search in Note and URL match the whole text as one substring", async () => {
+  const backend = createFsBackend({ libraryPath: await createLibrary({ items: SEARCH_IN_ITEMS }) });
+  assert.deepEqual(ids(await backend.listItems({ annotation: "zzNeedle" })), ["N1", "N3"]);
+  assert.deepEqual(ids(await backend.listItems({ annotation: "needle\nline" })), ["N1"]);
+  // One substring, not words: "red fox" is in no note, "fox red" only in N4's.
+  assert.deepEqual(ids(await backend.listItems({ annotation: "red fox" })), []);
+  assert.deepEqual(ids(await backend.listItems({ annotation: "fox red" })), ["N4"]);
+  assert.deepEqual(ids(await backend.listItems({ url: "example.com/FOX?a=b&c" })), ["N1"]);
+  assert.deepEqual(ids(await backend.listItems({ url: "fox red" })), ["N4"]);
+  // An item with no note or URL never matches.
+  assert.deepEqual(ids(await backend.listItems({ url: "e" })), ["N1", "N2", "N4"]);
+  // Not the name.
+  assert.deepEqual(ids(await backend.listItems({ annotation: "panda" })), []);
+});
+
+test("Search in ANDs with every filter, pages with a stable total, and keeps the default order", async () => {
+  const backend = createFsBackend({ libraryPath: await createLibrary({ items: SEARCH_IN_ITEMS }) });
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], folderId: "F1" })), ["N1"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], ext: "jpg", rating: "3" })), ["N1", "N3"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], rating: "0" })), ["N2"]);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], tags: ["wild", "red"] })), ["N2"]);
+  assert.deepEqual(ids(await backend.listItems({ annotation: "zzneedle", isUnfiled: true })), []);
+  assert.deepEqual(ids(await backend.listItems({ url: "example", isUntagged: true })), []);
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], folderId: "F1", ext: "jpg", rating: "3", tags: ["wild"] })), ["N1"]);
+
+  // limit is clamped to 30 like Eagle's; a 35-match list gives two disjoint pages with one total.
+  const many: TestItem[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `P${index}`, name: index < 35 ? `page hit ${index}` : `other ${index}`, modificationTime: 1000 - index,
+  }));
+  const paged = createFsBackend({ libraryPath: await createLibrary({ items: many }) });
+  const first = await paged.listItems({ nameWords: ["hit"], offset: 0, limit: 30 });
+  const second = await paged.listItems({ nameWords: ["hit"], offset: 30, limit: 30 });
+  const past = await paged.listItems({ nameWords: ["hit"], offset: 100, limit: 30 });
+  assert.deepEqual([first.total, second.total, past.total], [35, 35, 35]);
+  assert.deepEqual([...ids(first), ...ids(second)], many.slice(0, 35).map((item) => item.id));
+  assert.deepEqual(ids(past), []);
+});
+
+test("Search in never lists or counts an item in a locked folder or its children", async () => {
+  const backend = createFsBackend({ libraryPath: await createLibrary({ items: SEARCH_IN_ITEMS }) });
+  for (const options of [
+    { nameWords: ["red", "fox"] },
+    { annotation: "zzneedle" },
+    { url: "example.com/fox" },
+    { nameWords: ["fox"], folderId: "F1" },
+    { annotation: "zzneedle", folderId: "LOCK" },
+    { url: "fox", folderId: "LOCKCHILD" },
+    { annotation: "zzneedle", rating: "3" },
+  ]) {
+    const page = await backend.listItems({ limit: 100, ...options });
+    const listed = ids(page);
+    assert.ok(!listed.some((id) => String(id).startsWith("LK")), `${JSON.stringify(options)} listed ${listed}`);
+    assert.equal(page.total, listed.length, JSON.stringify(options));
+  }
+});
+
+test("Search in refuses several ratings and keeps no answers of its own", async () => {
+  const backend = createFsBackend({ libraryPath: await createLibrary({ items: SEARCH_IN_ITEMS }), refreshIntervalMs: 0, refreshWaitMs: 5000 });
+  await assert.rejects(backend.listItems({ nameWords: ["red"], rating: "3,0" }), /one rating at a time/);
+  // Duplicates are one rating.
+  assert.deepEqual(ids(await backend.listItems({ nameWords: ["red"], rating: "3,3" })), ["N1", "N3"]);
+
+  // The structured-filter list is cached as for a plain listing; the field match is not.
+  await backend.listItems({ ext: "jpg" });
+  const before = backend.stats().cachedAnswers;
+  for (const options of [{ nameWords: ["red"] }, { nameWords: ["fox"] }, { annotation: "a" }, { annotation: "b" }, { url: "c" }, { url: "d" }]) {
+    await backend.listItems({ ext: "jpg", ...options });
+  }
+  assert.equal(backend.stats().cachedAnswers, before);
+});
