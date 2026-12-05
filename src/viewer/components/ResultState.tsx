@@ -1,10 +1,11 @@
 import { FolderOpenIcon, InboxIcon, SearchXIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { ResultMessageAction } from "../resultSurfaceState";
 import type { ViewerMode } from "../types";
 
 export type ResultStateViewProps =
-  | { kind: "message"; text: string; className?: string; detail?: string; title?: string }
+  | { kind: "message"; text: string; actions?: ReadonlyArray<ResultMessageAction>; className?: string; detail?: string; title?: string }
   | {
     kind: "empty";
     /** Labels of the clearable filters (search text, tags, type, rating), shown so the user sees what narrowed the results. */
@@ -50,6 +51,7 @@ export function ResultStateView(props: ResultStateViewProps) {
           </>
         ) : props.text}
         {props.detail ? <p className={messageDetailClassName}>{props.detail}</p> : null}
+        <MessageActions actions={props.actions} />
       </div>
     );
   }
@@ -123,4 +125,18 @@ function messageClassName(className?: string) {
   if (className === "error") return errorMessageClassName;
   if (!className || className === "empty") return emptyMessageClassName;
   return className;
+}
+
+// Adapted from tuki0918/search-fields: the actions a message offers (Retry, Search all fields).
+function MessageActions({ actions }: { actions?: ReadonlyArray<ResultMessageAction> }) {
+  if (!actions?.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap justify-center gap-2">
+      {actions.map((action) => (
+        <Button key={action.label} id={action.id} type="button" variant="outline" className={emptyStateButtonClassName} onClick={action.onClick}>
+          {action.label}
+        </Button>
+      ))}
+    </div>
+  );
 }

@@ -1,3 +1,4 @@
+import { searchFieldLabel, type SearchField } from "./searchFieldsState";
 import { sortSummary } from "./sort";
 import type { ViewerState } from "./types";
 
@@ -15,9 +16,11 @@ export function hasResettableFilters({ query, tags, ext, rating, sort }: FilterS
 }
 
 // Short labels for the filters hidden inside the search panel (folders already show in the header title).
-export function activeFilterLabels({ query, tags, ext, rating, sort, order }: Pick<FilterState, "query" | "tags" | "ext" | "rating" | "sort" | "order">) {
+// `searchField` is the field the list's search is limited to ("Search in"), if any: the query then
+// reads `"zebra" in Name`.
+export function activeFilterLabels({ query, tags, ext, rating, sort, order, searchField }: Pick<FilterState, "query" | "tags" | "ext" | "rating" | "sort" | "order"> & { searchField?: SearchField | null }) {
   const labels: string[] = [];
-  if (query) labels.push(`"${query}"`);
+  if (query) labels.push(searchField ? `"${query}" in ${searchFieldLabel(searchField)}` : `"${query}"`);
   for (const tag of tags) labels.push(`#${tag}`);
   if (ext) labels.push(ext.toUpperCase());
   if (rating) labels.push(ratingFilterSummary(rating));
