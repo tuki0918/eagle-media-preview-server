@@ -156,6 +156,8 @@ let listSearchField: SearchField | null = null;
 // asked for or shown now ("" when there is none). See loadItems.
 let appliedQuery: AppliedQuery | null = null;
 let listQueryKey = "";
+// An open preview was hidden while a different list loads (see hidePreviewUntilListLoads).
+let previewHiddenForList = false;
 let itemTypesState: "idle" | "loading" | "loaded" = "idle";
 // The type menu lists what the open folder holds, so its extensions belong to this folder.
 let itemTypesFolderId = "";
@@ -204,7 +206,7 @@ export function initViewer() {
 async function init() {
   subscribeSearchField(() => {
     renderSearchControlButtons();
-    if (getShellView() !== "viewer" || !searchFieldsAvailable || state.section !== "items" || !state.query || state.smartFolderId) return;
+    if (getShellView() !== "viewer" || !searchFieldsAvailable || state.section !== "items" || !state.query.trim() || state.smartFolderId) return;
     // The search text is matched against another field now: a new list, from page one.
     state.offset = 0;
     resetPreviewState();
@@ -782,9 +784,24 @@ function invalidateAppliedView({ newSession = false }: { newSession?: boolean } 
 
 // Preview steps through the shown list, so it closes with it (and leaves the address bar).
 function closePreviewOfInvalidList() {
+  previewHiddenForList = false;
   if (!state.previewItemId && !isPreviewDialogOpen()) return;
   resetPreviewState();
   syncUrlState({ replace: true });
+}
+
+// Hides an open preview while another list loads, keeping state.previewItemId (the item the address
+// asks for): syncPreviewFromState shows it again if the new list has it.
+function hidePreviewUntilListLoads() {
+  if (!isPreviewDialogOpen()) return;
+  resetPreviewDialogState();
+  clearPreviewContents();
+  previewHiddenForList = true;
+}
+
+// Search in counts for Reset filters when the server offers it and a field is chosen.
+function searchFieldResettable() {
+  return searchFieldsAvailable && getSearchField() !== null;
 }
 
 function searchAllFieldsInstead() {
@@ -796,6 +813,12 @@ function searchAllFieldsInstead() {
 function renderOneRatingNotice(field: SearchField) {
   invalidateAppliedView();
   closePreviewOfInvalidList();
+  // The filter panel overlays the results; on a narrow screen it would cover the notice's action.
+  // It closes (every filter is kept), and focus moves to the action once it is shown.
+  if (state.filtersOpen) {
+    state.filtersOpen = false;
+    syncUrlState({ replace: true });
+  }
   resetTileAutoLoading();
   state.tilesLoadingMore = false;
   state.items = [];
@@ -811,6 +834,7 @@ function renderOneRatingNotice(field: SearchField) {
   renderSearchControlButtons();
   updateStatus();
   updatePager();
+  window.setTimeout(() => document.getElementById("searchAllFields")?.focus({ preventScroll: true }), 0);
 }
 
 // A limited search that failed: its message names the scope, which is kept; only the user's click
@@ -1123,10 +1147,15 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
     searchField,
   });
   // A fresh list replaces the applied one only once it loads; until then nothing plays from it.
-  const snapshot = continuesList ? null : querySnapshot(searchField, sort);
+  let snapshot = continuesList ? null : querySnapshot(searchField, sort);
   if (snapshot) {
+    const nextKey = appliedQueryKey(snapshot);
+    // Another list where either side is a limited search (history navigation, for one): Preview
+    // stops showing the old list's item at once. The item the address asks for is kept and shown
+    // again if the new list has it.
+    if ((searchField || listSearchField) && nextKey !== listQueryKey) hidePreviewUntilListLoads();
     appliedQuery = null;
-    listQueryKey = appliedQueryKey(snapshot);
+    listQueryKey = nextKey;
     listSearchField = searchField;
     renderSearchControlButtons();
   }
@@ -1162,6 +1191,11 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
       if (sortTurnedOff) sortAvailable = false;
       Object.assign(state, { sort: "", order: "" });
       listSort = "";
+      // The list is shown in the default order, so that is the list the slideshow may play.
+      if (snapshot) {
+        snapshot = { ...snapshot, sort: "", order: "" };
+        listQueryKey = appliedQueryKey(snapshot);
+      }
       if (append || state.offset > 0) state.offset = 0;
       syncUrlState({ replace: true });
       renderSearchControlButtons();
@@ -1211,6 +1245,9 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
       renderSearchControlButtons();
     }
     syncPreviewFromState();
+    // A preview hidden for this list whose item isn't in it is gone, from the address too.
+    if (previewHiddenForList && !isPreviewDialogOpen()) closePreviewOfInvalidList();
+    previewHiddenForList = false;
   } catch (error) {
     if (requestId !== state.requestId) return;
     if (handleAuthError(error)) return;
@@ -1222,6 +1259,7 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
     }
     state.items = [];
     state.total = 0;
+    if (previewHiddenForList) closePreviewOfInvalidList();
     if (searchField && !(error instanceof ApiError && (error.code === "LIBRARY_CHANGED" || isLibraryNotSharedError(error) || isLibraryForbiddenError(error)))) {
       invalidateAppliedView();
       closePreviewOfInvalidList();
@@ -1568,7 +1606,7 @@ function renderSearchControlButtons() {
     filtersOpen: state.filtersOpen,
     folders: state.folders,
     hasActiveFilters: hasActiveFilters(state),
-    hasResettableFilters: hasResettableFilters(state),
+    hasResettableFilters: hasResettableFilters(state) || searchFieldResettable(),
     searchQuery: state.query,
     section: state.section,
     selectedExt: state.ext,
@@ -1923,7 +1961,7 @@ function renderEmptyState() {
     kind: "empty",
     filterLabels: activeFilterLabels({ ...state, searchField: listSearchField }),
     hasActiveFilters: hasActiveFilters(state),
-    hasClearableFilters: hasResettableFilters(state),
+    hasClearableFilters: hasResettableFilters(state) || searchFieldResettable(),
     onClearFilters: resetFilters,
     onShowAllItems: openAllItems,
     viewMode: state.viewMode,
@@ -1988,7 +2026,11 @@ function resetTagList() {
 
 // Reset filters and Clear filters: every filter, Search in included (back to All fields).
 function resetFilters() {
-  if (!hasResettableFilters(state)) return;
+  if (!hasResettableFilters(state)) {
+    // Only Search in differs from the default: the search box is empty, so the list stays as it is.
+    if (searchFieldResettable()) setSearchField(null);
+    return;
+  }
   Object.assign(state, resetFilterState(state));
   // After the query is cleared, so the Search in listener has nothing to reload: one list below.
   setSearchField(null);

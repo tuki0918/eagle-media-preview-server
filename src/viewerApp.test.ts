@@ -1786,6 +1786,124 @@ describe("viewer app Search in", () => {
     expect(getSearchControlsState()).toMatchObject({ sortAvailable: true, sortPreparing: "" });
   });
 
+  test("entering the one-rating notice closes the filter panel so its action is reachable, keeping every filter", async () => {
+    window.localStorage.setItem("eagleSearchIn", "name");
+    history.replaceState(null, "", "/viewer?q=fox&rating=5&filters=1");
+    const { listParams } = serveViewer();
+    const { getResultSurfaceState, getSearchControlsState, shellActions } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["in-name"]));
+    expect(getSearchControlsState().filtersOpen).toBe(true);
+    const before = listParams().length;
+    vi.useFakeTimers();
+    shellActions.changeRating("5,4");
+    expect(getResultSurfaceState()).toMatchObject({ kind: "message", text: "Search in Name works with one rating at a time." });
+    expect(getSearchControlsState()).toMatchObject({ filtersOpen: false, searchQuery: "fox", selectedRating: "5,4" });
+    expect(new URLSearchParams(window.location.search).has("filters")).toBe(false);
+    // Focus moves to the action once it is rendered (here a stand-in element).
+    const action = document.createElement("button");
+    action.id = "searchAllFields";
+    document.body.append(action);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    expect(document.activeElement).toBe(action);
+    expect(listParams()).toHaveLength(before);
+  });
+
+  test("history navigation to another limited list hides the old preview at once, and shows the address's item if the new list has it", async () => {
+    window.localStorage.setItem("eagleSearchIn", "name");
+    history.replaceState(null, "", "/viewer?q=fox");
+    const held = new Map<string, () => void>();
+    serveViewer({
+      items: (params) => {
+        const query = params.get("q") || "";
+        const answer = () => jsonResponse({ items: query === "nomatch" ? [] : [{ id: "fox-1", ext: "jpg" }, { id: "fox-2", ext: "jpg" }], total: query === "nomatch" ? 0 : 2, searchFields: params.get("searchFields") });
+        if (query.startsWith("held-") || query === "nomatch") return new Promise((resolve) => { held.set(query, () => resolve(answer())); });
+        return answer();
+      },
+    });
+    const { getResultSurfaceState, shellActions } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["fox-1", "fox-2"]));
+    const { getPreviewDialogState } = await import("./viewer/previewDialogState");
+    const { getPreviewBodyState } = await import("./viewer/previewBodyState");
+    const openFox = () => {
+      const surface = getResultSurfaceState();
+      if (surface.kind !== "list") throw new Error("no list");
+      surface.onOpenPreview(surface.items[0]);
+    };
+    openFox();
+    expect(getPreviewDialogState().open).toBe(true);
+
+    // Back to a list without the item, its answer held: the preview goes away while it loads.
+    history.replaceState(null, "", "/viewer?q=nomatch");
+    shellActions.handleUrlPop();
+    expect(getPreviewDialogState().open).toBe(false);
+    expect(getPreviewBodyState()?.item).toBeFalsy();
+    held.get("nomatch")!();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toBe("empty"));
+    expect(getPreviewDialogState().open).toBe(false);
+    expect(new URLSearchParams(window.location.search).has("item")).toBe(false);
+
+    // A history entry whose list has the item: hidden while pending, shown again once it loads.
+    history.replaceState(null, "", "/viewer?q=fox");
+    shellActions.handleUrlPop();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["fox-1", "fox-2"]));
+    openFox();
+    history.replaceState(null, "", "/viewer?q=held-fox&item=fox-1");
+    shellActions.handleUrlPop();
+    expect(getPreviewDialogState().open).toBe(false);
+    held.get("held-fox")!();
+    await vi.waitFor(() => expect(getPreviewDialogState().open).toBe(true));
+    expect(getPreviewBodyState()?.item?.id).toBe("fox-1");
+    expect(new URLSearchParams(window.location.search).get("item")).toBe("fox-1");
+  });
+
+  test.each([
+    ["no sort status (sorting turned off)", {}],
+    ["a failed sort", { sort: { status: "failed" } }],
+  ])("after a first-page sort fallback (%s) the slideshow snapshot carries the default order", async (_label, sortAnswer) => {
+    history.replaceState(null, "", "/viewer?q=fox&ext=jpg&sort=name&order=asc");
+    serveViewer({
+      features: { searchFields: true, sort: true },
+      items: () => jsonResponse({ items: [{ id: "default-order" }], total: 1, ...sortAnswer }),
+    });
+    const { getResultSurfaceState, getSearchControlsState } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["default-order"]));
+    const { appliedQueryKey } = await import("./viewer/searchControlsState");
+    const { appliedQuery, listQueryKey } = getSearchControlsState();
+    expect(appliedQuery).toMatchObject({ query: "fox", sort: "", order: "" });
+    // The launcher compares these: they must name the same (shown) list.
+    expect(listQueryKey).toBe(appliedQueryKey(appliedQuery!));
+  });
+
+  test("search text of only spaces from the address is no limited search", async () => {
+    window.localStorage.setItem("eagleSearchIn", "name");
+    history.replaceState(null, "", "/viewer?q=%20%20&rating=5,4");
+    const { listParams } = serveViewer();
+    const { getResultSurfaceState, getSearchControlsState, searchFields } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["all"]));
+    expect(listParams()).toHaveLength(1);
+    expect(listParams()[0].has("searchFields")).toBe(false);
+    expect(listParams()[0].get("rating")).toBe("5,4");
+    expect(getSearchControlsState().listSearchField).toBeNull();
+    // Changing the field reloads nothing either.
+    searchFields.setSearchField("url");
+    expect(listParams()).toHaveLength(1);
+  });
+
+  test("Reset filters works when Search in is the only choice, without reloading the list", async () => {
+    window.localStorage.setItem("eagleSearchIn", "url");
+    const { listParams } = serveViewer();
+    const { getResultSurfaceState, getSearchControlsState, searchFields, shellActions } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["all"]));
+    expect(getSearchControlsState().hasResettableFilters).toBe(true);
+    const before = listParams().length;
+    shellActions.resetFilters();
+    expect(searchFields.getSearchField()).toBeNull();
+    expect(window.localStorage.getItem("eagleSearchIn")).toBeNull();
+    expect(getSearchControlsState().hasResettableFilters).toBe(false);
+    expect(listParams()).toHaveLength(before);
+  });
+
   test("a library switch ends the applied list: a deferred limited answer released after it is dropped", async () => {
     window.localStorage.setItem("eagleSearchIn", "name");
     history.replaceState(null, "", "/viewer?q=fox");

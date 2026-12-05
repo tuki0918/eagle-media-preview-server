@@ -53,6 +53,9 @@ describe("itemQueryParams", () => {
     expect(itemQueryParams(queryState({ query: "fox", searchField: null, sort: "name" })).get("sort")).toBe("name");
     expect(appliedSearchField({ query: "fox", searchField: "name", smartFolderId: "" })).toBe("name");
     expect(appliedSearchField({ query: "", searchField: "name", smartFolderId: "" })).toBeNull();
+    // Whitespace alone is no search (the server trims it); the All-fields request keeps its q.
+    expect(appliedSearchField({ query: "  ", searchField: "name", smartFolderId: "" })).toBeNull();
+    expect(itemQueryParams(queryState({ query: "  ", searchField: "name" })).has("searchFields")).toBe(false);
   });
 
   test("uses smart folder id instead of regular folder id", () => {

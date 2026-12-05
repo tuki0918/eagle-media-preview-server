@@ -16,7 +16,8 @@ export type ItemQueryState = Pick<ViewerState, "offset" | "query" | "tags" | "fo
  * limited choice (All fields sends nothing, so the server keeps its own full search).
  */
 export function appliedSearchField(state: Pick<ItemQueryState, "query" | "searchField" | "smartFolderId">): SearchField | null {
-  if (!state.query || state.smartFolderId || !state.searchField) return null;
+  // The server trims the text, so whitespace alone is no search (All fields' request is unchanged).
+  if (!state.query.trim() || state.smartFolderId || !state.searchField) return null;
   return state.searchField;
 }
 
