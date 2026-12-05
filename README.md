@@ -71,15 +71,16 @@ On iPhone and iPad, open the viewer in Safari, tap **Share → Add to Home Scree
 The **Search in** button beside the search box chooses what the search text matches: **All fields** (the default, the same search as before), **Name**, **Note**, or **URL**. The button names the choice, on a slightly shaded background, at every screen width, and the browser remembers it. While a search is limited, the results header also says so beside the count (for example **in Note**), even with the search panel closed. **Reset filters** and **Clear filters** return it to All fields.
 
 - **Name:** every word must appear in the name, in any order, ignoring case (`red fox` finds "Fox, red").
-- **Note** and **URL:** the text as typed, spaces included, must appear in the note or the URL, ignoring case (`red fox` doesn't find "fox red").
+- **Note** and **URL:** the text, with spaces at its start and end removed and the spaces inside kept, must appear in the note or the URL, ignoring case (`red fox` doesn't find "fox red").
 - In all three, `OR`, `-word`, quotes, and other symbols are plain text. They work as operators only in All fields, and only without other filters or a custom sort (see below).
 - The folder, tag, type, and rating filters still apply. A limited search works with one rating at a time: with several ratings selected, the viewer asks you to pick one or to search all fields.
-- Results come in the default order (newest first); Advanced Sort is paused while a limited search is shown and comes back with All fields.
-- Smart folders ignore the search text, so the button is disabled there.
+- Results come in the default order (newest first); Advanced Sort is paused while a limited search is shown and comes back with All fields. Items with the same date, or none, may come in a different order through the plugin and the standalone server.
+- The type filter matches the extension as Eagle stores it through the plugin (so `png` may miss a file stored as `PNG`), and without regard to case on the standalone server.
+- Smart folders ignore the search text, so the search controls, Search in included, aren't available there.
 
 How All fields behaves is unchanged:
 
-- Without filters or a sort, the text is searched with Eagle's full search (name, note, URL, tags, folders, and more), where `OR`, `-word`, and quotes are operators.
+- Without filters or a sort, the text goes to the full search, where `OR`, `-word`, and quotes are operators: Eagle's own search through the plugin (name, note, URL, tags, folders, and more), and the standalone server's version of it over the same kinds of text.
 - With a folder, tag, type, or rating filter, the whole text is matched against item names only, as one piece.
 - With an Advanced Sort, the text is likewise matched against names only.
 
