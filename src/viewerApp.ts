@@ -54,7 +54,7 @@ import {
 } from "./viewer/pagination";
 import { setPagerState } from "./viewer/pagerState";
 import { appliedQueryKey, setSearchControlsState, type AppliedQuery } from "./viewer/searchControlsState";
-import { setResultSurfaceState } from "./viewer/resultSurfaceState";
+import { getResultSurfaceState, setResultSurfaceState } from "./viewer/resultSurfaceState";
 import { setPreviewInfoState, clearPreviewInfoState } from "./viewer/previewInfoState";
 import { setPreviewTextState } from "./viewer/previewTextState";
 import { type PreviewBodyKind } from "./viewer/components/PreviewBody";
@@ -1107,8 +1107,21 @@ async function loadSmartFolders() {
   }
 }
 
+// Every change of the shown list (a filter, a page, history Back/Forward, All Tags, a retry) loads
+// through here, so this is where the preview invariant is kept: Preview shows only an item of the
+// list on screen. Anything but tiles loading more replaces that list, so an open preview is hidden
+// at once; the item the address asks for (state.previewItemId) is shown again if the new list has
+// it, and leaves the address otherwise (or when the list fails, or is All Tags, which has none).
 async function loadItems({ append = false }: LoadItemsOptions = {}) {
+  if (!append) hidePreviewUntilListLoads();
   if (state.section === "tags") {
+    // No item list here: answers for the one left are dropped, nothing plays from it, and Preview
+    // closes (the dialog is mounted outside the Items layout, so leaving it doesn't dismiss it).
+    state.requestId += 1;
+    resetTileAutoLoading();
+    invalidateAppliedView();
+    listSearchField = null;
+    closePreviewOfInvalidList();
     await Promise.all([loadTagOverview(), loadAllFoldersTotal()]);
     return;
   }
@@ -1149,13 +1162,8 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
   // A fresh list replaces the applied one only once it loads; until then nothing plays from it.
   let snapshot = continuesList ? null : querySnapshot(searchField, sort);
   if (snapshot) {
-    const nextKey = appliedQueryKey(snapshot);
-    // Another list where either side is a limited search (history navigation, for one): Preview
-    // stops showing the old list's item at once. The item the address asks for is kept and shown
-    // again if the new list has it.
-    if ((searchField || listSearchField) && nextKey !== listQueryKey) hidePreviewUntilListLoads();
     appliedQuery = null;
-    listQueryKey = nextKey;
+    listQueryKey = appliedQueryKey(snapshot);
     listSearchField = searchField;
     renderSearchControlButtons();
   }
@@ -1982,14 +1990,12 @@ function openAllItems() {
 function openTagList() {
   changeSearch.cancel();
   hideTagSuggestions();
-  state.requestId += 1;
   Object.assign(state, resetFilterState(), { section: "tags", filtersOpen: false });
   resetPreviewState();
-  resetTileAutoLoading();
   renderTagChips();
   renderSearchControlButtons();
   syncUrlState();
-  void loadTagOverview();
+  void loadItems();
 }
 
 function selectTagFromList(tag: string) {
@@ -2028,7 +2034,9 @@ function resetTagList() {
 function resetFilters() {
   if (!hasResettableFilters(state)) {
     // Only Search in differs from the default: the search box is empty, so the list stays as it is.
+    // An empty result offered Clear for it, so it is shown again without that action.
     if (searchFieldResettable()) setSearchField(null);
+    if (getResultSurfaceState().kind === "empty") renderEmptyState();
     return;
   }
   Object.assign(state, resetFilterState(state));
