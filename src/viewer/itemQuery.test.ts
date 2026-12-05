@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { itemMatchesFolderFilter, itemQueryParams, type ItemQueryState } from "./itemQuery";
+import { appliedSearchField, itemMatchesFolderFilter, itemQueryParams, type ItemQueryState } from "./itemQuery";
 
 const queryState = (overrides: Partial<ItemQueryState> = {}): ItemQueryState => ({
   offset: 0,
@@ -40,6 +40,22 @@ describe("itemQueryParams", () => {
     expect(itemQueryParams(queryState({ sort: "name", order: "desc" })).toString()).toBe("offset=0&limit=30&sort=name&order=desc");
     expect(itemQueryParams(queryState({ sort: "import", order: "" })).toString()).toBe("offset=0&limit=30&sort=import&order=desc");
     expect(itemQueryParams(queryState({ sort: "name", smartFolderId: "sf" })).toString()).toBe("offset=0&limit=30&smartFolderId=sf");
+  });
+
+  test("sends Search in only with search text, outside smart folders, and without a sort", () => {
+    const params = itemQueryParams(queryState({ query: "fox", searchField: "annotation", ext: "jpg", rating: "3", sort: "name", order: "asc" }));
+    expect(params.get("searchFields")).toBe("annotation");
+    expect(params.has("sort")).toBe(false);
+    expect(params.has("order")).toBe(false);
+    expect(params.get("ext")).toBe("jpg");
+    expect(itemQueryParams(queryState({ searchField: "name" })).has("searchFields")).toBe(false);
+    expect(itemQueryParams(queryState({ query: "fox", searchField: "url", smartFolderId: "s1" })).has("searchFields")).toBe(false);
+    expect(itemQueryParams(queryState({ query: "fox", searchField: null, sort: "name" })).get("sort")).toBe("name");
+    expect(appliedSearchField({ query: "fox", searchField: "name", smartFolderId: "" })).toBe("name");
+    expect(appliedSearchField({ query: "", searchField: "name", smartFolderId: "" })).toBeNull();
+    // Whitespace alone is no search (the server trims it); the All-fields request keeps its q.
+    expect(appliedSearchField({ query: "  ", searchField: "name", smartFolderId: "" })).toBeNull();
+    expect(itemQueryParams(queryState({ query: "  ", searchField: "name" })).has("searchFields")).toBe(false);
   });
 
   test("uses smart folder id instead of regular folder id", () => {

@@ -33,6 +33,13 @@ interface ListItemsOptions extends PageOptions {
   keywords?: unknown;
   rating?: unknown;
   tags?: unknown;
+  // "Search in" (one field at a time, docs/EAGLE_PLUGIN_SPEC.md): passed to item/get as they are.
+  /** Search in Name: every word must be in the name (Eagle's `keywords` array). */
+  nameWords?: readonly string[];
+  /** Search in Note: one substring of the note (Eagle's `annotation`). */
+  annotation?: string;
+  /** Search in URL: one substring of the source URL (Eagle's `url`). */
+  url?: string;
 }
 
 interface UpdateMetadataInput {
@@ -151,6 +158,17 @@ function parseRatingFilter(value: unknown): number[] {
     if (Number.isInteger(rating) && rating >= 0 && rating <= 5) ratings.add(rating);
   }
   return [...ratings].sort((left, right) => (left === 0 ? 1 : right === 0 ? -1 : right - left));
+}
+
+// The item/get fields of a "Search in" request: `keywords` (Name, non-empty words), `annotation`
+// (Note) or `url` (URL), each a non-empty string. Anything else is left out.
+function searchInBody({ nameWords, annotation, url }: Pick<ListItemsOptions, "annotation" | "nameWords" | "url">) {
+  const body: { annotation?: string; keywords?: string[]; url?: string } = {};
+  const words = Array.isArray(nameWords) ? nameWords.filter((word): word is string => typeof word === "string" && word !== "") : [];
+  if (words.length) body.keywords = words;
+  if (typeof annotation === "string" && annotation) body.annotation = annotation;
+  if (typeof url === "string" && url) body.url = url;
+  return body;
 }
 
 function normalizeOffset(value: unknown) {
@@ -381,8 +399,9 @@ function createEagleClient(options: EagleClientOptions = {}) {
       return normalizePaginatedResponse(await request("/api/v2/smartFolder/get"));
     },
 
-    async listItems({ offset = 0, limit = 30, folderId, isUntagged = false, isUnfiled = false, ext, rating, keywords, tags }: ListItemsOptions = {}) {
+    async listItems({ offset = 0, limit = 30, folderId, isUntagged = false, isUnfiled = false, ext, rating, keywords, tags, nameWords, annotation, url }: ListItemsOptions = {}) {
       const body: {
+        annotation?: string;
         ext?: unknown;
         fields: readonly string[];
         folders?: unknown[];
@@ -393,6 +412,7 @@ function createEagleClient(options: EagleClientOptions = {}) {
         offset: number;
         rating?: number;
         tags?: string[];
+        url?: string;
       } = {
         offset: normalizeOffset(offset),
         limit: clampLimit(limit),
@@ -407,10 +427,15 @@ function createEagleClient(options: EagleClientOptions = {}) {
       }
       if (ext) body.ext = ext;
       if (keywords) body.keywords = Array.isArray(keywords) ? keywords : [keywords];
+      // Eagle ignores a field of the wrong type and answers every item, so only clean values go out.
+      const searchIn = searchInBody({ nameWords, annotation, url });
+      Object.assign(body, searchIn);
       const cleanTags = (Array.isArray(tags) ? tags : [tags]).map((tag) => String(tag || "").trim()).filter(Boolean);
       if (cleanTags.length) body.tags = cleanTags;
 
       const ratings = parseRatingFilter(rating);
+      // A limited search is always exactly one item/get; the server refuses several ratings first.
+      if (ratings.length > 1 && Object.keys(searchIn).length) throw new Error("Search in works with one rating at a time");
       if (ratings.length > 1) return listItemsForRatings(body, ratings);
       if (ratings.length === 1) body.rating = ratings[0];
 

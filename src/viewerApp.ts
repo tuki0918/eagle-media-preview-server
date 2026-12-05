@@ -28,8 +28,9 @@ import {
   originalFileName,
   previewFileName,
 } from "./viewer/format";
-import { activeFilterLabels, hasActiveFilters, hasResettableFilters, resetFilterState } from "./viewer/filters";
-import { itemMatchesFolderFilter, itemQueryParams } from "./viewer/itemQuery";
+import { activeFilterLabels, hasActiveFilters, hasResettableFilters, parseRatingFilter, resetFilterState } from "./viewer/filters";
+import { appliedSearchField, itemMatchesFolderFilter, itemQueryParams } from "./viewer/itemQuery";
+import { getSearchField, searchFieldLabel, setSearchField, subscribeSearchField, type SearchField } from "./viewer/searchFieldsState";
 import { setLoginConnectState } from "./viewer/loginConnectState";
 import {
   folderSuggestionItems as buildFolderSuggestionItems,
@@ -52,8 +53,8 @@ import {
   totalPages,
 } from "./viewer/pagination";
 import { setPagerState } from "./viewer/pagerState";
-import { setSearchControlsState } from "./viewer/searchControlsState";
-import { setResultSurfaceState } from "./viewer/resultSurfaceState";
+import { appliedQueryKey, setSearchControlsState, type AppliedQuery } from "./viewer/searchControlsState";
+import { getResultSurfaceState, setResultSurfaceState } from "./viewer/resultSurfaceState";
 import { setPreviewInfoState, clearPreviewInfoState } from "./viewer/previewInfoState";
 import { setPreviewTextState } from "./viewer/previewTextState";
 import { type PreviewBodyKind } from "./viewer/components/PreviewBody";
@@ -145,6 +146,21 @@ let listKey = "";
 let sortReloadPending = false;
 // While the server builds its index, a sorted list is asked for again this often.
 const SORT_INDEXING_RETRY_MS = 1500;
+// "Search in": offered only when the server says it can limit a search to one field.
+let searchFieldsAvailable = false;
+// Advanced by every connect and every sign-out or library switch; a list belongs to one session.
+let viewerSessionEpoch = 0;
+// The field the current list was asked for (null for All fields), shown in the header.
+let listSearchField: SearchField | null = null;
+// The list as last loaded successfully (the slideshow plays only this), and the key of the list
+// asked for or shown now ("" when there is none). See loadItems.
+let appliedQuery: AppliedQuery | null = null;
+let listQueryKey = "";
+// An open preview was hidden while a different list loads (see hidePreviewUntilListLoads).
+let previewHiddenForList = false;
+// The list on screen once it has loaded ("" while one loads): history that changes only the shown
+// item's information panel is applied to it without loading it again.
+let shownList = "";
 let itemTypesState: "idle" | "loading" | "loaded" = "idle";
 // The type menu lists what the open folder holds, so its extensions belong to this folder.
 let itemTypesFolderId = "";
@@ -191,6 +207,15 @@ export function initViewer() {
 }
 
 async function init() {
+  subscribeSearchField(() => {
+    renderSearchControlButtons();
+    if (getShellView() !== "viewer" || !searchFieldsAvailable || state.section !== "items" || !state.query.trim() || state.smartFolderId) return;
+    // The search text is matched against another field now: a new list, from page one.
+    state.offset = 0;
+    resetPreviewState();
+    syncUrlState({ replace: true });
+    void loadItems();
+  });
   restoreUrlState();
   restoreViewMode();
   await loadAuthStatus();
@@ -200,9 +225,16 @@ async function init() {
     logout,
     urlPopped: () => {
       changeSearch.cancel();
+      const shownItemId = isPreviewDialogOpen() ? state.previewItemId : "";
       restoreUrlState();
       applyControlsFromState();
       if (getShellView() !== "viewer") return;
+      // Only the information panel of the item shown changed (Back from it on a phone): the list and
+      // the item stay mounted, its reader, media and position included.
+      if (shownItemId && shownItemId === state.previewItemId && shownList === shownListIdentity()) {
+        setPreviewDialogInfoOpen(state.previewInfoOpen);
+        return;
+      }
       loadItems();
     },
     searchChanged: changeSearch,
@@ -558,6 +590,9 @@ function showViewer(data: ConnectResponse) {
   itemTypesFollowLibrary = (data.app as { standalone?: unknown } | undefined)?.standalone === true;
   uploadMaxBytes = data.uploadMaxBytes;
   sortAvailable = data.features?.sort === true;
+  // The saved choice is kept on a server without the feature; it just isn't applied there.
+  searchFieldsAvailable = data.features?.searchFields === true;
+  invalidateAppliedView({ newSession: true });
   // A sort from a bookmarked URL means nothing on a server without the experimental sort.
   if (!sortAvailable) Object.assign(state, { sort: "", order: "" });
   sortIndex = sortAvailable ? data.sortIndex ?? null : null;
@@ -578,6 +613,9 @@ function showViewer(data: ConnectResponse) {
 function clearViewerSessionState() {
   changeSearch.cancel();
   state.requestId += 1;
+  shownList = "";
+  // Ends every surface of the old session's list, the slideshow included.
+  invalidateAppliedView({ newSession: true });
   uploadRefreshRun += 1;
   allFoldersTotalRequestId += 1;
   allFoldersTotal = 0;
@@ -670,6 +708,11 @@ function sortReady() {
   return sortAvailable && sortIndex?.status === "ready";
 }
 
+function limitedSortLabel() {
+  const field = searchFieldLabel(currentAppliedSearchField());
+  return itemTypesFollowLibrary ? `Default order while searching in ${field}` : `Eagle order while searching in ${field}`;
+}
+
 function sortPreparingLabel() {
   if (!sortAvailable || sortReady()) return "";
   if (sortIndex?.status === "failed") return "Sort unavailable";
@@ -698,7 +741,8 @@ function applySortIndex(next: SortIndexState | undefined) {
   if (wasReady !== sortReady() || previousLabel !== sortPreparingLabel()) renderSearchControlButtons();
   // A sort kept from the URL was shown in Eagle's order until now; show it sorted, from the top.
   // A preview stays open until it is closed (reloading would empty the list behind it).
-  if (!wasReady && sortReady() && state.sort && state.section === "items" && listSort !== null && listSort !== state.sort) {
+  // A limited search is always in the backend's own order, so it isn't reloaded.
+  if (!wasReady && sortReady() && state.sort && state.section === "items" && listSort !== null && listSort !== state.sort && !limitedSearchActive()) {
     if (isPreviewDialogOpen()) sortReloadPending = true;
     else reloadSortedList();
   }
@@ -706,7 +750,125 @@ function applySortIndex(next: SortIndexState | undefined) {
 }
 
 function currentListKey() {
-  return JSON.stringify([state.query, state.tags, state.folderId, state.smartFolderId, state.ext, state.rating, state.sort, state.order, state.limit, state.viewMode]);
+  return JSON.stringify([state.query, state.tags, state.folderId, state.smartFolderId, state.ext, state.rating, state.sort, state.order, state.limit, state.viewMode, currentAppliedSearchField()]);
+}
+
+// The field the search is limited to, when the server offers it; null for All fields.
+function currentSearchField() {
+  return searchFieldsAvailable ? getSearchField() : null;
+}
+
+// The field the next request is limited to (null when none), as itemQueryParams sends it.
+function currentAppliedSearchField() {
+  return appliedSearchField({ query: state.query, smartFolderId: state.smartFolderId, searchField: currentSearchField() });
+}
+
+function limitedSearchActive() {
+  return state.section === "items" && currentAppliedSearchField() !== null;
+}
+
+function querySnapshot(searchField: SearchField | null, sort: typeof state.sort): AppliedQuery {
+  return {
+    libraryId: currentLibraryId,
+    sessionEpoch: viewerSessionEpoch,
+    query: state.query,
+    searchField,
+    tags: [...state.tags],
+    folderId: state.folderId,
+    smartFolderId: state.smartFolderId,
+    ext: state.ext,
+    rating: state.rating,
+    sort,
+    order: sort ? state.order : "",
+  };
+}
+
+// The shown list no longer applies (a connect, sign-out or library switch, a failed limited search,
+// or Search in waiting for one rating): nothing may play from it any more, so the slideshow closes
+// (its launcher compares listQueryKey). Preview is closed by the callers that need it.
+function invalidateAppliedView({ newSession = false }: { newSession?: boolean } = {}) {
+  if (newSession) viewerSessionEpoch += 1;
+  appliedQuery = null;
+  listQueryKey = "";
+  renderSearchControlButtons();
+}
+
+// Preview steps through the shown list, so it closes with it (and leaves the address bar).
+function closePreviewOfInvalidList() {
+  previewHiddenForList = false;
+  resetPreviewState();
+  // History may already have cleared the item (All Tags has none) while the dialog still shows it.
+  if (isPreviewDialogOpen()) closePreview({ skipHistory: true });
+  syncUrlState({ replace: true });
+}
+
+// Hides an open preview while another list loads, keeping state.previewItemId (the item the address
+// asks for): syncPreviewFromState shows it again if the new list has it.
+function hidePreviewUntilListLoads() {
+  if (!isPreviewDialogOpen()) return;
+  resetPreviewDialogState();
+  clearPreviewContents();
+  previewHiddenForList = true;
+}
+
+// Search in counts for Reset filters when the server offers it and a field is chosen.
+function searchFieldResettable() {
+  return searchFieldsAvailable && getSearchField() !== null;
+}
+
+function searchAllFieldsInstead() {
+  setSearchField(null);
+}
+
+// Search in can't combine several ratings (each would be its own Eagle request): nothing is asked
+// for, and every filter stays as it is until the user picks one rating or All fields.
+function renderOneRatingNotice(field: SearchField) {
+  invalidateAppliedView();
+  closePreviewOfInvalidList();
+  // The filter panel overlays the results; on a narrow screen it would cover the notice's action.
+  // It closes (every filter is kept), and focus moves to the action once it is shown.
+  if (state.filtersOpen) {
+    state.filtersOpen = false;
+    syncUrlState({ replace: true });
+  }
+  resetTileAutoLoading();
+  state.tilesLoadingMore = false;
+  state.items = [];
+  state.total = 0;
+  setResultSurfaceState({
+    kind: "message",
+    className: "empty",
+    title: `Search in ${searchFieldLabel(field)}`,
+    text: `Search in ${searchFieldLabel(field)} works with one rating at a time.`,
+    actions: [{ id: "searchAllFields", label: "Search all fields", onClick: searchAllFieldsInstead }],
+    viewMode: state.viewMode,
+  });
+  renderSearchControlButtons();
+  updateStatus();
+  updatePager();
+  window.setTimeout(() => document.getElementById("searchAllFields")?.focus({ preventScroll: true }), 0);
+}
+
+// A limited search that failed: its message names the scope, which is kept; only the user's click
+// switches to All fields.
+function renderScopedLoadError(field: SearchField, error: unknown) {
+  console.error("Failed to load items:", error);
+  setResultSurfaceState({
+    kind: "message",
+    className: "error",
+    title: `Search in ${searchFieldLabel(field)} failed`,
+    text: scopedErrorText(error),
+    actions: [
+      { id: "searchRetry", label: "Retry", onClick: () => { void loadItems(); } },
+      { id: "searchAllFields", label: "Search all fields", onClick: searchAllFieldsInstead },
+    ],
+    viewMode: state.viewMode,
+  });
+}
+
+function scopedErrorText(error: unknown) {
+  if (error instanceof ApiError && error.code === "SEARCH_FIELDS_UNSUPPORTED") return "This server can't limit a search to one field.";
+  return loadErrorMessage(error).text;
 }
 
 function reloadSortedList() {
@@ -828,6 +990,13 @@ async function performEagleStatusCheck() {
     setServerReadOnly(data.readOnly === true);
     if (data.permissions) applyHealthPermissions(data);
     applySortIndex(data.sortIndex);
+    // Follows the server (a restart can turn Search in off). The shown list stays as it is; a stale
+    // limited request is refused by the server and shown as a Search in failure.
+    const searchFields = data.features?.searchFields === true;
+    if (searchFields !== searchFieldsAvailable) {
+      searchFieldsAvailable = searchFields;
+      renderSearchControlButtons();
+    }
   } catch (error) {
     if (requestId !== eagleStatusRequestId) return;
     if (handleAuthError(error)) return;
@@ -950,13 +1119,33 @@ async function loadSmartFolders() {
   }
 }
 
+// Every list load (a filter, a page, history Back/Forward, All Tags, a retry) passes here, and keeps
+// the preview invariant for list loads: Preview never shows an item of a list other than the one
+// requested. Another list (another applied query, or All Tags) hides an open preview at once; after
+// a load the item the address asks for (state.previewItemId) is shown if the list has it, and
+// otherwise leaves the address. The same list (another page, a reload) keeps the preview until then.
 async function loadItems({ append = false }: LoadItemsOptions = {}) {
+  if (!append) shownList = "";
   if (state.section === "tags") {
+    // No item list here: answers for the one left are dropped, nothing plays from it, and Preview
+    // closes (the dialog is mounted outside the Items layout, so leaving it doesn't dismiss it).
+    state.requestId += 1;
+    resetTileAutoLoading();
+    invalidateAppliedView();
+    listSearchField = null;
+    closePreviewOfInvalidList();
     await Promise.all([loadTagOverview(), loadAllFoldersTotal()]);
     return;
   }
   const requestId = ++state.requestId;
   syncItemTypesFolder();
+  const searchField = currentAppliedSearchField();
+  if (searchField && parseRatingFilter(state.rating).length > 1) {
+    // The request id above was advanced, so an older answer still in flight is dropped too.
+    listSearchField = searchField;
+    renderOneRatingNotice(searchField);
+    return;
+  }
   if (append) {
     state.tilesLoadingMore = true;
   } else {
@@ -971,19 +1160,33 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
   // of the same list keep the list's own.
   const key = currentListKey();
   const continuesList = (append || state.offset > 0) && listSort !== null && listKey === key;
-  const sort = continuesList ? listSort! : sortReady() ? state.sort : "";
+  // A limited search is always in the backend's own order (no sort is sent).
+  const sort = continuesList ? listSort! : sortReady() && !searchField ? state.sort : "";
   listSort = sort;
   listKey = key;
-  if (!continuesList && sort === state.sort) sortReloadPending = false;
+  if (!continuesList && (sort === state.sort || searchField)) sortReloadPending = false;
   const params = itemQueryParams({
     ...state,
     sort,
     limit: currentFetchLimit(),
+    searchField,
   });
+  // A fresh list replaces the applied one only once it loads; until then nothing plays from it.
+  let snapshot = continuesList ? null : querySnapshot(searchField, sort);
+  if (snapshot) {
+    const nextKey = appliedQueryKey(snapshot);
+    if (nextKey !== listQueryKey) hidePreviewUntilListLoads();
+    appliedQuery = null;
+    listQueryKey = nextKey;
+    listSearchField = searchField;
+    renderSearchControlButtons();
+  }
 
   try {
     let data = await getJson<LoadItemsResponse>(`/api/items?${params.toString()}`);
     if (requestId !== state.requestId) return;
+    // An older server ignores searchFields and answers every item: never shown as limited.
+    if (searchField && data.searchFields !== searchField) throw new Error("This server didn't limit the search to one field.");
     // Sorting is offered only once the server's index is ready, but a viewer left open while the
     // server restarts still believes it is ready until its next health check; the server then
     // answers in Eagle's order, which is not shown so that pages of two different orders never mix.
@@ -1010,6 +1213,11 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
       if (sortTurnedOff) sortAvailable = false;
       Object.assign(state, { sort: "", order: "" });
       listSort = "";
+      // The list is shown in the default order, so that is the list the slideshow may play.
+      if (snapshot) {
+        snapshot = { ...snapshot, sort: "", order: "" };
+        listQueryKey = appliedQueryKey(snapshot);
+      }
       if (append || state.offset > 0) state.offset = 0;
       syncUrlState({ replace: true });
       renderSearchControlButtons();
@@ -1054,19 +1262,38 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
         syncUrlState({ replace: true });
       }
     }
+    if (snapshot) {
+      appliedQuery = snapshot;
+      renderSearchControlButtons();
+    }
+    if (!append) shownList = shownListIdentity();
+    const wantedItemId = state.previewItemId;
     syncPreviewFromState();
+    // An item the address asks for that this list doesn't have (the item of the list left, or a
+    // stale link) leaves the address too, unless tiles may still load it further down.
+    previewHiddenForList = false;
+    if (wantedItemId && !isPreviewDialogOpen() && !(state.viewMode === "tiles" && state.items.length < state.total)) {
+      closePreviewOfInvalidList();
+    }
   } catch (error) {
     if (requestId !== state.requestId) return;
     if (handleAuthError(error)) return;
     state.tilesLoadingMore = false;
     if (append) {
-      renderTilesSentinel(errorMessage(error));
+      renderTilesSentinel(searchField ? `Search in ${searchFieldLabel(searchField)} failed: ${errorMessage(error)}` : errorMessage(error));
       updatePager();
       return;
     }
     state.items = [];
     state.total = 0;
-    renderLoadError(error);
+    if (previewHiddenForList) closePreviewOfInvalidList();
+    if (searchField && !(error instanceof ApiError && (error.code === "LIBRARY_CHANGED" || isLibraryNotSharedError(error) || isLibraryForbiddenError(error)))) {
+      invalidateAppliedView();
+      closePreviewOfInvalidList();
+      renderScopedLoadError(searchField, error);
+    } else {
+      renderLoadError(error);
+    }
     updateStatus();
     updatePager();
     setupTileAutoLoading();
@@ -1255,7 +1482,7 @@ function closePreview({ skipHistory = false }: OpenPreviewOptions = {}) {
   state.previewInfoOpen = false;
   clearPreviewContents();
   if (!skipHistory) syncUrlState();
-  if (sortReloadPending && state.section === "items" && sortReady()) reloadSortedList();
+  if (sortReloadPending && state.section === "items" && sortReady() && !limitedSearchActive()) reloadSortedList();
 }
 
 function togglePreviewInfo() {
@@ -1406,7 +1633,7 @@ function renderSearchControlButtons() {
     filtersOpen: state.filtersOpen,
     folders: state.folders,
     hasActiveFilters: hasActiveFilters(state),
-    hasResettableFilters: hasResettableFilters(state),
+    hasResettableFilters: hasResettableFilters(state) || searchFieldResettable(),
     searchQuery: state.query,
     section: state.section,
     selectedExt: state.ext,
@@ -1414,8 +1641,13 @@ function renderSearchControlButtons() {
     selectedLimit: state.limit,
     selectedRating: state.rating,
     selectedSmartFolderId: state.smartFolderId,
-    sortAvailable: sortReady(),
-    sortPreparing: sortPreparingLabel(),
+    searchFieldsAvailable,
+    listSearchField,
+    appliedQuery,
+    listQueryKey,
+    // A limited search is in the backend's own order: the sort control says so and keeps the choice.
+    sortAvailable: sortReady() && !limitedSearchActive(),
+    sortPreparing: sortAvailable && limitedSearchActive() ? limitedSortLabel() : sortPreparingLabel(),
     selectedSort: state.sort,
     selectedOrder: state.order,
     smartFolders: state.smartFolders,
@@ -1429,6 +1661,10 @@ function resetPreviewState() {
   if (isPreviewDialogOpen()) {
     closePreview({ skipHistory: true });
   }
+}
+
+function shownListIdentity() {
+  return JSON.stringify([state.section, currentListKey(), state.offset]);
 }
 
 function syncPreviewFromState() {
@@ -1754,9 +1990,9 @@ function renderMessage(text: string, className = "empty") {
 function renderEmptyState() {
   setResultSurfaceState({
     kind: "empty",
-    filterLabels: activeFilterLabels(state),
+    filterLabels: activeFilterLabels({ ...state, searchField: listSearchField }),
     hasActiveFilters: hasActiveFilters(state),
-    hasClearableFilters: hasResettableFilters(state),
+    hasClearableFilters: hasResettableFilters(state) || searchFieldResettable(),
     onClearFilters: resetFilters,
     onShowAllItems: openAllItems,
     viewMode: state.viewMode,
@@ -1777,14 +2013,12 @@ function openAllItems() {
 function openTagList() {
   changeSearch.cancel();
   hideTagSuggestions();
-  state.requestId += 1;
   Object.assign(state, resetFilterState(), { section: "tags", filtersOpen: false });
   resetPreviewState();
-  resetTileAutoLoading();
   renderTagChips();
   renderSearchControlButtons();
   syncUrlState();
-  void loadTagOverview();
+  void loadItems();
 }
 
 function selectTagFromList(tag: string) {
@@ -1819,9 +2053,18 @@ function resetTagList() {
   setTagListState({ error: "", overview: null, status: "idle" });
 }
 
+// Reset filters and Clear filters: every filter, Search in included (back to All fields).
 function resetFilters() {
-  if (!hasResettableFilters(state)) return;
+  if (!hasResettableFilters(state)) {
+    // Only Search in differs from the default: the search box is empty, so the list stays as it is.
+    // An empty result offered Clear for it, so it is shown again without that action.
+    if (searchFieldResettable()) setSearchField(null);
+    if (getResultSurfaceState().kind === "empty") renderEmptyState();
+    return;
+  }
   Object.assign(state, resetFilterState(state));
+  // After the query is cleared, so the Search in listener has nothing to reload: one list below.
+  setSearchField(null);
   renderTagChips();
   syncResetFiltersButton();
   syncUrlState();

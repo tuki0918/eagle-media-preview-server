@@ -176,6 +176,22 @@ function project(raw: Record<string, unknown>, fields: readonly string[]) {
   return output;
 }
 
+// The "Search in" match on a stored metadata row, or null when no field is asked for. Missing or
+// non-string values read as "".
+function searchInMatcher({ annotation, nameWords, url }: { annotation?: unknown; nameWords?: unknown; url?: unknown }) {
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : "");
+  const words = Array.isArray(nameWords) ? nameWords.map(lower).filter(Boolean) : [];
+  if (words.length) return (raw: Record<string, unknown>) => {
+    const name = lower(raw.name);
+    return words.every((word) => name.includes(word));
+  };
+  for (const [key, value] of [["annotation", annotation], ["url", url]] as const) {
+    const text = lower(value);
+    if (text) return (raw: Record<string, unknown>) => lower(raw[key]).includes(text);
+  }
+  return null;
+}
+
 function page<T>(items: T[], offset: number, limit: number) {
   return { items: items.slice(offset, offset + limit), total: items.length, offset, limit };
 }
@@ -964,7 +980,12 @@ function createFsBackend({
 
     // Eagle's item/get: newest first (date added). Several ratings are listed as consecutive
     // groups, highest first and "no rating" last, as the Eagle client pages them.
-    async listItems({ offset = 0, limit = 30, folderId, isUntagged = false, isUnfiled = false, ext, rating, keywords, tags }: {
+    //
+    // "Search in" (`nameWords`, `annotation` or `url`) matches Eagle's item/get rule over the rows
+    // already loaded: case-insensitive substrings, every Name word required, the Note or URL text as
+    // one substring. The match runs per request on the structured-filter list and is never stored.
+    async listItems({ offset = 0, limit = 30, folderId, isUntagged = false, isUnfiled = false, ext, rating, keywords, tags, nameWords, annotation, url }: {
+      annotation?: unknown;
       ext?: unknown;
       folderId?: unknown;
       isUnfiled?: boolean;
@@ -972,11 +993,15 @@ function createFsBackend({
       keywords?: unknown;
       limit?: unknown;
       offset?: unknown;
+      nameWords?: unknown;
       rating?: unknown;
       tags?: unknown;
+      url?: unknown;
     } = {}) {
       await current();
       const ratings: number[] = parseRatingFilter(rating);
+      const fieldMatch = searchInMatcher({ annotation, nameWords, url });
+      if (fieldMatch && ratings.length > 1) throw new Error("Search in works with one rating at a time");
       const cleanTags = (Array.isArray(tags) ? tags : [tags]).map((tag) => String(tag || "").trim()).filter(Boolean);
       const keywordText = Array.isArray(keywords) ? keywords.join(" ") : keywords ? String(keywords) : "";
       let list = filtered({
@@ -987,6 +1012,7 @@ function createFsBackend({
         tags: cleanTags,
       });
       if (ratings.length > 1) list = ratings.flatMap((value) => list.filter((item) => item.star === value));
+      if (fieldMatch) list = list.filter((item) => fieldMatch(items.get(item.id)!.raw));
       const result = page(list, normalizeOffset(offset), clampLimit(limit));
       return { ...result, items: outputItems(result.items) };
     },
