@@ -158,6 +158,9 @@ let appliedQuery: AppliedQuery | null = null;
 let listQueryKey = "";
 // An open preview was hidden while a different list loads (see hidePreviewUntilListLoads).
 let previewHiddenForList = false;
+// The list on screen once it has loaded ("" while one loads): history that changes only the shown
+// item's information panel is applied to it without loading it again.
+let shownList = "";
 let itemTypesState: "idle" | "loading" | "loaded" = "idle";
 // The type menu lists what the open folder holds, so its extensions belong to this folder.
 let itemTypesFolderId = "";
@@ -222,9 +225,16 @@ async function init() {
     logout,
     urlPopped: () => {
       changeSearch.cancel();
+      const shownItemId = isPreviewDialogOpen() ? state.previewItemId : "";
       restoreUrlState();
       applyControlsFromState();
       if (getShellView() !== "viewer") return;
+      // Only the information panel of the item shown changed (Back from it on a phone): the list and
+      // the item stay mounted, its reader, media and position included.
+      if (shownItemId && shownItemId === state.previewItemId && shownList === shownListIdentity()) {
+        setPreviewDialogInfoOpen(state.previewInfoOpen);
+        return;
+      }
       loadItems();
     },
     searchChanged: changeSearch,
@@ -603,6 +613,7 @@ function showViewer(data: ConnectResponse) {
 function clearViewerSessionState() {
   changeSearch.cancel();
   state.requestId += 1;
+  shownList = "";
   // Ends every surface of the old session's list, the slideshow included.
   invalidateAppliedView({ newSession: true });
   uploadRefreshRun += 1;
@@ -785,8 +796,9 @@ function invalidateAppliedView({ newSession = false }: { newSession?: boolean } 
 // Preview steps through the shown list, so it closes with it (and leaves the address bar).
 function closePreviewOfInvalidList() {
   previewHiddenForList = false;
-  if (!state.previewItemId && !isPreviewDialogOpen()) return;
   resetPreviewState();
+  // History may already have cleared the item (All Tags has none) while the dialog still shows it.
+  if (isPreviewDialogOpen()) closePreview({ skipHistory: true });
   syncUrlState({ replace: true });
 }
 
@@ -1107,13 +1119,13 @@ async function loadSmartFolders() {
   }
 }
 
-// Every change of the shown list (a filter, a page, history Back/Forward, All Tags, a retry) loads
-// through here, so this is where the preview invariant is kept: Preview shows only an item of the
-// list on screen. Anything but tiles loading more replaces that list, so an open preview is hidden
-// at once; the item the address asks for (state.previewItemId) is shown again if the new list has
-// it, and leaves the address otherwise (or when the list fails, or is All Tags, which has none).
+// Every list load (a filter, a page, history Back/Forward, All Tags, a retry) passes here, and keeps
+// the preview invariant for list loads: Preview never shows an item of a list other than the one
+// requested. Another list (another applied query, or All Tags) hides an open preview at once; after
+// a load the item the address asks for (state.previewItemId) is shown if the list has it, and
+// otherwise leaves the address. The same list (another page, a reload) keeps the preview until then.
 async function loadItems({ append = false }: LoadItemsOptions = {}) {
-  if (!append) hidePreviewUntilListLoads();
+  if (!append) shownList = "";
   if (state.section === "tags") {
     // No item list here: answers for the one left are dropped, nothing plays from it, and Preview
     // closes (the dialog is mounted outside the Items layout, so leaving it doesn't dismiss it).
@@ -1162,8 +1174,10 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
   // A fresh list replaces the applied one only once it loads; until then nothing plays from it.
   let snapshot = continuesList ? null : querySnapshot(searchField, sort);
   if (snapshot) {
+    const nextKey = appliedQueryKey(snapshot);
+    if (nextKey !== listQueryKey) hidePreviewUntilListLoads();
     appliedQuery = null;
-    listQueryKey = appliedQueryKey(snapshot);
+    listQueryKey = nextKey;
     listSearchField = searchField;
     renderSearchControlButtons();
   }
@@ -1252,10 +1266,15 @@ async function loadItems({ append = false }: LoadItemsOptions = {}) {
       appliedQuery = snapshot;
       renderSearchControlButtons();
     }
+    if (!append) shownList = shownListIdentity();
+    const wantedItemId = state.previewItemId;
     syncPreviewFromState();
-    // A preview hidden for this list whose item isn't in it is gone, from the address too.
-    if (previewHiddenForList && !isPreviewDialogOpen()) closePreviewOfInvalidList();
+    // An item the address asks for that this list doesn't have (the item of the list left, or a
+    // stale link) leaves the address too, unless tiles may still load it further down.
     previewHiddenForList = false;
+    if (wantedItemId && !isPreviewDialogOpen() && !(state.viewMode === "tiles" && state.items.length < state.total)) {
+      closePreviewOfInvalidList();
+    }
   } catch (error) {
     if (requestId !== state.requestId) return;
     if (handleAuthError(error)) return;
@@ -1642,6 +1661,10 @@ function resetPreviewState() {
   if (isPreviewDialogOpen()) {
     closePreview({ skipHistory: true });
   }
+}
+
+function shownListIdentity() {
+  return JSON.stringify([state.section, currentListKey(), state.offset]);
 }
 
 function syncPreviewFromState() {

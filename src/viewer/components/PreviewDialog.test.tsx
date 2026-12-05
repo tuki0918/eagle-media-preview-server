@@ -170,3 +170,43 @@ test("touch image headers follow the theme while video headers stay dark", async
     }
   }
 });
+
+test("a queued native close that arrives after the preview reopened leaves it open; a dismissal still closes", async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: "http://localhost" });
+  let root: Root | undefined;
+  try {
+    for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const) {
+      vi.stubGlobal(name, name === "window" ? dom.window : dom.window[name]);
+    }
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const previewClosed = vi.spyOn(actions, "handlePreviewClose").mockImplementation(() => {});
+    setPreviewDialogState({ infoOpen: false, mode: "audio", open: true });
+    const { createRoot } = await import("react-dom/client");
+    const container = dom.window.document.querySelector("#root")!;
+    root = createRoot(container);
+    await act(async () => { root?.render(<PreviewDialog />); });
+    const dialog = container.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+
+    // Hidden while another list loads, then shown again for it before the close event is delivered.
+    await act(async () => { setPreviewDialogState({ infoOpen: false, mode: "audio", open: false }); });
+    expect(dialog.open).toBe(false);
+    await act(async () => { setPreviewDialogState({ infoOpen: false, mode: "audio", open: true }); });
+    expect(dialog.open).toBe(true);
+    await act(async () => { dialog.dispatchEvent(new dom.window.Event("close")); });
+    expect(previewClosed).not.toHaveBeenCalled();
+
+    // The browser closing the dialog itself (Escape): the event finds it closed.
+    dialog.removeAttribute("open");
+    await act(async () => { dialog.dispatchEvent(new dom.window.Event("close")); });
+    expect(previewClosed).toHaveBeenCalledTimes(1);
+  } finally {
+    try { await act(async () => root?.unmount()); }
+    finally {
+      resetPreviewDialogState();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  }
+});

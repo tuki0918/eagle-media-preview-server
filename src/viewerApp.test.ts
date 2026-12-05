@@ -1857,28 +1857,30 @@ describe("viewer app Search in", () => {
     expect(new URLSearchParams(window.location.search).get("item")).toBe("fox-1");
   });
 
-  // The invariant: Preview shows only an item of the list on screen. Every history entry the viewer
-  // can go back or forward to is a row; each leaves an open limited-search preview with a limited
-  // answer still in flight, and that answer must not bring the old list back.
+  // The preview invariant for list loads: Preview never shows an item of a list other than the one
+  // requested. Each row is a history entry the viewer can go back or forward to while a limited
+  // preview is open and a page of the same limited list is still loading; that stale answer must
+  // not come back. Another list hides the preview at once; the same list keeps it until it loads.
   test.each([
-    { view: "All Tags", url: "/viewer?section=tags", ids: null, shown: null },
-    { view: "All (no item in the address)", url: "/viewer", ids: ["all-1"], shown: null },
-    { view: "All, with the item in its list", url: "/viewer?item=fox-1", ids: ["fox-1", "all-1"], shown: "fox-1" },
-    { view: "a folder without the item", url: "/viewer?folder=f1&item=fox-1", ids: ["folder-1"], shown: null },
-    { view: "a folder with the item", url: "/viewer?folder=f1&item=fox-1", ids: ["fox-1"], shown: "fox-1" },
-    { view: "a smart folder", url: "/viewer?smartFolder=s1&q=fox", ids: ["smart-1"], shown: null },
-    { view: "another limited list", url: "/viewer?q=cat&item=fox-1", ids: ["cat-1"], shown: null },
-    { view: "the same limited list on its address's item", url: "/viewer?q=fox&item=fox-1", ids: ["fox-1", "fox-2"], shown: "fox-1" },
-    { view: "an All fields list (scope dropped from a bookmark)", url: "/viewer?q=fox&rating=5,4&item=fox-1", ids: null, shown: null },
-  ])("history navigation from an open limited preview to $view keeps Preview on the list shown", async ({ url, ids, shown }) => {
+    { view: "All Tags", url: "/viewer?section=tags", ids: null, hidden: true, shown: null },
+    { view: "All (no item in the address)", url: "/viewer?view=list", ids: ["all-1"], hidden: true, shown: null },
+    { view: "All, with the item in its list", url: "/viewer?view=list&item=fox-1", ids: ["fox-1", "all-1"], hidden: true, shown: "fox-1" },
+    { view: "a folder without the item", url: "/viewer?view=list&folder=f1&item=fox-1", ids: ["folder-1"], hidden: true, shown: null },
+    { view: "a folder with the item", url: "/viewer?view=list&folder=f1&item=fox-1", ids: ["fox-1"], hidden: true, shown: "fox-1" },
+    { view: "a smart folder", url: "/viewer?view=list&smartFolder=s1&q=fox", ids: ["smart-1"], hidden: true, shown: null },
+    { view: "another limited list", url: "/viewer?view=list&q=cat&item=fox-1", ids: ["cat-1"], hidden: true, shown: null },
+    { view: "the same limited list, still with the item", url: "/viewer?view=list&q=fox&item=fox-1", ids: ["fox-1", "fox-2"], hidden: false, shown: "fox-1" },
+    { view: "the same limited list, the item gone from it", url: "/viewer?view=list&q=fox&item=fox-1", ids: ["fox-2"], hidden: false, shown: null },
+    { view: "a scope waiting for one rating", url: "/viewer?view=list&q=fox&rating=5,4&item=fox-1", ids: null, hidden: true, shown: null },
+  ])("history navigation from an open limited preview to $view keeps Preview on the list requested", async ({ url, ids, hidden, shown }) => {
     window.localStorage.setItem("eagleSearchIn", "name");
-    history.replaceState(null, "", "/viewer?q=fox");
+    history.replaceState(null, "", "/viewer?view=list&q=fox");
     const held: Array<() => void> = [];
     let hold = false;
     serveViewer({
       items: (params) => {
         const field = params.get("searchFields");
-        // Before the navigation: the limited list. The first held request is the stale reload.
+        // Before the navigation: the limited list. The first held request is the stale page.
         const answerIds = !hold ? ["fox-1", "fox-2"] : !held.length ? ["stale-1"] : ids ?? [];
         const answer = () => jsonResponse({ items: answerIds.map((id) => ({ id, ext: "jpg" })), total: answerIds.length, ...(field ? { searchFields: field } : {}) });
         if (!hold) return answer();
@@ -1894,20 +1896,22 @@ describe("viewer app Search in", () => {
     surface.onOpenPreview(surface.items[0]);
     expect(getPreviewDialogState().open).toBe(true);
 
-    // A limited reload of the same list is in flight (Back to it), then Back again to the row's view.
+    // Another page of the same list is in flight (as on main, the preview stays while it loads),
+    // then history moves on to the row's view.
     hold = true;
-    history.replaceState(null, "", "/viewer?q=fox&item=fox-1");
+    history.replaceState(null, "", "/viewer?view=list&q=fox&page=2&item=fox-1");
     shellActions.handleUrlPop();
+    expect(getPreviewDialogState().open).toBe(true);
     history.replaceState(null, "", url);
     shellActions.handleUrlPop();
-    expect(getPreviewDialogState().open).toBe(false);
-    expect(getPreviewBodyState()?.item).toBeFalsy();
+    expect(getPreviewDialogState().open).toBe(!hidden);
+    if (hidden) expect(getPreviewBodyState()?.item).toBeFalsy();
     if (url.includes("section=tags")) {
       expect(new URLSearchParams(window.location.search).has("item")).toBe(false);
       expect(getSearchControlsState()).toMatchObject({ appliedQuery: null, listQueryKey: "" });
     }
 
-    // Every answer arrives, the stale limited one first: only the row's own list is shown.
+    // Every answer arrives, the stale one first: only the row's own list is shown.
     for (const release of held.splice(0)) release();
     await flushMicrotasks();
     await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(ids === null ? expect.anything() : ids.length ? ids : "empty"));
@@ -1915,6 +1919,55 @@ describe("viewer app Search in", () => {
     expect(getPreviewDialogState().open).toBe(shown !== null);
     expect(getPreviewBodyState()?.item?.id ?? null).toBe(shown);
     expect(new URLSearchParams(window.location.search).get("item")).toBe(shown);
+  });
+
+  test("history that only opens or closes the information panel keeps the same list and the same mounted item", async () => {
+    history.replaceState(null, "", "/viewer?view=list&q=fox");
+    const { listParams } = serveViewer({ items: () => jsonResponse({ items: [{ id: "long-text", ext: "txt" }, { id: "song", ext: "wav" }], total: 2 }) });
+    const { getResultSurfaceState, shellActions } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["long-text", "song"]));
+    const { getPreviewDialogState } = await import("./viewer/previewDialogState");
+    const { getPreviewBodyState } = await import("./viewer/previewBodyState");
+    const surface = getResultSurfaceState();
+    if (surface.kind !== "list") throw new Error("no list");
+    surface.onOpenPreview(surface.items[1]);
+    const body = getPreviewBodyState();
+    expect(body?.item?.id).toBe("song");
+    shellActions.togglePreviewInfo();
+    expect(new URLSearchParams(window.location.search).get("info")).toBe("1");
+    const requests = listParams().length;
+
+    // Back from the panel, then Forward to it again.
+    history.replaceState(null, "", "/viewer?view=list&q=fox&item=song");
+    shellActions.handleUrlPop();
+    expect(getPreviewDialogState()).toMatchObject({ open: true, infoOpen: false });
+    expect(getPreviewBodyState()).toBe(body);
+    history.replaceState(null, "", "/viewer?view=list&q=fox&item=song&info=1");
+    shellActions.handleUrlPop();
+    expect(getPreviewDialogState()).toMatchObject({ open: true, infoOpen: true });
+    expect(getPreviewBodyState()).toBe(body);
+    await flushMicrotasks();
+    expect(listParams()).toHaveLength(requests);
+    expect(getResultSurfaceState()).toBe(surface);
+  });
+
+  test.each([
+    { link: "an item outside the list", url: "/viewer?view=list&q=fox&item=QA063&info=1", total: 2, item: null, info: null },
+    { link: "an item outside the list, Name saved", url: "/viewer?view=list&q=fox&item=QA063&info=1", total: 2, item: null, info: null, field: "name" },
+    { link: "an item of the list", url: "/viewer?view=list&q=fox&item=fox-2&info=1", total: 2, item: "fox-2", info: "1" },
+    { link: "an item tiles may still load further down", url: "/viewer?q=fox&item=QA063", total: 40, item: "QA063", info: null },
+  ])("a direct link to $link keeps the address only for an item the list can show", async ({ url, total, item, info, field }) => {
+    if (field) window.localStorage.setItem("eagleSearchIn", field);
+    history.replaceState(null, "", url);
+    serveViewer({ items: (params) => jsonResponse({ items: [{ id: "fox-1", ext: "jpg" }, { id: "fox-2", ext: "jpg" }], total, ...(params.get("searchFields") ? { searchFields: params.get("searchFields") } : {}) }) });
+    const { getResultSurfaceState } = await connectViewer();
+    await vi.waitFor(() => expect(shownIds(getResultSurfaceState())).toEqual(["fox-1", "fox-2"]));
+    const { getPreviewDialogState } = await import("./viewer/previewDialogState");
+    await flushMicrotasks();
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("item")).toBe(item);
+    expect(params.get("info")).toBe(info);
+    expect(getPreviewDialogState().open).toBe(item === "fox-2");
   });
 
   test("clearing a saved field alone from an empty folder shows the empty result again without Clear filters, with no list request", async () => {

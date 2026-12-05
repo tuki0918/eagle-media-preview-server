@@ -219,7 +219,13 @@ export function PreviewDialog() {
       ref={dialogRef}
       id="previewDialog"
       className={dialogClassName}
-      onClose={handlePreviewClose}
+      onClose={(event) => {
+        // A close the viewer asked for (hiding the preview while another list loads) is queued, and
+        // may arrive after the dialog was opened again for the new list: only a dialog that is still
+        // closed was dismissed.
+        if (event.currentTarget.open) return;
+        handlePreviewClose();
+      }}
       onDoubleClick={handlePreviewDoubleClick}
       onPointerCancel={() => {
         closeSwipeRef.current = null;
