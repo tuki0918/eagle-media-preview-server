@@ -197,3 +197,51 @@ test("reports an error when the server stops sorting, rather than mixing orders"
     source.dispose();
   }
 });
+
+test("a limited search plays only pages answered for its field, from the captured library", async () => {
+  const limited: SlideshowQuery = { ...query, searchField: "annotation", libraryId: "lib-A", sort: "name", order: "asc" };
+  const loader = vi.fn(async (params: URLSearchParams, _signal: AbortSignal, _libraryId?: string): Promise<LoadItemsResponse> => {
+    const offset = Number(params.get("offset"));
+    return { items: items.slice(offset, offset + 30), total: items.length, searchFields: "annotation" };
+  });
+  const source = new SlideshowSource(limited, loader);
+  expect((await source.itemAt(31))?.id).toBe("31");
+  for (const [params, , libraryId] of loader.mock.calls) {
+    expect(params.get("searchFields")).toBe("annotation");
+    expect(params.has("sort")).toBe(false);
+    expect(libraryId).toBe("lib-A");
+  }
+  source.dispose();
+});
+
+test("a limited search stops on a missing or different echo, and names the field in its failures", async () => {
+  const limited: SlideshowQuery = { ...query, searchField: "name" };
+  const allItems = new SlideshowSource(limited, vi.fn(async () => ({ items: items.slice(0, 30), total: 95 })));
+  await expect(allItems.itemAt(0)).rejects.toThrow("Search in Name failed: this server didn't limit the search.");
+
+  const failing = new SlideshowSource(limited, vi.fn(async () => { throw new Error("Eagle is offline"); }));
+  await expect(failing.itemAt(0)).rejects.toThrow("Search in Name failed: Eagle is offline");
+
+  // All fields is unaffected: no echo is expected.
+  const plain = new SlideshowSource(query, loaderFor());
+  expect((await plain.itemAt(0))?.id).toBe("0");
+});
+
+test("the default page loader sends the captured library id, not the connected one", async () => {
+  const { setConnectedLibraryId } = await import("./api");
+  setConnectedLibraryId("lib-NEW");
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ items: [items[0]], total: 1, searchFields: "url" })));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const source = new SlideshowSource({ ...query, searchField: "url", libraryId: "lib-OLD" });
+    expect((await source.itemAt(0))?.id).toBe("0");
+    expect(fetcher.mock.calls[0][1]?.headers).toEqual({ "X-Library-Id": "lib-OLD" });
+    // Without a captured id (a source made elsewhere), the connected library as before.
+    const legacy = new SlideshowSource(query);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ items: [items[0]], total: 1 })));
+    await legacy.itemAt(0);
+    expect(fetcher.mock.calls[1][1]?.headers).toEqual({ "X-Library-Id": "lib-NEW" });
+  } finally {
+    setConnectedLibraryId("");
+  }
+});
