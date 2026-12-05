@@ -4881,7 +4881,7 @@ test("experimental sort orders /api/items with the library index and fetches the
   try {
     const origin = `http://127.0.0.1:${viewer.status().port}`;
     const connect = await fetch(`${origin}/api/connect`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
-    assert.deepEqual((await connect.json()).features, { sort: true });
+    assert.deepEqual((await connect.json()).features, { sort: true, searchFields: true });
 
     const byName = await fetch(`${origin}/api/items?sort=name&offset=0&limit=30`);
     assert.equal(byName.status, 200);
@@ -5327,7 +5327,7 @@ test("experimental sort says when its index is missing item folders, and scans E
   }
 });
 
-test("without experimentalSort, /api/items ignores sort and connect lists no features", async () => {
+test("without experimentalSort, /api/items ignores sort and connect lists no sort feature", async () => {
   const calls: ItemListOptions[] = [];
   const viewer = createViewerServer({
     host: "127.0.0.1",
@@ -5351,7 +5351,7 @@ test("without experimentalSort, /api/items ignores sort and connect lists no fea
   try {
     const origin = `http://127.0.0.1:${viewer.status().port}`;
     const connect = await fetch(`${origin}/api/connect`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
-    assert.equal((await connect.json()).features, undefined);
+    assert.deepEqual((await connect.json()).features, { searchFields: true });
     const response = await fetch(`${origin}/api/items?sort=name`);
     assert.deepEqual(await response.json(), { items: [], total: 0, offset: 0, limit: 30 });
     assert.equal(calls.length, 1);
@@ -5608,7 +5608,7 @@ test("Advanced Sort builds the index in the background when the server starts", 
     const health = await (await globalThis.fetch(`${origin}/api/health`)).json();
     assert.deepEqual(health.sortIndex, { status: "ready", loaded: 3, total: 3 });
     const connect = await (await globalThis.fetch(`${origin}/api/connect`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" })).json();
-    assert.deepEqual(connect.features, { sort: true });
+    assert.deepEqual(connect.features, { sort: true, searchFields: true });
     assert.equal(connect.sortIndex.status, "ready");
     // Even with no wait at all, the first sorted request is answered from the index.
     const page = await (await fetch(`${origin}/api/items?sort=name`)).json();

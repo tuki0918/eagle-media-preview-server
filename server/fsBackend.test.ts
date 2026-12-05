@@ -649,7 +649,8 @@ test("with Advanced Sort off, as in the plugin, the viewer server neither offers
     assert.equal("sortIndex" in health, false);
     const headers = { "X-Library-Id": health.library.id };
     const connect = await (await fetch(`${origin}/api/connect`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", Origin: origin }, body: "{}" })).json();
-    assert.equal(connect.features, undefined);
+    // No sort feature; the standalone server always has Search in.
+    assert.deepEqual(connect.features, { searchFields: true });
     // A sort in the request is ignored: Eagle's order, newest first.
     const items = await (await fetch(`${origin}/api/items?sort=name&order=asc`, { headers })).json();
     assert.deepEqual(names(items), ["banana", "cat photo", "apple"]);
