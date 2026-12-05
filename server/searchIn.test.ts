@@ -41,6 +41,10 @@ function fakeEagle(page: (body: Record<string, unknown>) => unknown = () => ({ d
         ? page(body)
         : path === "/api/v2/item/query"
         ? { data: [{ id: "all-fields" }], total: 1, offset: 0, limit: 30 }
+        : path === "/api/v2/smartFolder/get"
+        ? { id: "S1", name: "Smart", imageCount: 1, children: [] }
+        : path === "/api/v2/smartFolder/getItems"
+        ? { data: [{ id: "smart" }], total: 1, offset: 0, limit: 30 }
         : null;
       return new Response(JSON.stringify({ status: "success", data }), { headers: { "Content-Type": "application/json" } });
     },
@@ -110,6 +114,43 @@ test("plugin: a limited search ANDs every filter in the same call, ignores sort,
   assert.deepEqual(withoutFields(eagle.itemGets()[2].body!), { offset: 0, limit: 30, isUntagged: true, annotation: "x" });
 });
 
+test("plugin: pages of a limited search are Eagle's own, disjoint, with one total and Eagle's order", async () => {
+  // A page-specific Eagle: 70 matches, newest first, two sharing a time and one with no date.
+  const all = Array.from({ length: 70 }, (_, index) => ({ id: `m${index}`, ...(index === 69 ? {} : { modificationTime: index === 1 ? 1000 : 1000 - index }) }));
+  const eagle = fakeEagle((body) => {
+    const offset = Number(body.offset);
+    const limit = Number(body.limit);
+    return { data: all.slice(offset, offset + limit), total: all.length, offset, limit };
+  });
+  const { items } = await start({ eagleClient: eagle.client });
+  const pages = [await items("q=red%20fox&searchFields=name&offset=0&limit=30"), await items("q=red%20fox&searchFields=name&offset=30&limit=30"), await items("q=red%20fox&searchFields=name&offset=60&limit=30")];
+  assert.deepEqual(pages.map((page) => page.body.total), [70, 70, 70]);
+  assert.deepEqual(pages.map((page) => page.body.items.length), [30, 30, 10]);
+  // Exactly Eagle's items in Eagle's order (ties and a missing date included): nothing re-sorted or dropped.
+  assert.deepEqual(pages.flatMap((page) => page.body.items), all);
+  assert.deepEqual(eagle.itemGets().map((call) => [call.body!.offset, call.body!.limit, call.body!.keywords]), [[0, 30, ["red", "fox"]], [30, 30, ["red", "fox"]], [60, 30, ["red", "fox"]]]);
+  assert.equal(eagle.itemCalls().length, 3);
+});
+
+test("plugin: the extension is forwarded exactly as given (Eagle compares the stored value as it is)", async () => {
+  const eagle = fakeEagle();
+  const { items } = await start({ eagleClient: eagle.client });
+  await items("q=fox&searchFields=annotation&ext=PNG");
+  await items("q=fox&searchFields=annotation&ext=png");
+  assert.deepEqual(eagle.itemGets().map((call) => call.body!.ext), ["PNG", "png"]);
+});
+
+test("plugin: a valid field in a smart folder is ignored: the smart folder's own listing, no echo, no item/get", async () => {
+  const eagle = fakeEagle();
+  const { items } = await start({ eagleClient: eagle.client });
+  const answer = await items("q=fox&searchFields=name&smartFolderId=S1&rating=5,4");
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.body.items, [{ id: "smart" }]);
+  assert.equal("searchFields" in answer.body, false);
+  assert.equal(eagle.itemGets().length, 0);
+  assert.equal(eagle.calls.filter((call) => call.path === "/api/v2/smartFolder/getItems").length, 1);
+});
+
 test("plugin: without searchFields, or when it doesn't apply, the listing is main's", async () => {
   const eagle = fakeEagle();
   const { items } = await start({ eagleClient: eagle.client });
@@ -119,7 +160,7 @@ test("plugin: without searchFields, or when it doesn't apply, the listing is mai
   // All fields with a filter: one name substring.
   await items("q=red%20fox&ext=jpg");
   assert.deepEqual(withoutFields(eagle.itemGets()[0].body!), { offset: 0, limit: 30, ext: "jpg", keywords: ["red fox"] });
-  // A blank query or a smart folder: searchFields is checked but ignored.
+  // A blank query: searchFields is checked but ignored (smart folders: see the test above).
   const blank = await items("q=%20%20&searchFields=url");
   assert.equal(blank.status, 200);
   assert.equal("searchFields" in blank.body, false);
@@ -250,26 +291,54 @@ test("standalone: each field alone through the route, never listing or counting 
 });
 
 test("standalone: paging a limited search gives disjoint pages with one total; several ratings are refused", async () => {
+  // 40 of 45 items match, so pages of 30 (the backend's minimum, like Eagle's) really page.
   const many: TestItem[] = Array.from({ length: 45 }, (_, index) => ({
-    id: `P${String(index).padStart(2, "0")}`, name: index % 3 === 2 ? `other ${index}` : `hit ${index}`, modificationTime: 1000 - index, star: index % 2 ? 4 : 0,
+    id: `P${String(index).padStart(2, "0")}`, name: index % 9 === 8 ? `other ${index}` : `hit ${index}`, modificationTime: 1000 - index, star: index % 2 ? 4 : 0,
   }));
   const { items } = await start({ backend: createFsBackend({ libraryPath: await createLibrary(many) }) });
   const expected = many.filter((item) => item.name.startsWith("hit")).map((item) => item.id);
-  const first = await items("q=hit&searchFields=name&offset=0&limit=10");
-  const second = await items("q=hit&searchFields=name&offset=10&limit=30");
-  assert.equal(first.body.total, 30);
-  assert.equal(second.body.total, 30);
-  // The backend's page size is at least 30, like Eagle's.
+  assert.equal(expected.length, 40);
+  const first = await items("q=hit&searchFields=name&offset=0&limit=30");
+  const second = await items("q=hit&searchFields=name&offset=30&limit=30");
+  assert.deepEqual([first.body.total, second.body.total], [40, 40]);
   assert.deepEqual(ids(first.body), expected.slice(0, 30));
-  assert.deepEqual(ids(second.body), expected.slice(10, 30));
-  assert.deepEqual(ids((await items("q=hit&searchFields=name&offset=29")).body), expected.slice(29));
+  assert.deepEqual(ids(second.body), expected.slice(30));
+  assert.equal(ids(first.body).filter((id) => ids(second.body).includes(id)).length, 0);
   assert.deepEqual(ids((await items("q=hit&searchFields=name&offset=500")).body), []);
-  assert.equal((await items("q=hit&searchFields=name&offset=500")).body.total, 30);
+  assert.equal((await items("q=hit&searchFields=name&offset=500")).body.total, 40);
 
   const rating = await items("q=hit&searchFields=name&rating=4,0");
   assert.equal(rating.status, 400);
   assert.equal(rating.body.code, "SEARCH_FIELDS_ONE_RATING");
   assert.deepEqual(ids((await items("q=hit&searchFields=name&rating=0")).body), expected.filter((id) => Number(id.slice(1)) % 2 === 0));
+});
+
+test("standalone: tied and missing dates are listed and counted (order among them is the backend's), and the extension is matched without case", async () => {
+  const dated: TestItem[] = [
+    { id: "T1", name: "zz tie one", ext: "PNG", modificationTime: 500, annotation: "zz note", url: "https://zz.example/1" },
+    { id: "T2", name: "zz tie two", ext: "png", modificationTime: 500, annotation: "zz note", url: "https://zz.example/2" },
+    { id: "N0", name: "zz no date", ext: "jpg", annotation: "zz note", url: "https://zz.example/0" } as TestItem,
+    { id: "X1", name: "other", modificationTime: 900 },
+  ];
+  delete (dated[2] as Partial<TestItem>).modificationTime;
+  const { items } = await start({ backend: createFsBackend({ libraryPath: await createLibrary(dated) }) });
+  for (const field of ["name", "annotation", "url"]) {
+    const query = field === "url" ? "zz.example" : "zz";
+    const answer = await items(`q=${query}&searchFields=${field}`);
+    // Membership and total only: the backend's order among equal or missing dates is a documented difference.
+    assert.deepEqual([...ids(answer.body)].sort(), ["N0", "T1", "T2"], field);
+    assert.equal(answer.body.total, 3, field);
+    // Stored "PNG" and "png" both match either spelling here; Eagle compares the stored value exactly.
+    assert.deepEqual([...ids((await items(`q=${query}&searchFields=${field}&ext=png`)).body)].sort(), ["T1", "T2"], field);
+    assert.deepEqual([...ids((await items(`q=${query}&searchFields=${field}&ext=PNG`)).body)].sort(), ["T1", "T2"], field);
+  }
+});
+
+test("standalone: a valid field in a smart folder is ignored (no echo)", async () => {
+  const { items } = await start({ backend: createFsBackend({ libraryPath: await createLibrary(PROBE_ITEMS) }) });
+  const answer = await items("q=zprobe&searchFields=name&smartFolderId=S1&rating=5,4");
+  assert.equal(answer.status, 200);
+  assert.equal("searchFields" in answer.body, false);
 });
 
 test("standalone: All fields is unchanged by the feature", async () => {
