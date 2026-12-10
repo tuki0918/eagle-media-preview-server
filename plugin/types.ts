@@ -84,6 +84,8 @@ export interface PluginStatus {
   /** Present only while the server runs with Advanced Sort on. */
   sortIndex?: SortIndexStatus | null;
   settings?: PluginSettings;
+  /** Which saved settings file `settings` came from; a save sends it back (see saveSettings). */
+  settingsRevision?: string;
   state?: ServerState | string;
   url?: string;
 }

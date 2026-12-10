@@ -1,5 +1,5 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,7 +12,7 @@ import { afterEach, test } from "vitest";
 
 const require = createRequire(import.meta.url);
 const RUNTIME = resolve("dist/.generated/plugin-service/runtime.cjs");
-const { createSettingsStore, hashPassword } = require(RUNTIME);
+const { createServerManager, createSettingsStore, hashPassword } = require(RUNTIME);
 const { LOCK_WAIT_MS, settingsLockSupported } = require("../dist/.generated/plugin-service/settingsLock.cjs");
 const WRITER = resolve("server/fixtures/settingsWriter.cjs");
 const BUSY = /Settings are being saved by another window\. Try again\./;
@@ -254,4 +254,82 @@ test("epoch: created once, replaced only when the Tailscale address changes, unt
   await rm(epochPath);
   const fresh = await createSettingsStore({ filePath }).ensureEpoch();
   assert.ok(![created, rotated, cleared].includes(fresh));
+});
+
+function pluginManager(filePath: string) {
+  return createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, filePath: `${filePath}.log` },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+  });
+}
+
+lockTest("a plugin block-list change made while another process holds the lock keeps that process's block", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath);
+  const panel = await writer(filePath);
+  const held = panel.request({ type: "update", pause: "before-rename", input: { blockedAddresses: [{ address: "192.168.1.10", addedAt: 1 }] } });
+  await panel.paused();
+  const manager = pluginManager(filePath);
+  const blocking = manager.blockAddress("192.168.1.20");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+  panel.resume();
+  assert.ok((await held).ok);
+  const snapshot = await blocking;
+  const both = ["192.168.1.10", "192.168.1.20"];
+  assert.deepEqual(snapshot.settings.blockedAddresses.map((entry: { address: string }) => entry.address), both);
+  assert.deepEqual((await onDisk(filePath)).blockedAddresses.map((entry: { address: string }) => entry.address), both);
+  // Unblocking works from the file too: the other process's block stays.
+  await manager.unblockAddress("192.168.1.20");
+  assert.deepEqual((await onDisk(filePath)).blockedAddresses.map((entry: { address: string }) => entry.address), ["192.168.1.10"]);
+});
+
+lockTest("a plugin form save sends its revision: a change saved by the panel since is never undone", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath, { port: 41532 });
+  const manager = pluginManager(filePath);
+  // The form as the plugin shows it, then saved by the Auto start switch with every field.
+  const form = await manager.status();
+  assert.equal(typeof form.settingsRevision, "string");
+  const panel = await writer(filePath);
+  const { revision } = await panel.request({ type: "read" });
+  assert.ok((await panel.request({ type: "update", revision, input: { port: 41600 } })).ok);
+  const payload = { ...form.settings, autoStart: true, revision: form.settingsRevision };
+  await assert.rejects(manager.saveSettings(payload), /Settings changed/);
+  assert.equal((await onDisk(filePath)).port, 41600);
+  assert.equal((await onDisk(filePath)).autoStart, false);
+  // Reloaded, the same switch saves on top of the panel's change.
+  const reloaded = await manager.status();
+  assert.equal(reloaded.settings.port, 41600);
+  const saved = await manager.saveSettings({ ...reloaded.settings, autoStart: true, revision: reloaded.settingsRevision });
+  assert.equal(saved.settings.port, 41600);
+  assert.equal(saved.settings.autoStart, true);
+  assert.equal((await onDisk(filePath)).port, 41600);
+});
+
+lockTest("a link retargeted while a save waits for the lock doesn't mix two settings files", async () => {
+  const dir = await settingsDir();
+  const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
+  await seed(a, { port: 41600 });
+  await seed(b, { port: 41700 });
+  const link = join(dir, "settings.json");
+  await symlink(a, link);
+  const holder = await writer(a);
+  const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
+  await holder.paused();
+  // Resolved to a.json and waiting for its lock; the link then moves to b.json.
+  const saving = createSettingsStore({ filePath: link }).save({ uploadTimeoutMinutes: 25 });
+  await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+  await unlink(link);
+  await symlink(b, link);
+  holder.resume();
+  assert.ok((await held).ok);
+  await saving;
+  const [savedA, savedB] = [await onDisk(a), await onDisk(b)];
+  // The save is applied to the file it locked, from that file's own content.
+  assert.equal(savedA.port, 41600);
+  assert.equal(savedA.sessionDurationDays, 2);
+  assert.equal(savedA.uploadTimeoutMinutes, 25);
+  assert.equal(savedB.port, 41700);
+  assert.equal(savedB.uploadTimeoutMinutes, undefined);
 });

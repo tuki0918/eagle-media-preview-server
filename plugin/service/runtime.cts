@@ -10,7 +10,8 @@ const { normalizeBlockedAddress, normalizeBlockedAddresses } = require("./addres
 const { serverRestartSettingsChanged } = require("./settingsChange.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { libraryIdFor, libraryNameFromPath, libraryPathKey, normalizeSharedLibraries } = require("./libraryAccess.cjs");
-const { planServer, startBlock } = require("./startPlan.cjs");
+const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { resolveAuthUsers } = require("./auth.cjs");
 const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
 
 import type { StartBlock } from "./startPlan.cjs";
@@ -73,11 +74,15 @@ export type SettingsInput = Partial<Omit<PluginSettings, "port">> & {
   userPasswords?: unknown;
 };
 
+/** A change to save: the fields to set, or computed under the lock from the file's settings. */
+type SettingsChange = SettingsInput | ((current: PluginSettings) => SettingsInput | null);
+
 interface SettingsStore {
   filePath?: string;
   ensureEpoch?(): Promise<string>;
   load(): Promise<PluginSettings>;
-  save(input?: SettingsInput): Promise<PluginSettings>;
+  save(input?: SettingsChange, options?: { revision?: string }): Promise<PluginSettings>;
+  revisionFor?(settings: PluginSettings): string | undefined;
 }
 
 interface LanAddress {
@@ -205,13 +210,15 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
   // under it, so each writer applies only its own change to what the file holds then (design §4.4).
   let fileChain: Promise<unknown> = Promise.resolve();
   function queued<T>(task: () => Promise<T>) {
-    const run = fileChain.then(task);
+    const run = fileChain.then(() => task());
     fileChain = run.catch(() => {});
     return run;
   }
 
-  async function readText(): Promise<string | null> {
-    return readFile(filePath, "utf8").catch((error: unknown) => {
+  // Outside the lock the file is read by its name; under it, by the resolved path the lock is named
+  // after, so a link retargeted while waiting can't mix one file's content into another (§4.4).
+  async function readText(path: string = filePath): Promise<string | null> {
+    return readFile(path, "utf8").catch((error: unknown) => {
       if (isNodeError(error) && error.code === "ENOENT") return null;
       throw error;
     });
@@ -250,25 +257,35 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
   // Reads (and migrates or creates) the file. Only creation and migration write, under the lock and
   // from what the file holds by then, so two processes starting at once leave one valid file.
   async function loadNow(): Promise<PluginSettings> {
-    const first = settingsFromText(await readText());
-    if (!first.write) return first.settings;
+    const text = await readText();
+    const first = settingsFromText(text);
+    if (!first.write) return withRevision(first.settings, text);
     return withSettingsLock(filePath, async (resolved: string) => {
-      const text = await readText();
-      const current = settingsFromText(text);
-      if (!current.write) return current.settings;
+      const lockedText = await readText(resolved);
+      const current = settingsFromText(lockedText);
+      if (!current.write) return withRevision(current.settings, lockedText);
       await writeEpochIfNeeded(resolved, null, current.settings);
-      await replaceSettings(resolved, serializeSettings(current.settings));
-      return current.settings;
+      const written = serializeSettings(current.settings);
+      await replaceSettings(resolved, written);
+      return withRevision(current.settings, written);
     });
   }
 
-  const revisionOf = (text: string) => createHash("sha256").update(text).digest("base64url") as string;
+  const revisionOf = (text: string | null) => text === null ? "missing" : createHash("sha256").update(text).digest("base64url") as string;
 
-  async function readCurrent() {
-    const text = await readText();
+  // The revision of the file text each returned settings object was read from or written as, so a
+  // caller showing those settings can send it back with a change (see `save`).
+  const revisions = new WeakMap<PluginSettings, string>();
+  function withRevision(settings: PluginSettings, text: string | null) {
+    revisions.set(settings, revisionOf(text));
+    return settings;
+  }
+
+  async function readCurrent(path: string = filePath) {
+    const text = await readText(path);
     const raw: unknown = text === null ? {} : JSON.parse(text) ?? {};
     return {
-      revision: text === null ? "missing" : revisionOf(text),
+      revision: revisionOf(text),
       raw,
       settings: normalizeSettings(withLoadableCustomDomain(raw as SettingsInput)),
     };
@@ -283,7 +300,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       validate: (settings: PluginSettings) => Promise<T>,
     ): Promise<{ before: PluginSettings; settings: PluginSettings; result: T }> {
       return queued(() => withSettingsLock(filePath, async (resolved: string) => {
-        const current = await readCurrent();
+        const current = await readCurrent(resolved);
         const input = makeInput(current);
         const next = await prepareSettings(current.settings, input).catch((error: unknown) => {
           throw new SettingsValidationError(errorMessage(error), { cause: error });
@@ -295,20 +312,32 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
           : {};
         const { allowMetadataEditing: _editing, basicAuthUser: _user, passwordHash: _hash, userPasswords: _passwords, ...retained } = raw;
         // A writer without the lock (an older version) may have replaced the file meanwhile.
-        if ((await readCurrent()).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
+        if ((await readCurrent(resolved)).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
         await writeEpochIfNeeded(resolved, current.settings, next);
         await replaceSettings(resolved, serializeSettings(next, retained));
         return { before: current.settings, settings: next, result };
       }));
     },
     load: () => queued(loadNow),
-    save: (input: SettingsInput = {}): Promise<PluginSettings> => queued(() => withSettingsLock(filePath, async (resolved: string) => {
-      const current = settingsFromText(await readText()).settings;
-      const next = await prepareSettings(current, input);
+    /**
+     * Applies `input` to the file as it is under the lock. A function computes the change from those
+     * settings (null: nothing to change). With `revision`, the save is refused with
+     * SettingsConflictError when the file is no longer what that revision was read from: a form
+     * holds every field, so applying it to a changed file would undo the other writer's change.
+     */
+    save: (input: SettingsChange = {}, { revision }: { revision?: string } = {}): Promise<PluginSettings> => queued(() => withSettingsLock(filePath, async (resolved: string) => {
+      const text = await readText(resolved);
+      if (revision !== undefined && revision !== revisionOf(text)) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
+      const current = settingsFromText(text).settings;
+      const change = typeof input === "function" ? input(current) : input;
+      if (change === null) return withRevision(current, text);
+      const next = await prepareSettings(current, change);
       await writeEpochIfNeeded(resolved, current, next);
-      await replaceSettings(resolved, serializeSettings(next));
-      return next;
+      const written = serializeSettings(next);
+      await replaceSettings(resolved, written);
+      return withRevision(next, written);
     })),
+    revisionFor: (settings: PluginSettings): string | undefined => revisions.get(settings),
     /** The epoch for this settings file, created under the lock when there is none (a server start). */
     ensureEpoch: (): Promise<string> => queued(async () => {
       const existing = await readEpochFile(await resolveSettingsPath(filePath));
@@ -324,6 +353,19 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
   };
 
   return store;
+}
+
+/**
+ * The start check (design §4.6) on plugin settings. Users count as the viewer counts them: a row
+ * without a password hash signs no one in.
+ */
+function startBlockFor(settings: PluginSettings): StartBlock | null {
+  return startBlock(planServer({
+    externalUrl: settings.externalUrl,
+    host: settings.host,
+    httpsEnabled: settings.httpsEnabled,
+    hasUsers: settings.authEnabled && resolveAuthUsers({ authUsers: settings.authUsers }).length > 0,
+  }));
 }
 
 async function prepareSettings(current: PluginSettings, input: SettingsInput) {
@@ -344,7 +386,9 @@ async function prepareSettings(current: PluginSettings, input: SettingsInput) {
   if (next.httpsEnabled && (!next.httpsCertPath || !next.httpsKeyPath)) {
     throw new Error("HTTPS requires certificate and key paths");
   }
-  if (next.httpsEnabled) {
+  // Certificates are read only for settings that could start: a refused plan reports its code on
+  // the next start, before any file is read (design §4.6).
+  if (next.httpsEnabled && !startBlockFor(next)) {
     await validateHttpsCredentials(next.httpsCertPath, next.httpsKeyPath);
   }
   if (!next.authEnabled) {
@@ -766,6 +810,8 @@ function createServerManager({
       }),
       lastError: status.lastError || lastError,
       startBlock: viewer ? null : blocked,
+      // Sent back with a save from the form showing these settings (see SettingsStore.save).
+      settingsRevision: settingsStore.revisionFor?.(loadedSettings),
     };
   }
 
@@ -800,14 +846,33 @@ function createServerManager({
 
   function updateBlockedAddresses(event: string, address: string, change: (current: BlockedAddress[]) => BlockedAddress[] | null) {
     return queueSettingsChange(async () => {
-      const current = await settingsStore.load();
-      const next = change(current.blockedAddresses);
-      if (!next) return snapshot(current);
-      const settings = await settingsStore.save({ blockedAddresses: next });
+      // Computed from the list in the file under the settings lock, so a block saved by another
+      // window in the meantime is kept.
+      let changed = false;
+      const settings = await settingsStore.save((current) => {
+        const next = change(current.blockedAddresses);
+        changed = next !== null;
+        return next && { blockedAddresses: next };
+      });
+      if (!changed) return snapshot(settings);
       viewer?.setBlockedAddresses?.(settings.blockedAddresses);
       logSystemEvent(event, { path: address });
       return snapshot(settings);
     });
+  }
+
+  function refuse(block: StartBlock, settings: PluginSettings) {
+    blocked = block;
+    stateOverride = "blocked";
+    lastError = block.fix;
+    logSystemEvent("server_start_failed", { path: block.code });
+    return snapshot(settings);
+  }
+
+  async function discardViewer() {
+    const stale = viewer;
+    viewer = null;
+    await stale?.stop().catch(() => {});
   }
 
   async function createViewer(settings: PluginSettings) {
@@ -843,37 +908,35 @@ function createServerManager({
 
     async start() {
       const settings = await settingsStore.load();
-      const wasRunning = viewer?.status().state === "running";
+      if (viewer?.status().state === "running") return snapshot(settings);
+      // A viewer that failed to start was built from older settings; it is never started again.
+      await discardViewer();
       // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
-      // read, before anything is created. A refused plan leaves no viewer behind, so the next start
-      // builds a new one from whatever the settings are then.
-      const block: StartBlock | null = wasRunning ? null : startBlock(planServer({
-        externalUrl: settings.externalUrl,
-        host: settings.host,
-        httpsEnabled: settings.httpsEnabled,
-        hasUsers: settings.authEnabled && settings.authUsers.length > 0,
-      }));
-      blocked = block;
-      if (block) {
-        viewer = null;
-        stateOverride = "blocked";
-        lastError = block.fix;
-        logSystemEvent("server_start_failed", { path: block.code });
-        return snapshot(settings);
-      }
+      // read, before anything is created, and the viewer is built from those same settings.
+      const block = startBlockFor(settings);
+      if (block) return refuse(block, settings);
       // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
       // doesn't hold up the start.
       await settingsStore.ensureEpoch?.().catch(() => {});
+      let attempt: ManagedViewer | null = null;
       try {
-        if (!viewer) viewer = await createViewer(settings);
-        await viewer.start();
+        attempt = await createViewer(settings);
+        await attempt.start();
+        // Kept only once it listens, so a failed attempt is never reused by the next start.
+        viewer = attempt;
+        blocked = null;
         stateOverride = "running";
         lastError = "";
-        if (!wasRunning) {
-          logSystemEvent("server_start");
-          logOpenLibrary(viewer);
-        }
+        logSystemEvent("server_start");
+        logOpenLibrary(attempt);
       } catch (error) {
+        await attempt?.stop().catch(() => {});
+        // The viewer's own check on what it was given (design §4.6) refuses with the same code.
+        if (error instanceof StartBlockedError) {
+          const { code, fix } = error as StartBlock;
+          return refuse({ code, fix }, settings);
+        }
+        blocked = null;
         stateOverride = "error";
         lastError = errorMessage(error);
         logSystemEvent("server_start_failed", { path: lastError });
@@ -906,17 +969,28 @@ function createServerManager({
       return this.start();
     },
 
-    saveSettings(input: SettingsInput) {
+    // `revision` is the settingsRevision of the snapshot the form was filled from: the form sends
+    // every field, so it is saved only onto the file it was read from (design §4.4).
+    saveSettings({ revision, ...input }: SettingsInput & { revision?: unknown }) {
       return queueSettingsChange(async () => {
         const wasRunning = viewer?.status().state === "running";
-        const current = await settingsStore.load();
-        const settings = await settingsStore.save(input);
+        let current: PluginSettings | null = null;
+        const settings = await settingsStore.save((before) => {
+          current = before;
+          return input;
+        }, typeof revision === "string" ? { revision } : {});
+        if (!current) throw new Error("The settings store didn't report the settings it changed");
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
         const restartRequired = serverRestartSettingsChanged(current, settings);
         if (viewer && restartRequired) {
           await this.stop();
           if (wasRunning) return this.start();
+        } else if (restartRequired && stateOverride !== "stopped") {
+          // A failed or refused start was about the old settings; the next start checks the new ones.
+          stateOverride = "stopped";
+          lastError = "";
+          blocked = null;
         }
         return snapshot(settings);
       });

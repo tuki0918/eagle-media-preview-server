@@ -20,9 +20,12 @@ interface ExternalUrl {
 class ExternalUrlError extends Error {}
 
 function normalizeExternalUrl(value: unknown): ExternalUrl {
-  const raw = typeof value === "string" ? value.trim() : "";
+  const typed = typeof value === "string" ? value : "";
+  // Controls are refused anywhere, the ends included; only ordinary spaces around it are padding.
+  if (/[\x00-\x1f\x7f]/.test(typed)) throw new ExternalUrlError("The address can't contain control characters");
+  const raw = typed.replace(/^ +| +$/g, "");
   if (!raw) throw new ExternalUrlError("Enter the Tailscale HTTPS address");
-  if (/[\x00-\x20\x7f\\]/.test(raw)) throw new ExternalUrlError("The address can't contain spaces, control characters or \\");
+  if (/[ \\]/.test(raw)) throw new ExternalUrlError("The address can't contain spaces or \\");
   const match = /^https:\/\/([^/?#]*)\/?$/i.exec(raw);
   if (!match) {
     if (!/^https:\/\//i.test(raw)) throw new ExternalUrlError("The address must start with https://");
@@ -44,6 +47,9 @@ function normalizeExternalUrl(value: unknown): ExternalUrl {
 
 function canonicalHost(rawHost: string) {
   if (!rawHost) throw new ExternalUrlError("The address needs a host name");
+  // The host as typed: letters, digits, hyphens and dots, or non-ASCII letters for an
+  // internationalized name. No percent escapes or other symbols that IDN conversion would rewrite.
+  if (/[\x00-\x2c\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]/.test(rawHost)) throw new ExternalUrlError("The host name isn't valid");
   const ascii = String(domainToASCII(rawHost) || "").toLowerCase();
   const host = ascii.endsWith(".") ? ascii.slice(0, -1) : ascii;
   if (!host || host.length > 253) throw new ExternalUrlError("The host name isn't valid");

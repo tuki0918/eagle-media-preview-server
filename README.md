@@ -265,6 +265,9 @@ npm run standalone -- --library ~/Pictures/Photos.library --library /Volumes/nas
 > - Run the same command in Command Prompt (cmd).
 > - Skip npm: `node bin/eagle-media-server.cjs -f`
 
+> [!NOTE]
+> **Linux:** run only one standalone server (one management panel) at a time for a settings file. On macOS and Windows, two windows that save the settings at the same moment take turns. On Linux they don't, and one of the two changes can be lost.
+
 For options, `standalone.json`, and the access log, see [Standalone server in DEVELOPMENT.md](docs/DEVELOPMENT.md#standalone-server-experimental). For how it works, see [the design doc](docs/design/standalone-server.md).
 
 </details>

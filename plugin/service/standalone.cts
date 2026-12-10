@@ -15,7 +15,8 @@ const { buildAccessUrl, getLanAddresses } = require("./runtime.cjs");
 const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolveStandaloneConfig } = require("./standaloneConfig.cjs");
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
-const { planServer, startBlock } = require("./startPlan.cjs");
+const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { resolveAuthUsers } = require("./auth.cjs");
 
 interface ServeOptions {
   accessLogPath: string;
@@ -244,7 +245,8 @@ async function runStandalone(argv: string[], {
       externalUrl: server.externalUrl,
       host: server.host,
       httpsEnabled: server.httpsEnabled,
-      hasUsers: config.common.authUsers.length > 0,
+      // Counted as the viewer counts them: a row without a password hash signs no one in.
+      hasUsers: resolveAuthUsers({ authUsers: config.common.authUsers }).length > 0,
     }));
     if (block) {
       serverStatus[index] = `blocked: ${block.code}`;
@@ -304,6 +306,14 @@ async function runStandalone(argv: string[], {
       serverStatus[index] = "running";
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
     } catch (error) {
+      if (error instanceof StartBlockedError) {
+        // The viewer's own check on what it was given (design §4.6): the same typed refusal.
+        const { code, fix } = error as { code: string; fix: string };
+        serverStatus[index] = `blocked: ${code}`;
+        blockFixes.set(index, fix);
+        recorder.record({ type: "system", event: "server_start_failed", ip: "this computer", path: `port ${server.port}: ${serverStatus[index]}` });
+        return;
+      }
       const code = (error as NodeJS.ErrnoException)?.code;
       serverStatus[index] = code === "EADDRINUSE"
         ? "port in use (the Eagle plugin may be running)"
@@ -474,8 +484,25 @@ async function runStandalone(argv: string[], {
     return command;
   }
 
+  // A start with nothing running uses the settings as they are now: the file may have been edited
+  // since the panel opened or last saved, and the start check must see what will listen (§4.6).
+  async function reloadConfig() {
+    let next: StandaloneConfig;
+    try {
+      next = await resolveStandaloneConfig(overrides);
+    } catch (error) {
+      throw new PanelRequestError(`The settings can't be used: ${error instanceof Error ? error.message : String(error)}`, 409);
+    }
+    config = next;
+    serverStatus = config.servers.map(() => "stopped");
+    blockFixes.clear();
+    libraryState.clear();
+    rememberLibraryNames();
+  }
+
   function setPower(index: number, enabled: boolean) {
     return queueCommand(async () => {
+      if (enabled && !running.size) await reloadConfig();
       if (index >= config.servers.length) throw new PanelRequestError("Server not found", 404);
       if (enabled) await startServer(index);
       else await stopServer(index);

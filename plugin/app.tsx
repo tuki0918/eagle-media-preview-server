@@ -75,6 +75,7 @@ type BusyAction = "restarting" | "starting" | "stopping";
 
 const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "Starting", stopping: "Stopping" });
 const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection.";
+const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
 const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
 const PUBLIC_NETWORK_WITHOUT_PASSWORD_MESSAGE = "Public Network is enabled and password protection is off. Anyone on this network may be able to access the viewer. Start the server anyway?";
 const PUBLIC_NETWORK_HTTP_WITH_PASSWORD_MESSAGE = "HTTPS is disabled, so the connection is not protected. Start the server?";
@@ -319,6 +320,9 @@ function App() {
       authEnabled: nextAuthEnabled,
       authUsers: effectiveAuthUsers.map(({ rowKey: _rowKey, ...user }) => user),
     };
+    // The form sends every field, so it may be saved only onto the settings it was filled from;
+    // after a change in another window (the standalone panel) the save is refused instead.
+    if (status.settingsRevision) payload.revision = status.settingsRevision;
     const cleanUserPasswords = collectUserPasswords(effectiveAuthUsers, passwordDrafts);
     const hasUserPasswords = Object.keys(cleanUserPasswords).length > 0;
     if (hasUserPasswords) {
@@ -553,6 +557,14 @@ function App() {
   }
 
   function setErrorMessage(error: unknown) {
+    if (/Settings changed on disk/.test(errorMessage(error))) {
+      // Show what is saved now, so the change can be made again on top of it.
+      setMessage(SETTINGS_CHANGED_MESSAGE, true);
+      void Promise.resolve(managerRef.current?.status()).then((next) => {
+        if (next) setStatus(next);
+      }).catch(() => {});
+      return;
+    }
     setMessage(errorMessage(error), true);
   }
 

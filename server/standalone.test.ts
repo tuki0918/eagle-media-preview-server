@@ -947,7 +947,12 @@ async function startPanel(settings: Record<string, unknown>) {
   const dir = await workspace();
   const photos = await createLibrary(dir, "Photos");
   const port = await freePort();
-  await writeSettings(dir, { port, autoStart: false, sharedLibraries: [{ path: photos, name: "Photos" }], ...settings });
+  const settingsPath = await writeSettings(dir, { port, autoStart: false, sharedLibraries: [{ path: photos, name: "Photos" }], ...settings });
+  // A hand edit while the panel stays open.
+  const edit = async (patch: Record<string, unknown>) => {
+    const current = JSON.parse(await readFile(settingsPath, "utf8"));
+    await writeFile(settingsPath, JSON.stringify({ ...current, ...patch }));
+  };
   await writeFile(join(dir, "index.html"), "<title>Media Preview Server</title>");
   await writeFile(join(dir, "app.js"), "");
   const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
@@ -960,7 +965,7 @@ async function startPanel(settings: Record<string, unknown>) {
     const { revision } = await get("/api/settings");
     return post("/api/settings/switch", { revision, field, checked, allowAnonymousLan: true });
   };
-  return { port, power, running, toggle };
+  return { edit, port, post, power, running, settingsPath, toggle };
 }
 
 const PANEL_VALID = { externalUrl: REMOTE_URL, authEnabled: true, authUsers: REMOTE_USERS, host: "127.0.0.1" };
@@ -1006,5 +1011,63 @@ test("a panel switch that restarts the running server is refused by the start ch
     } finally {
       await panel.running.stop();
     }
+  }
+});
+
+test("panel power starts from settings.json as it is now, edited while the panel is open, in both directions", async () => {
+  const panel = await startPanel({ authEnabled: false, host: "127.0.0.1" });
+  try {
+    // Opened anonymous and stopped; a Tailscale address added by hand is refused, not started anonymously.
+    await panel.edit({ externalUrl: REMOTE_URL });
+    const refused = await panel.power(true);
+    assert.equal(refused.servers[0].error, "blocked: remote_requires_password");
+    // Fixed by hand: the next Start uses the fixed file, not the refused one.
+    await panel.edit({ authEnabled: true, authUsers: REMOTE_USERS });
+    assert.equal((await panel.power(true)).servers[0].state, "running");
+    await panel.power(false);
+    await panel.edit({ authEnabled: false });
+    assert.equal((await panel.power(true)).servers[0].error, "blocked: remote_requires_password");
+    // A file that can't be read is reported, and nothing starts from the settings held before.
+    await panel.edit({ authEnabled: true });
+    await writeFile(panel.settingsPath, "{ not json");
+    const response = await panel.post("/api/servers/0/start");
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /The settings can't be used/);
+    assert.equal(panel.running.servers.length, 0);
+  } finally {
+    await panel.running.stop();
+  }
+});
+
+test("a panel switch save with a Tailscale address refuses built-in HTTPS by its code, before reading certificate files", async () => {
+  const panel = await startPanel({ ...PANEL_VALID, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" });
+  try {
+    assert.equal((await panel.power(true)).servers[0].state, "running");
+    const response = await panel.toggle("httpsEnabled", true);
+    assert.equal(response.status, 200, await response.clone().text());
+    const { snapshot } = await response.json();
+    assert.equal(snapshot.servers[0].error, "blocked: remote_with_builtin_https");
+  } finally {
+    await panel.running.stop();
+  }
+});
+
+test("the CLI counts only users with a password, and its start check comes before the anonymous network refusal", async () => {
+  const cases: Array<[Record<string, unknown>, string[]]> = [
+    // A user row without a password hash signs no one in.
+    [{ authEnabled: true, authUsers: [{ username: "bob", passwordHash: "", role: "viewer" }] }, ["--external-url", REMOTE_URL]],
+    // No sign-in and a network address typed on the command line, with a Tailscale address.
+    [{}, ["--external-url", REMOTE_URL, "--host", "0.0.0.0"]],
+  ];
+  for (const [settings, flags] of cases) {
+    const dir = await workspace();
+    const photos = await createLibrary(dir, "Photos");
+    const settingsPath = await writeSettings(dir, { port: await freePort(), ...settings });
+    const lines: string[] = [];
+    await assert.rejects(
+      runStandalone(["--settings", settingsPath, "--access-log", join(dir, "log.jsonl"), "--library", photos, ...flags], { log: (line: string) => lines.push(line), lanAddresses: [] }),
+      /No server could start/,
+    );
+    assert.match(lines.join("\n"), /Server 1: blocked: remote_requires_password/);
   }
 });

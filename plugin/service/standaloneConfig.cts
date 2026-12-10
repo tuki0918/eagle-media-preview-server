@@ -187,7 +187,8 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   const authUsers = settings.authEnabled ? settings.authUsers : [];
   // Only a network address typed on the command line is refused without sign-in: one in a settings
   // file was chosen there (the plugin's Public Network switch writes it), and is shown as a warning.
-  if (cli.host && !authUsers.length && !isLoopback(cli.host) && !cli.allowAnonymousLan) {
+  // With a Tailscale address the start check refuses the server with its own code instead.
+  if (cli.host && !String(cli.externalUrl ?? "").trim() && !authUsers.length && !isLoopback(cli.host) && !cli.allowAnonymousLan) {
     throw new Error(
       `Listening on ${cli.host} would let anyone on the network browse without signing in. ` +
       "Turn on password protection in the plugin (settings.json), or pass --allow-anonymous-lan.",

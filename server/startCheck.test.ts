@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
@@ -37,6 +38,7 @@ test("externalUrl normalization contract", () => {
   assert.deepEqual(ok(URL_OK), { origin: URL_OK, authority: { host: "mac.tail1234.ts.net", port: null } });
   assert.deepEqual(ok("HTTPS://Mac.Tail1234.TS.NET./"), { origin: URL_OK, authority: { host: "mac.tail1234.ts.net", port: null } });
   assert.deepEqual(ok(`${URL_OK}:443`), { origin: URL_OK, authority: { host: "mac.tail1234.ts.net", port: null } });
+  assert.deepEqual(ok(`  ${URL_OK}  `), { origin: URL_OK, authority: { host: "mac.tail1234.ts.net", port: null } });
   assert.deepEqual(ok(`${URL_OK}:8443/`), { origin: `${URL_OK}:8443`, authority: { host: "mac.tail1234.ts.net", port: 8443 } });
   assert.deepEqual(ok(`  ${URL_OK}  `), { origin: URL_OK, authority: { host: "mac.tail1234.ts.net", port: null } });
   assert.equal(ok("https://bücher.example").authority.host, "xn--bcher-kva.example");
@@ -45,6 +47,10 @@ test("externalUrl normalization contract", () => {
     "https://100.64.0.1", "https://[::1]", "https://[fd7a::1]:8443", "https://mac.ts.net.123", "https://0x7f000001",
     `${URL_OK}:0`, `${URL_OK}:65536`, `${URL_OK}:08443`, `${URL_OK}:`, `${URL_OK}:+1`, `${URL_OK}:1:2`,
     "https://user@mac.ts.net", "https://user:pass@mac.ts.net", `${URL_OK}/path`, `${URL_OK}//`, `${URL_OK}/?`, `${URL_OK}?q=1`, `${URL_OK}#f`,
+    // Controls at either end are refused too, not trimmed away; only spaces are padding.
+    `${URL_OK}\n`, `\t${URL_OK}`, `${URL_OK}\r`, `\u0000${URL_OK}`, `${URL_OK}\u007f`, `${URL_OK}\u000b`,
+    // The host as typed: no percent escapes or symbols that IDN conversion would turn into a name.
+    "https://mac%2Etail1234.ts.net", "https://mac%2etail1234.ts.net", "https://mac.tail1234.ts.net%00", "https://mac_1.ts.net", "https://mac!.ts.net",
     "https://mac.ts.net\\evil", "https://mac\u0000.ts.net", "https://mac .ts.net", "https://mac\t.ts.net", "https://a..b", "https://-a.b", `https://${"a".repeat(64)}.b`,
   ]) {
     assert.throws(() => normalizeExternalUrl(input), ExternalUrlError, JSON.stringify(input));
@@ -193,4 +199,70 @@ test("externalUrl is kept as typed, and changing it restarts the server", async 
   assert.equal(harness.created[1].externalUrl, `  ${URL_OK}/ `);
   await harness.edit({ externalUrl: 123 });
   assert.equal((await harness.manager.restart()).startBlock.code, "remote_url_invalid");
+});
+
+test("a start after a failed listen builds a new viewer from the settings checked then", async () => {
+  // The port is taken, so the first start fails to listen.
+  const blocker = createServer();
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const port = (blocker.address() as { port: number }).port;
+  const dir = await mkdtemp(join(tmpdir(), "emps-retry-"));
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port, host: "127.0.0.1", authEnabled: false }));
+  const manager = createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, touch() {}, activeClients: () => 0, filePath: join(dir, "log.jsonl") },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+  });
+  try {
+    assert.equal((await manager.start()).state, "error");
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    // Meanwhile password protection and a Tailscale address were saved.
+    const current = JSON.parse(await readFile(filePath, "utf8"));
+    await writeFile(filePath, JSON.stringify({ ...current, ...VALID_REMOTE }));
+    const started = await manager.start();
+    assert.equal(started.state, "running");
+    // What listens is what was checked: sign-in is required.
+    const auth = await (await fetch(`http://127.0.0.1:${port}/api/auth/status`)).json();
+    assert.equal(auth.required, true);
+  } finally {
+    await manager.stop();
+    blocker.close();
+  }
+});
+
+test("with a Tailscale address, built-in HTTPS is refused by its code before certificate files are read", async () => {
+  const missing = { httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" };
+  // A save that restarts the running server.
+  const running = await pluginHarness({ ...VALID_REMOTE, ...missing });
+  assert.equal((await running.manager.start()).state, "running");
+  assertBlocked(await running.manager.saveSettings({ httpsEnabled: true }), "remote_with_builtin_https");
+  // A save while stopped keeps the setting; the next start reports the code.
+  const stopped = await pluginHarness({ ...VALID_REMOTE, ...missing });
+  assert.equal((await stopped.manager.saveSettings({ httpsEnabled: true })).settings.httpsEnabled, true);
+  assertBlocked(await stopped.manager.start(), "remote_with_builtin_https");
+  // Without a Tailscale address the certificate files are still checked when saving.
+  const local = await pluginHarness({ authEnabled: true, authUsers: USERS, ...missing });
+  await assert.rejects(local.manager.saveSettings({ httpsEnabled: true }), /HTTPS certificate file is not readable/);
+});
+
+test("a user row without a password hash doesn't count as password protection in the plugin's start check", async () => {
+  const harness = await pluginHarness({ ...VALID_REMOTE, authUsers: [{ username: "bob", passwordHash: "", role: "viewer" }] });
+  const snapshot = await harness.manager.start();
+  assertBlocked(snapshot, "remote_requires_password");
+  assert.equal(harness.created.length, 0);
+});
+
+test("the viewer's own refusal is reported with its code, not as an error", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "emps-defensive-"));
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41999, ...VALID_REMOTE }));
+  const manager = createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, filePath: join(dir, "log.jsonl") },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+    // A factory given what the settings check passed, which refuses it anyway.
+    viewerServerFactory: (options: Record<string, unknown>) => createViewerServer({ ...options, authUsers: [] }),
+  });
+  assertBlocked(await manager.start(), "remote_requires_password");
 });

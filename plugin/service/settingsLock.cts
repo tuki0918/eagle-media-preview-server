@@ -10,8 +10,12 @@ const { basename, dirname, join } = require("path");
 // - macOS: open(2) with O_EXLOCK (0x20). Node doesn't name the flag but passes it through; a second
 //   holder gets EAGAIN with O_NONBLOCK.
 // - Windows: libuv's UV_FS_O_EXLOCK (0x10000000) opens with share mode 0; a second open gets EBUSY.
-// - Elsewhere (Linux runs only the standalone server) there is no such flag: writes in one process
-//   are still one at a time, but two processes aren't kept apart.
+// - Linux (and any other platform): no lock between processes, by owner decision 15. Node has no
+//   flock, and adding one needs a native dependency. `acquire` returns no handle, so writes are still
+//   atomic (temp file + rename) and one at a time within a process, but two processes writing one
+//   settings file at once can lose a change, and their epoch and settings writes can interleave.
+//   Supported scope there: one writer process per settings file (one standalone server or panel),
+//   stated in the README. The cross-process lock tests skip on Linux for this reason.
 
 const LOCK_RETRY_MS = 50;
 const LOCK_WAIT_MS = 2000;
@@ -52,6 +56,7 @@ const epochPathFor = (resolved: string) => `${resolved}.epoch`;
 
 async function acquire(lockPath: string, waitMs: number) {
   const flag = exclusiveLockFlag();
+  // Linux: no cross-process lock (one writer process per settings file; see the top of this file).
   if (flag === null) return null;
   const flags = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | flag;
   const deadline = Date.now() + waitMs;

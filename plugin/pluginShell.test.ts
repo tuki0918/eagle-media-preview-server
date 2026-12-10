@@ -2312,3 +2312,56 @@ test("plugin separates startup and restart alerts from settings save errors", as
     dom.window.close();
   }
 });
+
+test("the plugin's Auto start switch never writes back a port the standalone panel changed after the form loaded", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const runtime = createRequire(import.meta.url)(new URL("runtime.cjs", generatedServiceUrl).pathname);
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-plugin-form-"));
+  const filePath = path.join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532 }));
+  const bundle = await esbuild({
+    bundle: true,
+    define: { "process.env.NODE_ENV": JSON.stringify("test") },
+    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
+    format: "iife",
+    platform: "browser",
+    write: false,
+  });
+  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", {
+    runScripts: "outside-only",
+    url: "file:///tmp/eagle-plugin/plugin/index.html",
+  } as unknown as ConstructorParameters<typeof JSDOM>[1]);
+  const pluginWindow = dom.window as unknown as Window & { eval: (source: string) => unknown; require: (id: string) => unknown };
+  // The real manager and settings store, on a scratch settings file.
+  pluginWindow.require = (id: string) => id === "path" ? path : {
+    createServerManager: () => runtime.createServerManager({
+      accessLog: { load: async () => {}, record() {}, flush: async () => {}, activeClients: () => 0, summary: () => ({}), entries: () => [] },
+      lanAddressProvider: () => [],
+      settingsStore: runtime.createSettingsStore({ filePath }),
+    }),
+  };
+  pluginWindow.eval(bundle.outputFiles[0].text);
+  const autoStart = () => dom.window.document.querySelector("input[aria-label=\"Auto start\"]") as HTMLInputElement | null;
+  const port = () => dom.window.document.querySelector("input[aria-label=\"Port\"]") as HTMLInputElement | null;
+  await waitFor(() => Boolean(autoStart() && !autoStart()!.disabled && port()?.value === "41532"), { timeoutMs: 3000 });
+
+  // The standalone panel saves another port while the plugin shows the old one.
+  const panel = runtime.createSettingsStore({ filePath });
+  await panel.update(() => ({ port: 41600 }), async () => null);
+
+  autoStart()!.click();
+  await waitFor(() => /Settings were changed in another window/.test(dom.window.document.body.textContent || ""), { timeoutMs: 3000 });
+  const refused = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(refused.port, 41600);
+  assert.equal(refused.autoStart, false);
+  // The form now shows the saved settings; the switch saves on top of them.
+  await waitFor(() => port()?.value === "41600" && !autoStart()!.checked && !autoStart()!.disabled, { timeoutMs: 3000 });
+  autoStart()!.click();
+  await waitFor(() => autoStart()!.checked && !autoStart()!.disabled, { timeoutMs: 3000 });
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(saved.port, 41600);
+  assert.equal(saved.autoStart, true);
+  dom.window.close();
+});
