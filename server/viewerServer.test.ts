@@ -4589,9 +4589,10 @@ test("a request that stops sending its body is dropped, but a slow upload isn't"
 });
 
 test("uploads older than fifteen minutes are swept while the server runs, and not after it stops", async () => {
-  const directory = join(tmpdir(), "eagle-media-preview-server-uploads");
-  await mkdir(directory, { recursive: true });
-  const stamp = `sweep-test-${process.pid}-${Date.now()}`;
+  // Its own folder: every viewer sweeps the folder it uses, so in a full run a viewer started by
+  // another test file would remove the backdated files in a shared one.
+  const directory = await mkdtemp(join(tmpdir(), "emps-upload-sweep-"));
+  const stamp = "sweep-test";
   const addFile = async (name: string, ageMinutes: number) => {
     const filePath = join(directory, `${stamp}-${name}`);
     await writeFile(filePath, "x");
@@ -4600,7 +4601,7 @@ test("uploads older than fifteen minutes are swept while the server runs, and no
     return filePath;
   };
   const exists = (filePath: string) => stat(filePath).then(() => true, () => false);
-  const viewer = uploadViewer(async () => {}, { uploadSweepIntervalMs: 20 });
+  const viewer = uploadViewer(async () => {}, { uploadDirectory: directory, uploadSweepIntervalMs: 20 });
   await viewer.start();
   const recent = await addFile("recent", 14);
   const old = await addFile("old", 16);
@@ -4616,8 +4617,7 @@ test("uploads older than fifteen minutes are swept while the server runs, and no
     await rm(afterStop, { force: true });
   } finally {
     await viewer.stop();
-    await rm(recent, { force: true });
-    await rm(old, { force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

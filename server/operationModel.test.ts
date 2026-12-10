@@ -42,9 +42,11 @@ interface FakeViewer {
   open: boolean;
   blocked: string[];
   sessionMaxAgeSeconds: number;
-  // The library generation this viewer last heard of, and whether the manager has let it go.
+  // The library generation this viewer last heard of. A viewer can answer requests from when it is
+  // built until its stop() has finished draining the requests it admitted.
   seen: number;
-  stopCalled: boolean;
+  stopping: boolean;
+  drained: boolean;
 }
 
 async function runSeed(seed: number) {
@@ -60,6 +62,7 @@ async function runSeed(seed: number) {
   // Eagle's library generation: each switch it reports makes everything known about the old one stale.
   let generation = 0;
   let libraryEventsWithViewer = 0;
+  let libraryEventsWhileDraining = 0;
   const violations: string[] = [];
   const openCount = () => viewers.filter((viewer) => viewer.open).length;
   const committedBlocks = () => JSON.stringify((existsSync(filePath) ? JSON.parse(readFileSync(filePath, "utf8")).blockedAddresses || [] : []).map((entry: { address: string }) => entry.address).sort());
@@ -75,7 +78,7 @@ async function runSeed(seed: number) {
     settingsStore: createSettingsStore({ filePath }),
     viewerServerFactory(options: { blockedAddresses: Array<{ address: string }>; sessionMaxAgeSeconds: number }) {
       // A viewer built now reads the library open now.
-      const viewer: FakeViewer = { id: viewers.length + 1, open: false, blocked: options.blockedAddresses.map((entry) => entry.address), sessionMaxAgeSeconds: options.sessionMaxAgeSeconds, seen: generation, stopCalled: false };
+      const viewer: FakeViewer = { id: viewers.length + 1, open: false, blocked: options.blockedAddresses.map((entry) => entry.address), sessionMaxAgeSeconds: options.sessionMaxAgeSeconds, seen: generation, stopping: false, drained: false };
       viewers.push(viewer);
       return {
         async start() {
@@ -89,10 +92,13 @@ async function runSeed(seed: number) {
           await pause();
         },
         async stop() {
-          viewer.stopCalled = true;
+          viewer.stopping = true;
           await pause();
+          // The listener closes; requests already admitted still run until the drain ends.
           viewer.open = false;
           await pause();
+          await pause();
+          viewer.drained = true;
         },
         setBlockedAddresses(list: Array<{ address: string }>) {
           viewer.blocked = list.map((entry) => entry.address);
@@ -135,11 +141,15 @@ async function runSeed(seed: number) {
       call = new Promise((resolve, reject) => setTimeout(() => {
         generation += 1;
         const logged = manager.libraryChanged(`/library-${generation}`);
-        // Every viewer that is open or starting has dropped the old library before the call returns.
-        for (const viewer of viewers.filter((candidate) => !candidate.stopCalled)) {
-          if (viewer.seen !== generation) violations.push(`viewer ${viewer.id} (${viewer.open ? "open" : "starting"}) still on library generation ${viewer.seen} after Eagle reported ${generation}`);
+        // Every viewer that can still answer (starting, open, or draining after Stop) has dropped the
+        // old library before the call returns.
+        const answering = viewers.filter((candidate) => !candidate.drained);
+        for (const viewer of answering) {
+          const phase = viewer.stopping ? "draining" : viewer.open ? "open" : "starting";
+          if (viewer.seen !== generation) violations.push(`viewer ${viewer.id} (${phase}) still on library generation ${viewer.seen} after Eagle reported ${generation}`);
         }
-        if (viewers.some((viewer) => !viewer.stopCalled)) libraryEventsWithViewer += 1;
+        if (answering.length) libraryEventsWithViewer += 1;
+        if (answering.some((viewer) => viewer.stopping)) libraryEventsWhileDraining += 1;
         logged.then(resolve, reject);
       }, delay));
     } else if (op === "status") {
@@ -166,18 +176,21 @@ async function runSeed(seed: number) {
     if (open[0].sessionMaxAgeSeconds !== saved.sessionDurationDays * 24 * 60 * 60) failures.push(`${label}: listener has an older session length than the committed settings`);
   }
   await manager.stop();
-  return { failures, libraryEventsWithViewer };
+  return { failures, libraryEventsWhileDraining, libraryEventsWithViewer };
 }
 
 test("plugin manager: random interleavings of every operation keep the listener invariants", async () => {
   const failures: string[] = [];
   let libraryEventsWithViewer = 0;
+  let libraryEventsWhileDraining = 0;
   for (let seed = 1; seed <= 120; seed += 1) {
     const result = await runSeed(seed);
     failures.push(...result.failures);
     libraryEventsWithViewer += result.libraryEventsWithViewer;
+    libraryEventsWhileDraining += result.libraryEventsWhileDraining;
   }
   assert.deepEqual(failures, []);
   // The seeds deliver library changes while viewers are starting or open, not only when none exists.
   assert.ok(libraryEventsWithViewer >= 30, `only ${libraryEventsWithViewer} library changes found a viewer`);
+  assert.ok(libraryEventsWhileDraining >= 3, `only ${libraryEventsWhileDraining} library changes found a draining viewer`);
 }, 120_000);

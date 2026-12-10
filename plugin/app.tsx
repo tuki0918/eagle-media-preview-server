@@ -76,6 +76,7 @@ type BusyAction = "restarting" | "starting" | "stopping";
 const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "Starting", stopping: "Stopping" });
 const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection.";
 const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
+const STALE_DIALOG_MESSAGE = "The settings were reloaded while the dialog was open, so nothing was changed. Try again on the settings shown now.";
 const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Close and reopen this window to load them before saving.";
 const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
 const PUBLIC_NETWORK_WITHOUT_PASSWORD_MESSAGE = "Public Network is enabled and password protection is off. Anyone on this network may be able to access the viewer. Start the server anyway?";
@@ -154,6 +155,9 @@ function App() {
     url: "",
   }));
 
+  // The form as last rendered, for answers from Eagle's dialogs, which arrive after other renders.
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const serverState = normalizeServerState(status.state);
   const settings = status.settings || {};
   const formDisabled = busy || !managerRef.current;
@@ -638,6 +642,19 @@ function App() {
     replaceUserPasswordDrafts({});
   }
 
+  // A host dialog (Eagle's message box or file picker) answers later, after other work may have
+  // replaced the form. Its answer applies only to the form it was asked about: nothing installed
+  // since, and nothing queued or running that could install. Otherwise it is dropped and the user
+  // is told; they ask again on the form shown now.
+  function askAboutForm() {
+    const installs = installCountRef.current;
+    return () => {
+      if (busyCountRef.current === 0 && installCountRef.current === installs) return true;
+      setMessage(STALE_DIALOG_MESSAGE, true);
+      return false;
+    };
+  }
+
   function updateSettings(patch: PluginSettings) {
     setStatus((current) => ({
       ...current,
@@ -684,10 +701,18 @@ function App() {
     updateAuthUsers([...authUsers, nextDefaultUser(authUsers)]);
   }
 
-  async function removeAuthUser(index: number) {
-    if (authUsers.length <= 1) return;
-    if (!(await confirmRemoveAuthUser(authUsers[index]?.username || `user ${index + 1}`))) return;
-    const nextUsers = authUsers.filter((_, userIndex) => userIndex !== index);
+  async function removeAuthUser(askedIndex: number) {
+    if (authUsers.length <= 1 || !authUsers[askedIndex]) return;
+    const stillCurrent = askAboutForm();
+    // The row is named by its key, so edits to other rows while the dialog is open don't move it.
+    const key = authUserKey(authUsers[askedIndex]);
+    if (!(await confirmRemoveAuthUser(authUsers[askedIndex].username || `user ${askedIndex + 1}`))) return;
+    if (!stillCurrent()) return;
+    // Removed from the rows as they are now, not as they were when the dialog opened.
+    const users = normalizedAuthUsers(statusRef.current.settings || {});
+    const index = users.findIndex((user) => authUserKey(user) === key);
+    if (index < 0 || users.length <= 1) return;
+    const nextUsers = users.filter((_, userIndex) => userIndex !== index);
     const nextUserPasswords = removeIndexedValue(userPasswordsRef.current, index);
     setPasswordVisibleByIndex((current) => removeIndexedValue(current, index));
     replaceUserPasswordDrafts(nextUserPasswords);
@@ -786,6 +811,7 @@ function App() {
     const showOpenDialog = globalThis.eagle?.dialog?.showOpenDialog;
     if (!showOpenDialog) return;
     const currentPath = field === "cert" ? settings.httpsCertPath : settings.httpsKeyPath;
+    const stillCurrent = askAboutForm();
     try {
       const result = await showOpenDialog({
         title: field === "cert" ? "Choose TLS certificate" : "Choose TLS private key",
@@ -797,7 +823,8 @@ function App() {
         properties: ["openFile", "showHiddenFiles"],
       });
       const filePath = result.canceled ? "" : result.filePaths[0];
-      if (!filePath) return;
+      if (!filePath || !stillCurrent()) return;
+      // Only the chosen field changes; other edits made while the picker was open stay.
       updateSettings(field === "cert" ? { httpsCertPath: filePath } : { httpsKeyPath: filePath });
     } catch (error) {
       setErrorMessage(error);

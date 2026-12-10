@@ -392,10 +392,12 @@ test("a block or unblock saved while a start is held reaches the listener that s
 });
 
 // A fake viewer that counts library-change notifications and can hold its start.
-function libraryProbeManager(filePath: string, options: { checkpoints?: Record<string, () => Promise<void>>; startGate?: Promise<void> } = {}) {
+function libraryProbeManager(filePath: string, options: { checkpoints?: Record<string, () => Promise<void>>; startGate?: Promise<void>; stopGate?: Promise<void> } = {}) {
   const viewers: Array<{ notified: number; state: string }> = [];
   let entered!: () => void;
   const startEntered = new Promise<void>((resolve) => { entered = resolve; });
+  let enteredStop!: () => void;
+  const stopEntered = new Promise<void>((resolve) => { enteredStop = resolve; });
   const manager = createServerManager({
     accessLog: { load: async () => {}, record() {}, flush: async () => {}, filePath: `${filePath}.log` },
     lanAddressProvider: () => [],
@@ -405,13 +407,14 @@ function libraryProbeManager(filePath: string, options: { checkpoints?: Record<s
       viewers.push(probe);
       return {
         async start() { entered(); await options.startGate; probe.state = "running"; },
-        async stop() { probe.state = "stopped"; },
+        // Held while its admitted requests drain.
+        async stop() { enteredStop(); await options.stopGate; probe.state = "stopped"; },
         notifyLibraryChanged() { probe.notified += 1; },
         status: () => ({ state: probe.state, host: "127.0.0.1", port: 41999 }),
       };
     },
   });
-  return { manager, startEntered, viewers };
+  return { manager, startEntered, stopEntered, viewers };
 }
 
 test("a library change reaches the running viewer at once, even while a save is held before its write", async () => {
@@ -479,4 +482,23 @@ test("status() and libraries() during init write nothing: the settings file is c
   assert.ok(Array.isArray((await libraries).items));
   assert.ok((await settingsFiles()).includes("settings.json"));
   await manager.stop();
+});
+
+test("a library change while Stop drains the viewer still reaches it, and none after the drain", async () => {
+  const harness = await pluginHarness({});
+  let release!: () => void;
+  const stopGate = new Promise<void>((resolve) => { release = resolve; });
+  const { manager, stopEntered, viewers } = libraryProbeManager(harness.filePath, { stopGate });
+  await manager.start();
+  const stopping = manager.stop();
+  await stopEntered;
+  // The listener is closing, but requests it already admitted can still run: they must drop the old library.
+  const logged = manager.libraryChanged("/tmp/Other.library");
+  assert.equal(viewers[0].notified, 1, "the draining viewer was not told of the library change");
+  release();
+  assert.equal((await stopping).state, "stopped");
+  await logged;
+  // Once drained, the viewer is gone: later switches don't reach it.
+  await manager.libraryChanged("/tmp/Third.library");
+  assert.equal(viewers[0].notified, 1);
 });

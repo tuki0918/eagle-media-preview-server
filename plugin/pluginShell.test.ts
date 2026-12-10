@@ -2391,9 +2391,10 @@ async function bundledPlugin(manager: () => unknown, { eagle }: { eagle?: unknow
 // Eagle's host API as the plugin sees it: the test fires the window and library events itself.
 // The test bundle is a development build, where StrictMode runs the mount effect twice; only the
 // last registration of each handler is fired, as in the production build that registers once.
-function fakeEagleHost() {
+function fakeEagleHost(extra: Record<string, unknown> = {}) {
   const handlers = { create: [] as (() => void)[], libraryChanged: [] as ((libraryPath: string) => void)[], show: [] as (() => void)[] };
   const eagle = {
+    ...extra,
     library: { name: "Photos", path: "/tmp/Photos.library" },
     onLibraryChanged(handler: (libraryPath: string) => void) { handlers.libraryChanged.push(handler); },
     onPluginCreate(handler: () => void) { handlers.create.push(handler); },
@@ -2542,13 +2543,16 @@ function controlledManager(initial: { port: number }) {
   let revision = 1;
   let saved = { port: initial.port };
   const snapshot = (settings = saved, rev = revision) => ({
-    settings: { authEnabled: false, authUsers: [{ username: "alice", role: "viewer", hasPassword: true }], autoStart: false, host: "127.0.0.1", port: settings.port },
+    settings: { authEnabled: false, authUsers: control.users, autoStart: false, host: "127.0.0.1", httpsCertPath: control.httpsCertPath, port: settings.port },
     settingsRevision: `r${rev}`,
     state: "stopped",
     url: "",
   });
   const control = {
     conflict: false,
+    httpsCertPath: "",
+    payloads: [] as Array<Record<string, unknown>>,
+    users: [{ username: "alice", role: "viewer", hasPassword: true }] as Array<Record<string, unknown>>,
     reread: null as null | Promise<unknown>,
     starts: 0,
     log: [] as string[],
@@ -2561,6 +2565,7 @@ function controlledManager(initial: { port: number }) {
     async status() { control.log.push("status"); return control.reread ?? snapshot(); },
     async saveSettings(payload: { port?: number }) {
       control.log.push(`save ${payload.port} conflict=${control.conflict}`);
+      control.payloads.push(payload);
       if (control.saveGate) await control.saveGate;
       if (control.conflict) throw new Error("Settings changed on disk. Reload settings and try again.");
       control.setSaved(Number(payload.port ?? saved.port));
@@ -2795,4 +2800,94 @@ test("Eagle window show during a held save and its held re-read waits behind the
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(port().value, "41750");
   dom.window.close();
+});
+
+// Eagle's message box and file picker, held until the test answers.
+function heldDialogs() {
+  const asked: string[] = [];
+  let answer: ((value: unknown) => void) | null = null;
+  const ask = (kind: string) => new Promise((resolve) => { asked.push(kind); answer = resolve; });
+  return {
+    asked,
+    answer: (value: unknown) => answer!(value),
+    dialog: {
+      showMessageBox: () => ask("message"),
+      showOpenDialog: () => ask("open"),
+    },
+  };
+}
+
+async function pluginWithHeldDialogs() {
+  const { control, manager } = controlledManager({ port: 41532 });
+  control.users = [{ username: "alice", role: "viewer", hasPassword: true }, { username: "bob", role: "viewer", hasPassword: true }];
+  const dialogs = heldDialogs();
+  const host = fakeEagleHost({ dialog: dialogs.dialog });
+  const plugin = await bundledPlugin(() => manager, { eagle: host.eagle });
+  await waitFor(host.registered, { timeoutMs: 3000 });
+  host.create();
+  const doc = plugin.dom.window.document;
+  const usernames = () => Array.from(doc.querySelectorAll<HTMLInputElement>('[aria-label="Users"] input[autocomplete="username"]')).map((input) => input.value);
+  const button = (label: string) => plugin.find<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const setValue = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(plugin.dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new plugin.dom.window.Event("input", { bubbles: true }));
+  };
+  const submit = () => plugin.find<HTMLFormElement>("form")!.dispatchEvent(new plugin.dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => usernames().join(",") === "alice,bob" && button("Remove alice")?.disabled === false, { timeoutMs: 3000 });
+  return { ...plugin, button, control, dialogs, host, setValue, submit, usernames };
+}
+
+test("a Remove confirmed after the window re-read new settings changes nothing, so a save can't bring back the old rows", async () => {
+  const plugin = await pluginWithHeldDialogs();
+  const { button, control, dialogs, host, usernames } = plugin;
+  // StrictMode can re-render the button between the wait and the click; click until the dialog opens.
+  await waitFor(() => { if (!dialogs.asked.length) button("Remove alice").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });
+  // While Eagle's confirmation is open, another window renames bob, and Eagle shows the window again.
+  control.users = [{ username: "alice", role: "viewer", hasPassword: true }, { username: "bobby", role: "viewer", hasPassword: true }];
+  control.setSaved(41532);
+  host.show();
+  await waitFor(() => usernames().join(",") === "alice,bobby", { timeoutMs: 3000 });
+  dialogs.answer({ response: 1 });
+  await waitFor(() => /reloaded while the dialog was open/.test(plugin.text()), { timeoutMs: 3000 });
+  assert.deepEqual(usernames(), ["alice", "bobby"], "the confirmation replaced the re-read rows");
+  // A save now sends what is shown, on the re-read revision.
+  plugin.submit();
+  await waitFor(() => control.payloads.length === 1, { timeoutMs: 3000 });
+  const payload = control.payloads[0] as { authUsers: Array<{ username: string }>; revision: string };
+  assert.deepEqual(payload.authUsers.map((user) => user.username), ["alice", "bobby"]);
+  assert.equal(payload.revision, "r2");
+  plugin.dom.window.close();
+});
+
+test("a Remove confirmed after other rows were edited removes the asked row from the rows as they are now", async () => {
+  const plugin = await pluginWithHeldDialogs();
+  const { button, dialogs, setValue, usernames } = plugin;
+  await waitFor(() => { if (!dialogs.asked.length) button("Remove alice").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });
+  const bob = plugin.dom.window.document.querySelectorAll<HTMLInputElement>('[aria-label="Users"] input[autocomplete="username"]')[1];
+  setValue(bob, "carol");
+  await waitFor(() => usernames().join(",") === "alice,carol", { timeoutMs: 3000 });
+  dialogs.answer({ response: 1 });
+  await waitFor(() => usernames().join(",") === "carol", { timeoutMs: 3000 })
+    .catch(() => assert.fail(`rows after Remove: ${usernames().join(",")}`));
+  plugin.dom.window.close();
+});
+
+test("a TLS file chosen after the window re-read new settings is not applied to them", async () => {
+  const plugin = await pluginWithHeldDialogs();
+  const { button, control, dialogs, host } = plugin;
+  const certPath = () => plugin.find<HTMLInputElement>('input[aria-label="TLS certificate path"]')!.value;
+  await waitFor(() => { if (!dialogs.asked.length) button("Choose certificate file").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });
+  control.httpsCertPath = "/saved/elsewhere.pem";
+  control.setSaved(41532);
+  host.show();
+  await waitFor(() => certPath() === "/saved/elsewhere.pem", { timeoutMs: 3000 });
+  dialogs.answer({ canceled: false, filePaths: ["/picked/before-reload.pem"] });
+  await waitFor(() => /reloaded while the dialog was open/.test(plugin.text()), { timeoutMs: 3000 });
+  assert.equal(certPath(), "/saved/elsewhere.pem");
+
+  // With nothing reloaded in between, the chosen file is applied.
+  await waitFor(() => { if (dialogs.asked.length < 2) button("Choose certificate file").click(); return dialogs.asked.length === 2; }, { timeoutMs: 3000 });
+  dialogs.answer({ canceled: false, filePaths: ["/picked/now.pem"] });
+  await waitFor(() => certPath() === "/picked/now.pem", { timeoutMs: 3000 });
+  plugin.dom.window.close();
 });

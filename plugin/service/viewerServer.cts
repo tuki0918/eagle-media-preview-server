@@ -59,6 +59,9 @@ interface ViewerServerOptions {
   uploadMaxBytes?: number;
   uploadRequestTimeoutMs?: number;
   uploadSweepIntervalMs?: number;
+  /** Where uploads wait before Eagle imports them; the system temp folder by default. Tests give
+   *  each viewer its own, since every viewer sweeps the folder it uses. */
+  uploadDirectory?: string;
   /** How long a request other than an upload may take to send its body. */
   requestBodyTimeoutMs?: number;
   customDomain?: string;
@@ -268,6 +271,8 @@ interface ApiContext {
   /** Re-reads the open library from Eagle right before a write and throws if it changed. */
   confirmLibraryBeforeWrite: (res: ServerResponse) => Promise<void>;
   uploadMaxBytes: number;
+  /** Undefined means the system temp folder (see uploadDirectory in ViewerServerOptions). */
+  uploadDirectory?: string;
   getSession: () => LibraryBackend;
   libraryAccess: LibraryAccessPolicy;
   libraryId: (libraryPath: unknown) => string;
@@ -380,6 +385,7 @@ function createViewerServer({
   uploadMaxBytes = MAX_UPLOAD_BYTES,
   uploadRequestTimeoutMs = UPLOAD_REQUEST_TIMEOUT_MS,
   uploadSweepIntervalMs = UPLOAD_SWEEP_INTERVAL_MS,
+  uploadDirectory,
   requestBodyTimeoutMs = REQUEST_BODY_TIMEOUT_MS,
   backend,
   backends = [],
@@ -693,6 +699,7 @@ function createViewerServer({
           sortIndexStallMs,
           sortIndexWaitMs,
           libraryGeneration: () => libraryGeneration,
+          uploadDirectory,
           uploadMaxBytes,
         });
         return;
@@ -751,7 +758,7 @@ function createViewerServer({
     async start() {
       if (state === "running") return this.status();
       state = "starting";
-      void sweepUploads();
+      void sweepUploads({ directory: uploadDirectory });
       lastError = "";
       try {
         const listening = server ??= buildServer();
@@ -767,7 +774,7 @@ function createViewerServer({
         boundAddress = typeof address === "object" && address ? address.address : host;
         boundPort = typeof address === "object" && address ? address.port : port;
         state = "running";
-        uploadSweepTimer = setInterval(() => void sweepUploads(), uploadSweepIntervalMs);
+        uploadSweepTimer = setInterval(() => void sweepUploads({ directory: uploadDirectory }), uploadSweepIntervalMs);
         uploadSweepTimer.unref?.();
         void warmSortIndex();
         return this.status();
@@ -1196,7 +1203,7 @@ async function cachedItemTypes(
   return { complete: scan.complete && !scan.stopped, items: scan.items };
 }
 
-async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
+async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadDirectory, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
   const session = getSession();
 
   if (url.pathname === "/api/connect") {
@@ -1437,8 +1444,8 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
     }
     const upload = parseUploadRequest(req, url, uploadMaxBytes);
     editedItems.set(res, { ext: upload.extension.slice(1), size: upload.size });
-    void sweepUploads();
-    const filePath = await receiveUpload(req, { extension: upload.extension });
+    void sweepUploads({ directory: uploadDirectory });
+    const filePath = await receiveUpload(req, { directory: uploadDirectory, extension: upload.extension });
     try {
       // A library switch during a long upload must not put the file in the other library.
       await confirmLibraryBeforeWrite(res);

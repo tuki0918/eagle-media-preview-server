@@ -850,17 +850,21 @@ function createServerManager({
   // - the running listener always has the block list and settings last committed here, because a
   //   block saved before a start is read by that start, and one saved after it finds the viewer;
   // - two saves never start from the same settings.
-  // A library change itself is not queued: it reaches the running and the starting viewer when
+  // A library change itself is not queued: it reaches the running, starting and draining viewers when
   // Eagle reports it (see libraryChanged), so a held save can't delay it.
   // Tasks call the internal steps (startNow, stopNow) directly, never the queued entry points.
   let operationChain: Promise<unknown> = Promise.resolve();
   // The viewer a start in the queue has built and not yet published.
   let starting: ManagedViewer | null = null;
+  // Viewers that are stopping: they accept no new connections, but requests already admitted run
+  // until the drain ends, so they still hear of library switches until then.
+  const draining = new Set<ManagedViewer>();
 
   // Public reads never write: they take the file as it is. Only a file that must first be created
   // or migrated is loaded in the queue, where every other settings write runs.
   async function readSettings(): Promise<PluginSettings> {
-    if (!settingsStore.peek) return settingsStore.load();
+    // A store without peek can't promise a read that never writes, so its load runs in the queue.
+    if (!settingsStore.peek) return serialized(() => settingsStore.load());
     return (await settingsStore.peek()) ?? serialized(() => settingsStore.load());
   }
   function serialized<T>(task: () => Promise<T>) {
@@ -914,7 +918,12 @@ function createServerManager({
       logOpenLibrary(attempt);
     } catch (error) {
       starting = null;
-      await attempt?.stop().catch(() => {});
+      if (attempt) {
+        // A start that failed after listening may have admitted requests; it drains like a Stop.
+        draining.add(attempt);
+        await attempt.stop().catch(() => {});
+        draining.delete(attempt);
+      }
       // The viewer's own check on what it was given (design §4.6) refuses with the same code.
       if (error instanceof StartBlockedError) {
         const { code, fix } = error as StartBlock;
@@ -933,9 +942,11 @@ function createServerManager({
       // A failed close must not leave the old viewer behind, or the next start would reuse it.
       const stopping = viewer;
       viewer = null;
+      draining.add(stopping);
       try {
         await stopping.stop();
       } finally {
+        draining.delete(stopping);
         stateOverride = "stopped";
         logSystemEvent("server_stop");
         // Eagle may be closing the plugin; the batched write might not get another chance.
@@ -1032,13 +1043,13 @@ function createServerManager({
     },
 
     // Logged with or without the server running; the settings hold the secret behind the library id.
-    // Takes effect when Eagle reports the switch, not in the queue: the running viewer and one that
-    // is starting both drop what they knew about the old library at once, including for requests
-    // already in progress. A viewer built later reads the new library anyway. Only the log entry,
+    // Takes effect when Eagle reports the switch, not in the queue: the running viewer, one that is
+    // starting, and one draining after Stop all drop what they knew about the old library at once,
+    // including for requests already in progress. A viewer built later reads the new library anyway. Only the log entry,
     // which reads the settings, waits its turn; the returned promise settles once it is written.
     libraryChanged(libraryPath = "") {
-      viewer?.notifyLibraryChanged?.();
-      if (starting && starting !== viewer) starting.notifyLibraryChanged?.();
+      // Every viewer that can still answer a request: running, starting, or draining after Stop.
+      for (const target of new Set([viewer, starting, ...draining])) target?.notifyLibraryChanged?.();
       return serialized(async () => {
         const settings = await settingsStore.load().catch(() => null);
         logSystemEvent("library_changed", { libraryId: settings ? libraryIdFor(libraryPath, settings.sessionSecret) : "" });
