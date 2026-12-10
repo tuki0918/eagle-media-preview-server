@@ -12,6 +12,7 @@ const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { libraryIdFor, libraryNameFromPath, libraryPathKey, normalizeSharedLibraries } = require("./libraryAccess.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
+const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
 
 import type { StartBlock } from "./startPlan.cjs";
@@ -80,6 +81,10 @@ type SettingsChange = SettingsInput | ((current: PluginSettings) => SettingsInpu
 interface SettingsStore {
   filePath?: string;
   ensureEpoch?(): Promise<string>;
+  /** The `.epoch` file a viewer reads its sessions' epoch from (design §4.4). */
+  epochFile?(): Promise<string>;
+  /** Sign out all devices: a new epoch under the lock. */
+  rotateEpoch?(): Promise<string>;
   load(): Promise<PluginSettings>;
   save(input?: SettingsChange, options?: { revision?: string }): Promise<PluginSettings>;
   /** The settings as the file holds them, never writing; null when it must first be created or migrated. */
@@ -103,6 +108,7 @@ interface ViewerStatus {
 
 interface ManagedViewer {
   notifyLibraryChanged?(): void;
+  refreshSessionEpoch?(): void;
   openLibraryId?(): Promise<string>;
   setBlockedAddresses?(addresses: BlockedAddress[]): void;
   start(): Promise<unknown>;
@@ -142,6 +148,7 @@ interface ServerManagerOptions {
     port: number;
     sessionMaxAgeSeconds: number;
     sessionSecret: string;
+    sessionEpochFile?: string;
     sharedLibraries: string[] | null;
     libraryUserRules?: Array<{ path: string; users: string[] }>;
     accessLog?: AccessLog;
@@ -357,6 +364,12 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
         return value;
       });
     }),
+    epochFile: async (): Promise<string> => epochPathFor(await resolveSettingsPath(filePath)),
+    rotateEpoch: (): Promise<string> => queued(() => withSettingsLock(filePath, async (resolved: string) => {
+      const value = newEpoch();
+      await writeFileAtomic(epochPathFor(resolved), value);
+      return value;
+    })),
   };
 
   return store;
@@ -761,15 +774,29 @@ function getLanAddresses() {
   return output;
 }
 
-function buildAccessUrl({ customDomain = "", host = "0.0.0.0", httpsEnabled = false, port = 41532, lanAddresses = [] }: {
+function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0", httpsEnabled = false, port = 41532, lanAddresses = [] }: {
   customDomain?: string;
+  /** In remote mode the Tailscale address is the one URL to give out, without the viewer's port (§4.5). */
+  externalUrl?: string;
   host?: string;
   httpsEnabled?: boolean;
   lanAddresses?: LanAddress[];
   port?: number;
 } = {}) {
+  const external = externalOrigin(externalUrl);
+  if (external) return external;
   const address = normalizeCustomDomain(customDomain) || selectLanAddress({ lanAddresses, host });
   return `${httpsEnabled ? "https" : "http"}://${address}:${port}`;
+}
+
+// An invalid address isn't remote mode (the start check refuses it), so the direct URL is shown.
+function externalOrigin(externalUrl: string) {
+  if (!externalUrlIsSet(externalUrl)) return "";
+  try {
+    return normalizeExternalUrl(externalUrl).origin as string;
+  } catch {
+    return "";
+  }
 }
 
 function selectLanAddress({ lanAddresses = [], host = "0.0.0.0" }: {
@@ -810,6 +837,7 @@ function createServerManager({
       lanAddresses,
       url: buildAccessUrl({
         customDomain: loadedSettings.customDomain,
+        externalUrl: loadedSettings.externalUrl,
         host: loadedSettings.host,
         httpsEnabled: loadedSettings.httpsEnabled,
         port: status.port || loadedSettings.port,
@@ -974,7 +1002,9 @@ function createServerManager({
   }
 
   async function createViewer(settings: PluginSettings) {
+    const sessionEpochFile = await settingsStore.epochFile?.();
     return viewerServerFactory({
+      ...(sessionEpochFile ? { sessionEpochFile } : {}),
       customDomain: settings.customDomain,
       externalUrl: settings.externalUrl,
       host: settings.host,
@@ -1027,6 +1057,8 @@ function createServerManager({
         if (!current) throw new Error("The settings store didn't report the settings it changed");
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
+        // A save may have written a new session epoch; this viewer refuses the old one at once.
+        viewer?.refreshSessionEpoch?.();
         if (!serverRestartSettingsChanged(current, settings)) return snapshot(settings);
         if (viewer) {
           const wasRunning = viewer.status().state === "running";
@@ -1041,6 +1073,15 @@ function createServerManager({
         return snapshot(settings);
       });
     },
+
+    // Sign out all devices (design §4.4): a new epoch for this settings file. This viewer refuses
+    // every earlier token at once; another process's viewer within its read interval.
+    signOutAllDevices: () => serialized(async () => {
+      if (!settingsStore.rotateEpoch) throw new Error("This settings store has no session epoch");
+      await settingsStore.rotateEpoch();
+      for (const target of new Set([viewer, starting, ...draining])) target?.refreshSessionEpoch?.();
+      logSystemEvent("sessions_signed_out");
+    }),
 
     // Logged with or without the server running; the settings hold the secret behind the library id.
     // Takes effect when Eagle reports the switch, not in the queue: the running viewer, one that is

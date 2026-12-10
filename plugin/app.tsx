@@ -115,6 +115,9 @@ function App() {
   const formBaseRef = useRef<PluginSettings | undefined>(undefined);
   // How many times the service's settings have replaced the form (see installStatus).
   const installCountRef = useRef(0);
+  // One Remove confirmation at a time: two answers landing in one render would both start from the
+  // same rows, and the later one would bring back the row the earlier one removed.
+  const removeConfirmOpenRef = useRef(false);
   const [libraries, setLibraries] = useState<LibraryList | null>(null);
   const libraryNames = useMemo(() => new Map(libraries?.items.map(({ id, name }) => [id, name])), [libraries]);
   const [accessLog, setAccessLog] = useState<AccessLogSummary | null>(null);
@@ -702,11 +705,18 @@ function App() {
   }
 
   async function removeAuthUser(askedIndex: number) {
-    if (authUsers.length <= 1 || !authUsers[askedIndex]) return;
+    if (authUsers.length <= 1 || !authUsers[askedIndex] || removeConfirmOpenRef.current) return;
     const stillCurrent = askAboutForm();
     // The row is named by its key, so edits to other rows while the dialog is open don't move it.
     const key = authUserKey(authUsers[askedIndex]);
-    if (!(await confirmRemoveAuthUser(authUsers[askedIndex].username || `user ${askedIndex + 1}`))) return;
+    removeConfirmOpenRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmRemoveAuthUser(authUsers[askedIndex].username || `user ${askedIndex + 1}`);
+    } finally {
+      removeConfirmOpenRef.current = false;
+    }
+    if (!confirmed) return;
     if (!stillCurrent()) return;
     // Removed from the rows as they are now, not as they were when the dialog opened.
     const users = normalizedAuthUsers(statusRef.current.settings || {});

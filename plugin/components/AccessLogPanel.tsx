@@ -92,6 +92,7 @@ const EVENT_LABELS: Record<string, string> = {
   server_start: "Server started",
   server_start_failed: "Server failed to start",
   server_stop: "Server stopped",
+  sessions_signed_out: "Signed out all devices",
   settings_changed: "Changed settings",
   star: "Changed rating",
   upload: "Uploaded file",

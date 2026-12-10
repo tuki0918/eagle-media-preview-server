@@ -290,6 +290,8 @@ async function runStandalone(argv: string[], {
       const viewer = createViewerServer({
         ...config.common,
         accessLog: recorder,
+        // The settings file's epoch, shared with the plugin when it uses the same file (design §4.4).
+        sessionEpochFile: await settingsStore.epochFile(),
         backends: [...served],
         customDomain: server.customDomain,
         externalUrl: server.externalUrl,
@@ -301,7 +303,7 @@ async function runStandalone(argv: string[], {
       });
       await viewer.start();
       const port = viewer.status().boundPort || server.port;
-      const url = buildAccessUrl({ customDomain: server.customDomain, host: server.host, httpsEnabled: server.httpsEnabled, port, lanAddresses });
+      const url = buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, httpsEnabled: server.httpsEnabled, port, lanAddresses });
       running.set(index, { url, viewer });
       serverStatus[index] = "running";
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
@@ -391,7 +393,7 @@ async function runStandalone(argv: string[], {
     const rows: string[][] = [];
     for (const [index, server] of config.servers.entries()) {
       const url = running.get(index)?.url
-        ?? buildAccessUrl({ customDomain: server.customDomain, host: server.host, httpsEnabled: server.httpsEnabled, port: server.port, lanAddresses });
+        ?? buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, httpsEnabled: server.httpsEnabled, port: server.port, lanAddresses });
       const status = serverStatus[index] === "running" ? "running"
         : serverStatus[index].startsWith("port in use") ? "port in use"
         : serverStatus[index].startsWith("blocked: ") ? serverStatus[index]
@@ -556,6 +558,8 @@ async function runStandalone(argv: string[], {
         rememberLibraryNames();
       }
       if (fields.length) recorder.record({ type: "system", event: "settings_changed", ip: "this computer", fields });
+      // A save may have written a new session epoch; the running viewers refuse the old one at once.
+      for (const { viewer } of running.values()) viewer.refreshSessionEpoch();
       if (restart) {
         await startServer(0);
         await releaseUnusedBackends();

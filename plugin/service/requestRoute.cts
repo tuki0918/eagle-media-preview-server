@@ -15,6 +15,8 @@ interface RequestAuthority {
   host: string;
   /** The port in Host, or the listener scheme's default when Host has none. */
   port: number;
+  /** The port as Host names it, or null when Host has none. */
+  sentPort: number | null;
   /** What a same-origin browser sends as Origin: the trailing dot kept, a default port left out. */
   origin: string;
 }
@@ -28,7 +30,13 @@ interface ParsedRequest {
 
 type RequestParse = { ok: true; request: ParsedRequest } | { ok: false; status: 400 | 431 };
 
-type Route = "local" | "lan";
+type Route = "external" | "local" | "lan";
+
+/** The configured Tailscale address (externalUrl.cts): the default port is null. */
+interface ExternalAuthority {
+  host: string;
+  port: number | null;
+}
 
 const MAX_HEADER_LINES = 100;
 /** Node answers 431 above this. Set explicitly rather than relying on Node's default. */
@@ -91,16 +99,18 @@ function parseAuthority(value: string, scheme: ListenerScheme): RequestAuthority
   if (!match) return null;
   const [, rawHost, rawPort] = match;
   let port = DEFAULT_PORTS[scheme];
+  let sentPort: number | null = null;
   if (rawPort !== undefined) {
     if (!/^[1-9][0-9]{0,4}$/.test(rawPort) || Number(rawPort) > 65535) return null;
     port = Number(rawPort);
+    sentPort = port;
   }
   const sentHost = rawHost.toLowerCase();
   const host = sentHost.startsWith("[") ? canonicalIpv6(sentHost) : canonicalName(sentHost);
   if (!host) return null;
   const originHost = sentHost.startsWith("[") ? host : sentHost;
   const originPort = port === DEFAULT_PORTS[scheme] ? "" : `:${port}`;
-  return { scheme, host, port, origin: `${scheme}://${originHost}${originPort}` };
+  return { scheme, host, port, sentPort, origin: `${scheme}://${originHost}${originPort}` };
 }
 
 function canonicalIpv6(bracketed: string) {
@@ -145,20 +155,32 @@ function isLoopbackName(host: string) {
   return host === "localhost" || host === "[::1]" || (isIP(host) === 4 && host.startsWith("127."));
 }
 
+// The Tailscale address as the browser names it in Host: no port for https's default (443), which
+// Serve passes on unchanged. The listener's own default port (80) plays no part here.
+function isExternalAuthority(authority: RequestAuthority, external: ExternalAuthority) {
+  const sentPort = authority.sentPort === 443 ? null : authority.sentPort;
+  return authority.host === external.host && sentPort === external.port;
+}
+
 /**
  * Which kind of client this request comes from, or null when this server doesn't serve the address
  * it was sent to (answered with 421).
+ * - external: a device through Tailscale Serve (or another proxy on this computer) by the configured
+ *   Tailscale address. Only with remote mode on, whatever port the listener has.
  * - local: this computer's browser, by a loopback name or the configured Hostname, with no proxy headers.
  * - lan: another device on the network, by an IP address or the configured Hostname.
- * In both the port must be the one this server listens on.
+ * In local and lan the port must be the one this server listens on.
  */
-function classifyRoute(request: ParsedRequest, { customDomain, listenerPort, peer }: {
+function classifyRoute(request: ParsedRequest, { customDomain, external = null, listenerPort, peer }: {
   customDomain: string;
+  /** The configured Tailscale address; null when remote mode is off. */
+  external?: ExternalAuthority | null;
   listenerPort: number;
   /** The socket peer, normalized (IPv4-mapped IPv6 as IPv4). */
   peer: string;
 }): Route | null {
   const { authority } = request;
+  if (external && isLoopbackPeer(peer) && isExternalAuthority(authority, external)) return "external";
   if (authority.port !== listenerPort) return null;
   const configuredName = Boolean(customDomain) && authority.host === customDomain;
   if (isLoopbackPeer(peer)) {
@@ -177,4 +199,4 @@ module.exports = {
   tooManyHeaderLines,
 };
 
-export type { ListenerScheme, ParsedRequest, RequestAuthority, RequestParse, Route };
+export type { ExternalAuthority, ListenerScheme, ParsedRequest, RequestAuthority, RequestParse, Route };

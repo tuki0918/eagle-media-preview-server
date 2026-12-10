@@ -7,6 +7,8 @@ const { createAddressBlockList, normalizeClientAddress } = require("./addressBlo
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { createSessionEpochReader } = require("./sessionEpoch.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
 const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs");
@@ -33,12 +35,15 @@ const {
   pruneAuthSessions,
   resolveAuthUsers,
   sha256,
+  sessionRouteFor,
   signedAuthSessionToken,
 } = require("./auth.cjs");
 
 import type { IncomingMessage, RequestListener, ServerResponse } from "http";
 import type { Server as NetServer, Socket } from "net";
-import type { ListenerScheme, ParsedRequest } from "./requestRoute.cjs";
+import type { ListenerScheme, ParsedRequest, Route } from "./requestRoute.cjs";
+import type { SessionRoute } from "./auth.cjs";
+import type { EpochState } from "./sessionEpoch.cjs";
 
 interface AccessLogRecorder {
   record(entry: { event: string; ext?: string; fields?: string[]; ip: string; itemId?: string; libraryId?: string; method?: string; path?: string; size?: number; status?: number; type: "auth" | "browse" | "edit" | "view"; user?: string }): unknown;
@@ -65,8 +70,16 @@ interface ViewerServerOptions {
   /** How long a request other than an upload may take to send its body. */
   requestBodyTimeoutMs?: number;
   customDomain?: string;
-  /** The Tailscale HTTPS address as stored. Only checked by the start plan until the external route exists. */
+  /**
+   * The Tailscale HTTPS address as stored. When set (and accepted by the start check), requests from
+   * this computer to that address are served on the external route (design §4.2).
+   */
   externalUrl?: string;
+  /**
+   * The settings file's `.epoch` (settingsLock.cts epochPathFor), read by content on token checks.
+   * Without one, the viewer keeps one fixed epoch for its life.
+   */
+  sessionEpochFile?: string;
   allowMetadataEditing?: boolean;
   authUsers?: AuthUser[];
   basicAuthUsername?: string;
@@ -121,6 +134,8 @@ interface JsonObject {
 
 const INVALID_LOGIN_MESSAGE = "Invalid username or password";
 const LOGIN_RATE_LIMIT_MESSAGE = "Too many failed login attempts. Try again later.";
+/** The session epoch (design §4.4) is missing or unreadable: no sign-in could be checked later. */
+const SETTINGS_UNREADABLE_MESSAGE = "Settings can't be read on this computer.";
 const RATING_WRITE_FORBIDDEN_MESSAGE = "Rating editing is not allowed for this viewer";
 const METADATA_WRITE_FORBIDDEN_MESSAGE = "Metadata editing is not allowed for this viewer";
 const UPLOAD_FORBIDDEN_MESSAGE = "Uploading is not allowed for this viewer";
@@ -376,6 +391,7 @@ function createViewerServer({
   httpsKeyPath = "",
   sessionMaxAgeSeconds = AUTH_SESSION_MAX_AGE_SECONDS,
   sessionSecret = "",
+  sessionEpochFile = "",
   sharedLibraries = null,
   libraryUserRules = [],
   trustForwardedFor = false,
@@ -404,6 +420,9 @@ function createViewerServer({
   const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0 }));
   if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
+  // Valid here: the start check above refuses an invalid address.
+  const external: { origin: string; authority: { host: string; port: number | null } } | null = externalUrlIsSet(externalUrl) ? normalizeExternalUrl(externalUrl) : null;
+  const sessionEpoch = createSessionEpochReader({ file: sessionEpochFile });
   const resolvedSessionSecret = String(sessionSecret || "").trim() || randomBytes(32).toString("base64url");
   const authSessions = new Map<string, AuthSession>();
   const revokedAuthSessions = new Set<string>();
@@ -610,28 +629,30 @@ function createViewerServer({
   // Before anything else reads the request: only a well-formed request to an address this server
   // serves gets further, whatever its method and whether or not it is signed in. Refused requests
   // are answered here.
-  const admitRequest = (req: IncomingMessage, res: ServerResponse): ParsedRequest | null => {
+  const admitRequest = (req: IncomingMessage, res: ServerResponse): (ParsedRequest & { peer: string; route: Route }) | null => {
     const parsed = parseRequest(req, listenerScheme);
     if (!parsed.ok) {
       refuseRequest(res, parsed.status);
       return null;
     }
     const peer = normalizeClientAddress(clientAddress(req));
-    if (!classifyRoute(parsed.request, { customDomain: trustedCustomDomain, listenerPort: boundPort, peer })) {
+    const route = classifyRoute(parsed.request, { customDomain: trustedCustomDomain, external: external?.authority, listenerPort: boundPort, peer });
+    if (!route) {
       logMisdirected(peer, parsed.request.authority.host, parsed.request.target.pathname);
       refuseRequest(res, 421);
       return null;
     }
-    return parsed.request;
+    return { ...parsed.request, peer, route };
   };
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const admitted = admitRequest(req, res);
       if (!admitted) return;
-      const { authority, target: url } = admitted;
+      const { authority, peer, route, target: url } = admitted;
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
-      // Direct clients are dropped when they connect; this also catches clients behind a local proxy.
-      const requestAddress = displayClientAddress(req, trustForwardedFor);
+      // Direct clients are dropped when they connect. On the external route the socket peer is used
+      // until forwarded addresses are read by the rules of design §4.7.
+      const requestAddress = route === "external" ? peer : displayClientAddress(req, trustForwardedFor);
       if (blockList.isBlocked(requestAddress)) {
         logBlocked(requestAddress, url.pathname);
         res.writeHead(403, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
@@ -653,10 +674,12 @@ function createViewerServer({
           // A sign-in never depends on its log entry.
         }
       };
-      const auth = { authSessions, clientAddress: requestAddress, loginFailures, recordAuth, revokedAuthSessions, secureCookies: httpsEnabled, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
+      const sessionRoute = sessionRouteFor(route, { externalOrigin: external?.origin, listenerScheme });
+      const auth = { authSessions, clientAddress: requestAddress, epoch: sessionEpoch.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
       // A refused upload must not make this server read the rest of a large body before moving on.
       if (url.pathname === UPLOAD_PATH) res.setHeader("Connection", "close");
-      if (!isTrustedUnsafeRequest(req, authority)) {
+      // A write through the Tailscale address must come from a page on exactly that origin.
+      if (!isTrustedUnsafeRequest(req, route === "external" && external ? external : authority)) {
         sendJson(res, 403, { error: "Cross-origin writes are not allowed" });
         return;
       }
@@ -848,6 +871,11 @@ function createViewerServer({
     async openLibraryId() {
       const library = await currentSession.libraryInfo();
       return libraryId(library?.path);
+    },
+
+    // The plugin has just written a new session epoch itself: read it now, not within the interval.
+    refreshSessionEpoch() {
+      sessionEpoch.refresh();
     },
 
     // Called when Eagle reports a library switch so no request is answered from stale library info,
@@ -1499,8 +1527,9 @@ interface AuthContext {
   /** The client as the log and block list see it, so a trusted proxy's clients are locked out one by one. */
   clientAddress?: string;
   loginFailures: Map<string, LoginFailure>;
+  epoch: () => EpochState;
   revokedAuthSessions: Set<string>;
-  secureCookies?: boolean;
+  sessionRoute: SessionRoute;
   sessionMaxAgeSeconds: number;
   /** Writes login and logout outcomes to the access log; never given the password. */
   recordAuth?: (event: "login_failure" | "login_locked" | "login_success" | "logout", username: string, status: number) => void;
@@ -1542,6 +1571,11 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       sendLoginRateLimited(res, activeLockSeconds);
       return true;
     }
+    // Checked before the password, so a sign-in that can't be kept tells nothing about it.
+    if (auth.epoch().status !== "ok") {
+      sendJson(res, 503, { error: SETTINGS_UNREADABLE_MESSAGE });
+      return true;
+    }
     const user = findPasswordUser(username, password, auth);
     if (!user) {
       const retryAfterSeconds = recordFailedLogin(auth.loginFailures, loginKey);
@@ -1563,11 +1597,15 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       username: user.username,
     };
     const token = signedAuthSessionToken(session, auth);
+    if (!token) {
+      sendJson(res, 503, { error: SETTINGS_UNREADABLE_MESSAGE });
+      return true;
+    }
     auth.authSessions.set(token, session);
     res.writeHead(200, {
       ...securityHeaders,
       "Content-Type": "application/json; charset=utf-8",
-      "Set-Cookie": loginAuthSessionCookies(token, auth.secureCookies, auth.sessionMaxAgeSeconds),
+      "Set-Cookie": loginAuthSessionCookies(token, auth.sessionRoute, auth.sessionMaxAgeSeconds),
     });
     res.end(JSON.stringify(authStatusResponse(auth, user, { authenticated: true })));
     return true;
@@ -1578,7 +1616,7 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       sendMethodNotAllowed(res, ["POST"]);
       return true;
     }
-    const token = authSessionTokenFromRequest(req, auth.secureCookies);
+    const token = authSessionTokenFromRequest(req, auth.sessionRoute);
     const signedInUser = authenticatedUser(req, auth);
     if (signedInUser) auth.recordAuth?.("logout", signedInUser.username, 200);
     if (token) {
@@ -1588,7 +1626,7 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
     res.writeHead(200, {
       ...securityHeaders,
       "Content-Type": "application/json; charset=utf-8",
-      "Set-Cookie": expiredAuthSessionCookies(auth.secureCookies),
+      "Set-Cookie": expiredAuthSessionCookies(auth.sessionRoute),
     });
     res.end(JSON.stringify(authStatusResponse(auth, null, { authenticated: !authRequired(auth) })));
     return true;

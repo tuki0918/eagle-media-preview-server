@@ -5,7 +5,7 @@ const { libraryPathKey } = require("./libraryAccess.cjs");
 const { expandPath } = require("./standaloneConfig.cjs");
 
 type SettingsFields = Pick<PluginSettings,
-  "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "host" | "httpsCertPath" | "httpsEnabled" |
+  "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "externalUrl" | "host" | "httpsCertPath" | "httpsEnabled" |
   "httpsKeyPath" | "libraryProtectionEnabled" | "port" | "sessionDurationDays" | "sharedLibraries">;
 
 type PanelUser = Omit<PluginSettings["authUsers"][number], "passwordHash"> & { hasPassword: boolean };
@@ -16,7 +16,9 @@ export interface PanelSettings {
 }
 
 const booleanFields = ["authEnabled", "autoStart", "experimentalSort", "httpsEnabled", "libraryProtectionEnabled"] as const;
-const stringFields = ["customDomain", "host", "httpsCertPath", "httpsKeyPath"] as const;
+// externalUrl: the panel writes the Tailscale address to its own settings file (design §4.9), and
+// the store gives that file a new session epoch when it changes (§4.4).
+const stringFields = ["customDomain", "externalUrl", "host", "httpsCertPath", "httpsKeyPath"] as const;
 const numberFields = ["port", "sessionDurationDays"] as const;
 
 const editableFields = [...booleanFields, ...stringFields, ...numberFields, "sharedLibraries"] as const;

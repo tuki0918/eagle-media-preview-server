@@ -1407,12 +1407,11 @@ test("plugin server caches authenticated users per request", async () => {
   assert.match(authSource, /const roleAccess = rolePermissions\(user\?\.role\);/);
   assert.doesNotMatch(authSource, /\^Basic\\s\+\/i/);
   assert.doesNotMatch(serverSource, /WWW-Authenticate/);
-  assert.match(authSource, /function authSessionCookie\(token, maxAge = AUTH_SESSION_MAX_AGE_SECONDS, secure = false\)/);
-  assert.match(authSource, /function loginAuthSessionCookies\(token, secure = false, maxAge = AUTH_SESSION_MAX_AGE_SECONDS\)/);
-  assert.match(serverSource, /"Set-Cookie": loginAuthSessionCookies\(token, auth\.secureCookies, auth\.sessionMaxAgeSeconds\)/);
-  assert.match(serverSource, /"Set-Cookie": expiredAuthSessionCookies\(auth\.secureCookies\)/);
-  assert.match(authSource, /function authSessionCookieName\(secure = false\)/);
-  assert.match(authSource, /secure \? "viewer_session" : "viewer_session_http"/);
+  assert.match(authSource, /function loginAuthSessionCookies\(token, sessionRoute, maxAge = AUTH_SESSION_MAX_AGE_SECONDS\)/);
+  assert.match(serverSource, /"Set-Cookie": loginAuthSessionCookies\(token, auth\.sessionRoute, auth\.sessionMaxAgeSeconds\)/);
+  assert.match(serverSource, /"Set-Cookie": expiredAuthSessionCookies\(auth\.sessionRoute\)/);
+  assert.match(authSource, /const DIRECT_HTTP_COOKIE = "viewer_session_http";/);
+  assert.match(authSource, /const DIRECT_HTTPS_COOKIE = "viewer_session";/);
   assert.match(authSource, /secure \? "; Secure" : ""/);
   assert.match(authSource, /createHmac/);
   assert.match(authSource, /function signedAuthSessionToken\(session/);
@@ -1443,7 +1442,7 @@ test("plugin server caches authenticated users per request", async () => {
   assert.match(serverSource, /\{ error: RATING_WRITE_FORBIDDEN_MESSAGE \}/);
   assert.match(serverSource, /\{ error: METADATA_WRITE_FORBIDDEN_MESSAGE \}/);
   assert.doesNotMatch(serverSource, /Invalid password/);
-  assert.match(serverSource, /const auth = \{ authSessions, clientAddress: requestAddress, loginFailures, recordAuth, revokedAuthSessions, secureCookies: httpsEnabled, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession\.write \};/);
+  assert.match(serverSource, /const auth = \{ authSessions, clientAddress: requestAddress, epoch: sessionEpoch\.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession\.write \};/);
   assert.match(serverSource, /const loginFailures = new Map\(\);/);
   assert.match(serverSource, /revokedAuthSessions\.add\(token\)/);
   assert.match(authSource, /auth\.revokedAuthSessions\.has\(token\)/);
@@ -2868,6 +2867,20 @@ test("a Remove confirmed after other rows were edited removes the asked row from
   await waitFor(() => usernames().join(",") === "alice,carol", { timeoutMs: 3000 });
   dialogs.answer({ response: 1 });
   await waitFor(() => usernames().join(",") === "carol", { timeoutMs: 3000 })
+    .catch(() => assert.fail(`rows after Remove: ${usernames().join(",")}`));
+  plugin.dom.window.close();
+});
+
+test("while one Remove confirmation is open, another Remove doesn't ask, so two answers can't race", async () => {
+  const plugin = await pluginWithHeldDialogs();
+  const { button, dialogs, usernames } = plugin;
+  await waitFor(() => { if (!dialogs.asked.length) button("Remove alice").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });
+  button("Remove bob").click();
+  button("Remove alice").click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(dialogs.asked, ["message"], "a second Remove asked while the first was open");
+  dialogs.answer({ response: 1 });
+  await waitFor(() => usernames().join(",") === "bob", { timeoutMs: 3000 })
     .catch(() => assert.fail(`rows after Remove: ${usernames().join(",")}`));
   plugin.dom.window.close();
 });
