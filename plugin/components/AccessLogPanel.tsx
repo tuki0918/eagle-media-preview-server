@@ -83,6 +83,7 @@ const EVENT_LABELS: Record<string, string> = {
   login_failure: "Sign-in failed",
   login_locked: "Sign-in locked",
   login_success: "Signed in",
+  misdirected: "Wrong address",
   library_changed: "Switched library",
   library_open: "Library open",
   log_cleared: "Cleared log",
@@ -99,7 +100,7 @@ const EVENT_LABELS: Record<string, string> = {
   view_failed: "View failed",
 };
 
-const FAILED_EVENTS = new Set(["blocked", "library_denied", "login_failure", "login_locked", "server_start_failed"]);
+const FAILED_EVENTS = new Set(["blocked", "library_denied", "login_failure", "login_locked", "misdirected", "server_start_failed"]);
 
 // Saved setting names as the panel calls them; other logged fields (tags, folders, annotation, rating) read as they are.
 const FIELD_LABELS: Record<string, string> = {

@@ -475,20 +475,24 @@ test("the management panel saves shared settings, preserves editable drafts and 
 
     const address = "198.51.100.7";
     const proxied = () => fetch(viewer.origin + "/api/auth/status", { headers: { "X-Forwarded-For": address } });
-    assert.equal((await proxied()).status, 200);
+    const direct = () => fetch(viewer.origin + "/api/auth/status");
+    // A loopback request with proxy headers isn't served (design §4.2), whatever trustForwardedFor
+    // says, so the block list can't be reached through a local proxy until the Tailscale route (S3/S4).
+    assert.equal((await proxied()).status, 421);
+    assert.equal((await direct()).status, 200);
     const blocked = await post("/api/settings/block", { address });
     assert.equal(blocked.status, 200);
     assert.ok((await blocked.json()).blockedAddresses.some((entry: { address: string }) => entry.address === address));
     assert.ok(JSON.parse(await readFile(settingsPath, "utf8")).blockedAddresses.some((entry: { address: string }) => entry.address === address));
-    assert.equal((await proxied()).status, 403);
+    assert.equal((await proxied()).status, 421);
     assert.equal((await post("/api/settings/unblock", { address })).status, 200);
-    assert.equal((await proxied()).status, 200);
+    assert.equal((await direct()).status, 200);
 
     const revisionAfterSave = saved.form.revision;
     const invalidHttps = await post("/api/settings/switch", { revision: revisionAfterSave, field: "httpsEnabled", checked: true });
     assert.equal(invalidHttps.status, 400);
     assert.match((await invalidHttps.json()).error, /certificate and key/);
-    assert.equal((await (await proxied()).json()).required, true);
+    assert.equal((await (await direct()).json()).required, true);
 
     const passwordOff = await post("/api/settings/switch", {
       revision: revisionAfterSave,
@@ -503,7 +507,7 @@ test("the management panel saves shared settings, preserves editable drafts and 
     const diskSettings = JSON.parse(await readFile(settingsPath, "utf8"));
     assert.equal(diskSettings.authEnabled, false);
     assert.equal(diskSettings.port, port);
-    assert.equal((await (await proxied()).json()).required, false);
+    assert.equal((await (await direct()).json()).required, false);
 
     const passwordOn = await post("/api/settings/switch", { revision: switched.form.revision, field: "authEnabled", checked: true });
     assert.equal(passwordOn.status, 200);

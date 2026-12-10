@@ -1,0 +1,157 @@
+const { isIP } = require("net");
+
+import type { IncomingMessage } from "http";
+
+// Every request is parsed and given a route before the block list, sign-in or any handler sees it.
+// The URL is never built from the Host header: `new URL(target, "http://" + host)` lets a Host such
+// as `a.example/evil`, a `//host` target or an absolute-form target choose the origin.
+
+type ListenerScheme = "http" | "https";
+
+/** The validated Host of a request, in the two forms the checks need. */
+interface RequestAuthority {
+  scheme: ListenerScheme;
+  /** For route matching: lower-case, one trailing dot removed, IPv6 compressed and in brackets. */
+  host: string;
+  /** The port in Host, or the listener scheme's default when Host has none. */
+  port: number;
+  /** What a same-origin browser sends as Origin: the trailing dot kept, a default port left out. */
+  origin: string;
+}
+
+interface ParsedRequest {
+  /** For routing only: the target parsed against a fixed base, so its origin is never the client's. */
+  target: URL;
+  authority: RequestAuthority;
+  hasProxyHeaders: boolean;
+}
+
+type RequestParse = { ok: true; request: ParsedRequest } | { ok: false; status: 400 | 431 };
+
+type Route = "local" | "lan";
+
+const MAX_HEADER_LINES = 100;
+/** Node answers 431 above this. Set explicitly rather than relying on Node's default. */
+const MAX_HEADER_BYTES = 16384;
+const TARGET_BASE = "http://request.invalid";
+const DEFAULT_PORTS: Record<ListenerScheme, number> = { http: 80, https: 443 };
+const PROXY_HEADERS = new Set(["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "via"]);
+
+/**
+ * Header limits for a listener that parses its own requests: no cut-off on the number of lines, so
+ * `rawHeaders` holds a duplicate Host however late it comes, and the byte limit stated outright.
+ */
+function applyHeaderLimits<T extends { maxHeadersCount: number | null }>(server: T): T {
+  server.maxHeadersCount = 0;
+  return server;
+}
+
+function tooManyHeaderLines(req: IncomingMessage) {
+  return req.rawHeaders.length / 2 > MAX_HEADER_LINES;
+}
+
+function parseRequest(req: IncomingMessage, scheme: ListenerScheme): RequestParse {
+  if (tooManyHeaderLines(req)) return { ok: false, status: 431 };
+  const hostLines: string[] = [];
+  let hasProxyHeaders = false;
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    const name = req.rawHeaders[index].toLowerCase();
+    if (name === "host") hostLines.push(req.rawHeaders[index + 1]);
+    else if (PROXY_HEADERS.has(name) || name.startsWith("tailscale-")) hasProxyHeaders = true;
+  }
+  if (hostLines.length !== 1) return { ok: false, status: 400 };
+  const authority = parseAuthority(hostLines[0], scheme);
+  const target = parseTarget(req.url);
+  if (!authority || !target) return { ok: false, status: 400 };
+  return { ok: true, request: { target, authority, hasProxyHeaders } };
+}
+
+// reg-name (LDH labels), an IPv4 dotted quad or a bracketed IPv6 address, then an optional port.
+function parseAuthority(value: string, scheme: ListenerScheme): RequestAuthority | null {
+  const match = /^(\[[0-9A-Fa-f:.]+\]|[0-9A-Za-z.-]+)(?::([0-9]+))?$/.exec(value);
+  if (!match) return null;
+  const [, rawHost, rawPort] = match;
+  let port = DEFAULT_PORTS[scheme];
+  if (rawPort !== undefined) {
+    if (!/^[1-9][0-9]{0,4}$/.test(rawPort) || Number(rawPort) > 65535) return null;
+    port = Number(rawPort);
+  }
+  const sentHost = rawHost.toLowerCase();
+  const host = sentHost.startsWith("[") ? canonicalIpv6(sentHost) : canonicalName(sentHost);
+  if (!host) return null;
+  const originHost = sentHost.startsWith("[") ? host : sentHost;
+  const originPort = port === DEFAULT_PORTS[scheme] ? "" : `:${port}`;
+  return { scheme, host, port, origin: `${scheme}://${originHost}${originPort}` };
+}
+
+function canonicalIpv6(bracketed: string) {
+  const address = bracketed.slice(1, -1);
+  if (isIP(address) !== 6) return "";
+  return new URL(`http://[${address}]`).hostname;
+}
+
+// A name whose last label is a number is read as an IPv4 address by browsers ("0x7f.1", "127.1"),
+// so it must be a plain dotted quad here, without leading zeros or a trailing dot.
+function canonicalName(sent: string) {
+  const name = sent.endsWith(".") ? sent.slice(0, -1) : sent;
+  if (!name || name.length > 253) return "";
+  const labels = name.split(".");
+  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return "";
+  if (!/^[0-9]+$/.test(labels[labels.length - 1])) return name;
+  const dottedQuad = labels.length === 4 && labels.every((label) => /^(?:0|[1-9][0-9]{0,2})$/.test(label) && Number(label) <= 255);
+  return dottedQuad && name === sent ? name : "";
+}
+
+// Origin-form only: no absolute-form, no `//` or `\` that a URL parser reads as another host,
+// no fragment, no space or control byte.
+function parseTarget(raw: string | undefined) {
+  const target = raw ?? "";
+  if (!target.startsWith("/") || target.startsWith("//") || /[\\#\x00-\x20\x7f]/.test(target)) return null;
+  const url = new URL(target, TARGET_BASE);
+  return url.origin === TARGET_BASE ? url : null;
+}
+
+function isLoopbackPeer(address: string) {
+  return address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
+}
+
+function isIpLiteral(host: string) {
+  return host.startsWith("[") || isIP(host) === 4;
+}
+
+function isLoopbackName(host: string) {
+  return host === "localhost" || host === "[::1]" || (isIP(host) === 4 && host.startsWith("127."));
+}
+
+/**
+ * Which kind of client this request comes from, or null when this server doesn't serve the address
+ * it was sent to (answered with 421).
+ * - local: this computer's browser, by a loopback name or the configured Hostname, with no proxy headers.
+ * - lan: another device on the network, by an IP address or the configured Hostname.
+ * In both the port must be the one this server listens on.
+ */
+function classifyRoute(request: ParsedRequest, { customDomain, listenerPort, peer }: {
+  customDomain: string;
+  listenerPort: number;
+  /** The socket peer, normalized (IPv4-mapped IPv6 as IPv4). */
+  peer: string;
+}): Route | null {
+  const { authority } = request;
+  if (authority.port !== listenerPort) return null;
+  const configuredName = Boolean(customDomain) && authority.host === customDomain;
+  if (isLoopbackPeer(peer)) {
+    return !request.hasProxyHeaders && (isLoopbackName(authority.host) || configuredName) ? "local" : null;
+  }
+  return isIpLiteral(authority.host) || configuredName ? "lan" : null;
+}
+
+module.exports = {
+  MAX_HEADER_BYTES,
+  MAX_HEADER_LINES,
+  applyHeaderLimits,
+  classifyRoute,
+  parseRequest,
+  tooManyHeaderLines,
+};
+
+export type { ListenerScheme, ParsedRequest, RequestAuthority, RequestParse, Route };

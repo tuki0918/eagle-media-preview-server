@@ -1,5 +1,4 @@
 const { createHash, createHmac, pbkdf2Sync, timingSafeEqual } = require("crypto");
-const { isIP } = require("net");
 
 import type { IncomingHttpHeaders, IncomingMessage } from "http";
 
@@ -51,11 +50,12 @@ function isAuthorized(req: AuthenticatedRequest, auth: AuthContext) {
   return Boolean(authenticatedUser(req, auth));
 }
 
-function isTrustedUnsafeRequest(req: IncomingMessage, requestUrl: URL, customDomain = "") {
+// The request's route already limits which hosts are served (requestRoute.cts), so a write only has
+// to come from a page on that same origin.
+function isTrustedUnsafeRequest(req: IncomingMessage, authority: { origin: string }) {
   if (!isUnsafeMethod(req.method)) return true;
-  const expectedOrigin = `${requestUrl.protocol}//${requestUrl.host}`;
   const origin = headerValue(req.headers.origin);
-  return Boolean(origin) && origin === expectedOrigin && isTrustedOriginHost(requestUrl.hostname, customDomain);
+  return Boolean(origin) && origin === authority.origin;
 }
 
 function isUnsafeMethod(method: string | undefined) {
@@ -64,11 +64,6 @@ function isUnsafeMethod(method: string | undefined) {
 
 function headerValue(value: IncomingHttpHeaders[string]) {
   return Array.isArray(value) ? value[0] : String(value || "");
-}
-
-function isTrustedOriginHost(hostname: string, customDomain: string) {
-  const normalized = hostname.toLowerCase();
-  return normalized === "localhost" || isIP(normalized) !== 0 || Boolean(customDomain && normalized === customDomain);
 }
 
 function hasMetadataWriteAccess(req: AuthenticatedRequest, auth: AuthContext) {

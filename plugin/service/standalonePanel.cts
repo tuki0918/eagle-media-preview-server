@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 
 const { accessLogCsv } = require("./accessLog.cjs");
 const { serveStatic, securityHeaders } = require("./static.cjs");
+const { MAX_HEADER_BYTES, applyHeaderLimits, tooManyHeaderLines } = require("./requestRoute.cjs");
 
 export const DEFAULT_PANEL_PORT = 41531;
 
@@ -132,6 +133,10 @@ export async function startStandalonePanel(controls: PanelControls, {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     for (const [name, value] of Object.entries(securityHeaders)) res.setHeader(name, value as string);
     res.setHeader("Cache-Control", "no-store");
+    if (tooManyHeaderLines(req)) {
+      res.setHeader("Connection", "close");
+      return json(res, 431, { error: "Too many request headers" });
+    }
     if (req.headers.host !== authority) {
       return json(res, 403, { error: "Open the 127.0.0.1 management panel URL printed by the CLI." });
     }
@@ -185,7 +190,7 @@ export async function startStandalonePanel(controls: PanelControls, {
     return json(res, 404, { error: "Not found" });
   }
 
-  const server = createServer((req, res) => {
+  const server = applyHeaderLimits(createServer({ maxHeaderSize: MAX_HEADER_BYTES }, (req, res) => {
     void handle(req, res).catch((error: unknown) => {
       if (res.headersSent) res.destroy();
       else {
@@ -199,7 +204,7 @@ export async function startStandalonePanel(controls: PanelControls, {
         });
       }
     });
-  });
+  }));
   try {
     await new Promise<void>((resolveListen, rejectListen) => {
       server.once("error", rejectListen);

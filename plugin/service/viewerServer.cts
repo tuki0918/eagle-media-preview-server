@@ -5,6 +5,7 @@ const { isIP } = require("net");
 const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
+const { MAX_HEADER_BYTES, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
 const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs");
@@ -36,6 +37,7 @@ const {
 
 import type { IncomingMessage, RequestListener, ServerResponse } from "http";
 import type { Server as NetServer, Socket } from "net";
+import type { ListenerScheme } from "./requestRoute.cjs";
 
 interface AccessLogRecorder {
   record(entry: { event: string; ext?: string; fields?: string[]; ip: string; itemId?: string; libraryId?: string; method?: string; path?: string; size?: number; status?: number; type: "auth" | "browse" | "edit" | "view"; user?: string }): unknown;
@@ -420,6 +422,16 @@ function createViewerServer({
     blockedLoggedAt.set(ip, at);
     accessLog.record({ type: "auth", event: "blocked", ip, path, status: 403 });
   };
+  const misdirectedLoggedAt = new Map<string, number>();
+  const logMisdirected = (ip: string, host: string, path: string) => {
+    if (!accessLog) return;
+    const key = `${ip}\u0000${host}`;
+    const at = Date.now();
+    if (at - (misdirectedLoggedAt.get(key) || 0) < BLOCKED_LOG_INTERVAL_MS) return;
+    if (misdirectedLoggedAt.size > LOGIN_FAILURE_MAX_ENTRIES) misdirectedLoggedAt.clear();
+    misdirectedLoggedAt.set(key, at);
+    accessLog.record({ type: "auth", event: "misdirected", ip, path, status: 421 });
+  };
   // Per-library users need a signed-in user to check; without password protection they are not applied.
   const libraryAccess: LibraryAccessPolicy = createLibraryAccessPolicy(sharedLibraries, resolvedAuthUsers.length ? libraryUserRules : []);
   const libraryId = (libraryPath: unknown) => libraryIdFor(libraryPath, resolvedSessionSecret);
@@ -588,9 +600,23 @@ function createViewerServer({
     if (!guard.stillOpen()) throw new HttpError(409, LIBRARY_CHANGED_MESSAGE, "LIBRARY_CHANGED");
   };
 
+  const listenerScheme: ListenerScheme = httpsEnabled ? "https" : "http";
   const server = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      const url = new URL(req.url || "/", `${httpsEnabled ? "https" : "http"}://${req.headers.host}`);
+      // Before anything else reads the request: only a well-formed request to an address this
+      // server serves gets further, whatever its method and whether or not it is signed in.
+      const parsed = parseRequest(req, listenerScheme);
+      if (!parsed.ok) {
+        refuseRequest(res, parsed.status);
+        return;
+      }
+      const { authority, target: url } = parsed.request;
+      const peer = normalizeClientAddress(clientAddress(req));
+      if (!classifyRoute(parsed.request, { customDomain: trustedCustomDomain, listenerPort: boundPort, peer })) {
+        logMisdirected(peer, authority.host, url.pathname);
+        refuseRequest(res, 421);
+        return;
+      }
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
       // Direct clients are dropped when they connect; this also catches clients behind a local proxy.
       const requestAddress = displayClientAddress(req, trustForwardedFor);
@@ -618,7 +644,7 @@ function createViewerServer({
       const auth = { authSessions, clientAddress: requestAddress, loginFailures, recordAuth, revokedAuthSessions, secureCookies: httpsEnabled, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
       // A refused upload must not make this server read the rest of a large body before moving on.
       if (url.pathname === UPLOAD_PATH) res.setHeader("Connection", "close");
-      if (!isTrustedUnsafeRequest(req, url, trustedCustomDomain)) {
+      if (!isTrustedUnsafeRequest(req, authority)) {
         sendJson(res, 403, { error: "Cross-origin writes are not allowed" });
         return;
       }
@@ -878,21 +904,34 @@ function closeIdleSockets(server: NetServer) {
   (server as NetServer & { closeIdleConnections?: () => void }).closeIdleConnections?.();
 }
 
+const REFUSAL_MESSAGES: Record<400 | 421 | 431, string> = {
+  400: "Bad request",
+  421: "This address isn't served here.",
+  431: "Too many request headers",
+};
+
+// Sent before sign-in, so it names nothing about this server or the library.
+function refuseRequest(res: ServerResponse, status: 400 | 421 | 431) {
+  res.writeHead(status, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ error: REFUSAL_MESSAGES[status] }));
+}
+
 function createProtocolServer({ httpsCertPath = "", httpsEnabled = false, httpsKeyPath = "" }: {
   httpsCertPath?: string;
   httpsEnabled?: boolean;
   httpsKeyPath?: string;
 }, handler: RequestListener): NetServer {
-  if (!httpsEnabled) return createHttpServer(handler);
+  if (!httpsEnabled) return applyHeaderLimits(createHttpServer({ maxHeaderSize: MAX_HEADER_BYTES }, handler));
   const keyPath = String(httpsKeyPath || "").trim();
   const certPath = String(httpsCertPath || "").trim();
   if (!keyPath || !certPath) {
     throw new Error("HTTPS requires both certificate and key paths");
   }
-  return createHttpsServer({
+  return applyHeaderLimits(createHttpsServer({
     cert: readFileSync(certPath),
     key: readFileSync(keyPath),
-  }, handler);
+    maxHeaderSize: MAX_HEADER_BYTES,
+  }, handler));
 }
 
 // Item metadata for Advanced Sort's index, from Eagle. An index belongs to one library, and Eagle
