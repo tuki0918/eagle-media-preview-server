@@ -82,6 +82,8 @@ interface SettingsStore {
   ensureEpoch?(): Promise<string>;
   load(): Promise<PluginSettings>;
   save(input?: SettingsChange, options?: { revision?: string }): Promise<PluginSettings>;
+  /** The settings as the file holds them, never writing; null when it must first be created or migrated. */
+  peek?(): Promise<PluginSettings | null>;
   revisionFor?(settings: PluginSettings): string | undefined;
 }
 
@@ -338,6 +340,11 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       return withRevision(next, written);
     })),
     revisionFor: (settings: PluginSettings): string | undefined => revisions.get(settings),
+    peek: (): Promise<PluginSettings | null> => queued(async () => {
+      const text = await readText();
+      const current = settingsFromText(text);
+      return current.write ? null : withRevision(current.settings, text);
+    }),
     /** The epoch for this settings file, created under the lock when there is none (a server start). */
     ensureEpoch: (): Promise<string> => queued(async () => {
       const existing = await readEpochFile(await resolveSettingsPath(filePath));
@@ -837,14 +844,25 @@ function createServerManager({
 
   // One queue for everything that writes the settings or starts, stops or changes the listener:
   // init (Auto start), Start, Stop, restart, settings saves (and their restart), block and unblock,
-  // and library changes. Each takes its place in the order called, before its first await, and
-  // runs alone, so:
+  // the library-change log entry, and the first creation or migration of the settings file. Each
+  // takes its place in the order called, before its first await, and runs alone, so:
   // - once Stop returns, no listener from an earlier operation is open, and none opens later;
   // - the running listener always has the block list and settings last committed here, because a
   //   block saved before a start is read by that start, and one saved after it finds the viewer;
   // - two saves never start from the same settings.
+  // A library change itself is not queued: it reaches the running and the starting viewer when
+  // Eagle reports it (see libraryChanged), so a held save can't delay it.
   // Tasks call the internal steps (startNow, stopNow) directly, never the queued entry points.
   let operationChain: Promise<unknown> = Promise.resolve();
+  // The viewer a start in the queue has built and not yet published.
+  let starting: ManagedViewer | null = null;
+
+  // Public reads never write: they take the file as it is. Only a file that must first be created
+  // or migrated is loaded in the queue, where every other settings write runs.
+  async function readSettings(): Promise<PluginSettings> {
+    if (!settingsStore.peek) return settingsStore.load();
+    return (await settingsStore.peek()) ?? serialized(() => settingsStore.load());
+  }
   function serialized<T>(task: () => Promise<T>) {
     const run = operationChain.then(() => task());
     operationChain = run.catch(() => {});
@@ -883,15 +901,19 @@ function createServerManager({
     let attempt: ManagedViewer | null = null;
     try {
       attempt = await createViewer(settings);
+      // Library switches reported while it starts reach it too (see libraryChanged).
+      starting = attempt;
       await attempt.start();
       // Kept only once it listens, so a failed attempt is never reused by the next start.
       viewer = attempt;
+      starting = null;
       blocked = null;
       stateOverride = "running";
       lastError = "";
       logSystemEvent("server_start");
       logOpenLibrary(attempt);
     } catch (error) {
+      starting = null;
       await attempt?.stop().catch(() => {});
       // The viewer's own check on what it was given (design §4.6) refuses with the same code.
       if (error instanceof StartBlockedError) {
@@ -1010,12 +1032,18 @@ function createServerManager({
     },
 
     // Logged with or without the server running; the settings hold the secret behind the library id.
-    // Queued like a start, so a viewer that is starting hears of the switch once it runs.
-    libraryChanged: (libraryPath = "") => serialized(async () => {
+    // Takes effect when Eagle reports the switch, not in the queue: the running viewer and one that
+    // is starting both drop what they knew about the old library at once, including for requests
+    // already in progress. A viewer built later reads the new library anyway. Only the log entry,
+    // which reads the settings, waits its turn; the returned promise settles once it is written.
+    libraryChanged(libraryPath = "") {
       viewer?.notifyLibraryChanged?.();
-      const settings = await settingsStore.load().catch(() => null);
-      logSystemEvent("library_changed", { libraryId: settings ? libraryIdFor(libraryPath, settings.sessionSecret) : "" });
-    }),
+      if (starting && starting !== viewer) starting.notifyLibraryChanged?.();
+      return serialized(async () => {
+        const settings = await settingsStore.load().catch(() => null);
+        logSystemEvent("library_changed", { libraryId: settings ? libraryIdFor(libraryPath, settings.sessionSecret) : "" });
+      });
+    },
 
     // Asks Eagle to open another library. Eagle reports the switch through onLibraryChanged, which
     // updates the viewer, the log, and the panel the same as a switch made in Eagle itself.
@@ -1026,7 +1054,8 @@ function createServerManager({
     // Candidates for the shared-library picker on the admin's own machine: anything already
     // shared, the library open in Eagle, and Eagle's recent libraries that still exist.
     async libraries({ current = null, userDataPath = "" }: LibraryListInput = {}) {
-      const settings = await settingsStore.load();
+      // Read only; Eagle's library history is read outside the queue.
+      const settings = await readSettings();
       const currentPath = String(current?.path || "").trim();
       const historyPaths = await existingPaths(await readEagleLibraryHistory(String(userDataPath || "") || defaultEagleUserDataPath()));
       const sharedKeys = new Set(settings.sharedLibraries.map((library) => libraryPathKey(library.path)));
@@ -1048,7 +1077,7 @@ function createServerManager({
     },
 
     async status() {
-      return snapshot();
+      return snapshot(await readSettings());
     },
 
     // The log belongs to the manager, not the viewer, so it stays readable after the server stops.

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -389,4 +389,94 @@ test("a block or unblock saved while a start is held reaches the listener that s
     assert.deepEqual(live[live.length - 1], committed, unblocking ? "unblock" : "block");
     await manager.stop();
   }
+});
+
+// A fake viewer that counts library-change notifications and can hold its start.
+function libraryProbeManager(filePath: string, options: { checkpoints?: Record<string, () => Promise<void>>; startGate?: Promise<void> } = {}) {
+  const viewers: Array<{ notified: number; state: string }> = [];
+  let entered!: () => void;
+  const startEntered = new Promise<void>((resolve) => { entered = resolve; });
+  const manager = createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, filePath: `${filePath}.log` },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath, checkpoints: options.checkpoints }),
+    viewerServerFactory() {
+      const probe = { notified: 0, state: "stopped" };
+      viewers.push(probe);
+      return {
+        async start() { entered(); await options.startGate; probe.state = "running"; },
+        async stop() { probe.state = "stopped"; },
+        notifyLibraryChanged() { probe.notified += 1; },
+        status: () => ({ state: probe.state, host: "127.0.0.1", port: 41999 }),
+      };
+    },
+  });
+  return { manager, startEntered, viewers };
+}
+
+test("a library change reaches the running viewer at once, even while a save is held before its write", async () => {
+  const harness = await pluginHarness({});
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let held = false;
+  let entered!: () => void;
+  const reachedWrite = new Promise<void>((resolve) => { entered = resolve; });
+  const { manager, viewers } = libraryProbeManager(harness.filePath, {
+    checkpoints: { async beforeRename() { if (held) { entered(); await gate; } } },
+  });
+  await manager.start();
+  assert.equal(viewers.length, 1);
+  held = true;
+  // An Auto start save, which doesn't restart, is held just before its rename.
+  const saving = manager.saveSettings({ autoStart: true });
+  await reachedWrite;
+  const logged = manager.libraryChanged("/tmp/Other.library");
+  // The running viewer already dropped the old library, before the save is released.
+  assert.equal(viewers[0].notified, 1, "the library change waited for the held save");
+  release();
+  await saving;
+  await logged;
+  assert.equal(viewers[0].notified, 1);
+  await manager.stop();
+});
+
+test("a library change during a start that hasn't listened yet reaches that viewer before it serves", async () => {
+  const harness = await pluginHarness({});
+  let release!: () => void;
+  const startGate = new Promise<void>((resolve) => { release = resolve; });
+  const { manager, startEntered, viewers } = libraryProbeManager(harness.filePath, { startGate });
+  const starting = manager.start();
+  await startEntered;
+  const logged = manager.libraryChanged("/tmp/Other.library");
+  assert.equal(viewers[0].state, "stopped");
+  assert.equal(viewers[0].notified, 1, "the starting viewer was not told of the library change");
+  release();
+  assert.equal((await starting).state, "running");
+  await logged;
+  await manager.stop();
+});
+
+test("status() and libraries() during init write nothing: the settings file is created in init's turn", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "emps-read-only-"));
+  const filePath = join(dir, "settings.json");
+  let release!: () => void;
+  const logRead = new Promise<void>((resolve) => { release = resolve; });
+  const manager = createServerManager({
+    // init() is held at the access-log load, before it reads the settings.
+    accessLog: { load: () => logRead, record() {}, flush: async () => {}, touch() {}, activeClients: () => 0, filePath: join(dir, "log.jsonl") },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+  });
+  const init = manager.init();
+  const status = manager.status();
+  const libraries = manager.libraries({ current: null, userDataPath: dir });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const settingsFiles = async () => (await readdir(dir)).filter((name) => name.startsWith("settings.json"));
+  assert.deepEqual(await settingsFiles(), [], "a public read created or migrated the settings outside the queue");
+  release();
+  await init;
+  assert.equal((await status).state, "stopped");
+  assert.ok(Array.isArray((await libraries).items));
+  assert.ok((await settingsFiles()).includes("settings.json"));
+  await manager.stop();
 });

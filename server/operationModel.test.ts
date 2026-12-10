@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,7 +12,11 @@ import { test } from "vitest";
 // - once a Stop returns, no listener is open;
 // - at most one listener is ever open;
 // - when everything has settled, the server runs exactly when the last lifecycle call says so, and
-//   a running listener has the block list and settings last committed through the manager.
+//   a running listener has the block list and settings last committed through the manager;
+// - a library change reported by Eagle reaches every viewer that is open or starting at once, even
+//   while other operations hold the queue, and no listener opens on a library it hasn't heard of;
+// - the public reads (status, libraries) answer during all of this, including on a first run with
+//   no settings file yet.
 // Each seed is reproducible: a failure names it.
 
 const require = createRequire(import.meta.url);
@@ -29,8 +33,8 @@ function random(seed: number) {
   };
 }
 
-type Op = "init" | "start" | "stop" | "restart" | "save" | "block" | "unblock" | "libraryChanged" | "external";
-const OPS: Op[] = ["start", "stop", "restart", "save", "block", "unblock", "libraryChanged", "external"];
+type Op = "init" | "start" | "stop" | "restart" | "save" | "block" | "unblock" | "libraryChanged" | "external" | "status" | "libraries";
+const OPS: Op[] = ["start", "stop", "restart", "save", "block", "unblock", "libraryChanged", "external", "status", "libraries"];
 const ADDRESSES = ["192.168.1.10", "192.168.1.11", "10.0.0.5"];
 
 interface FakeViewer {
@@ -38,6 +42,9 @@ interface FakeViewer {
   open: boolean;
   blocked: string[];
   sessionMaxAgeSeconds: number;
+  // The library generation this viewer last heard of, and whether the manager has let it go.
+  seen: number;
+  stopCalled: boolean;
 }
 
 async function runSeed(seed: number) {
@@ -46,11 +53,16 @@ async function runSeed(seed: number) {
   const dir = await mkdtemp(join(tmpdir(), "emps-model-"));
   const filePath = join(dir, "settings.json");
   const autoStart = next() < 0.5;
-  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41999, host: "127.0.0.1", autoStart, sessionDurationDays: 7 }));
+  // Some runs are a first run: no settings file until a queued operation creates it.
+  const firstRun = next() < 0.25;
+  if (!firstRun) await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41999, host: "127.0.0.1", autoStart, sessionDurationDays: 7 }));
   const viewers: FakeViewer[] = [];
+  // Eagle's library generation: each switch it reports makes everything known about the old one stale.
+  let generation = 0;
+  let libraryEventsWithViewer = 0;
   const violations: string[] = [];
   const openCount = () => viewers.filter((viewer) => viewer.open).length;
-  const committedBlocks = () => JSON.stringify((JSON.parse(readFileSync(filePath, "utf8")).blockedAddresses || []).map((entry: { address: string }) => entry.address).sort());
+  const committedBlocks = () => JSON.stringify((existsSync(filePath) ? JSON.parse(readFileSync(filePath, "utf8")).blockedAddresses || [] : []).map((entry: { address: string }) => entry.address).sort());
   // Every open listener has the block list committed in the file (only the manager writes it here).
   const checkBlocks = (when: string) => {
     for (const viewer of viewers.filter((candidate) => candidate.open)) {
@@ -62,7 +74,8 @@ async function runSeed(seed: number) {
     lanAddressProvider: () => [],
     settingsStore: createSettingsStore({ filePath }),
     viewerServerFactory(options: { blockedAddresses: Array<{ address: string }>; sessionMaxAgeSeconds: number }) {
-      const viewer: FakeViewer = { id: viewers.length + 1, open: false, blocked: options.blockedAddresses.map((entry) => entry.address), sessionMaxAgeSeconds: options.sessionMaxAgeSeconds };
+      // A viewer built now reads the library open now.
+      const viewer: FakeViewer = { id: viewers.length + 1, open: false, blocked: options.blockedAddresses.map((entry) => entry.address), sessionMaxAgeSeconds: options.sessionMaxAgeSeconds, seen: generation, stopCalled: false };
       viewers.push(viewer);
       return {
         async start() {
@@ -71,10 +84,12 @@ async function runSeed(seed: number) {
           await pause();
           viewer.open = true;
           if (openCount() > 1) violations.push(`two listeners open after viewer ${viewer.id} started`);
+          if (viewer.seen !== generation) violations.push(`viewer ${viewer.id} opened on library generation ${viewer.seen}, Eagle is on ${generation}`);
           checkBlocks("listener opened");
           await pause();
         },
         async stop() {
+          viewer.stopCalled = true;
           await pause();
           viewer.open = false;
           await pause();
@@ -82,7 +97,7 @@ async function runSeed(seed: number) {
         setBlockedAddresses(list: Array<{ address: string }>) {
           viewer.blocked = list.map((entry) => entry.address);
         },
-        notifyLibraryChanged() {},
+        notifyLibraryChanged() { viewer.seen = generation; },
         status: () => ({ state: viewer.open ? "running" : "stopped", host: "127.0.0.1", port: 41999 }),
       };
     },
@@ -98,7 +113,7 @@ async function runSeed(seed: number) {
     let call: Promise<unknown>;
     if (op === "init") {
       call = manager.init();
-      if (autoStart) expectRunning = true;
+      if (autoStart && !firstRun) expectRunning = true;
     } else if (op === "start" || op === "restart") {
       call = manager[op]();
       expectRunning = true;
@@ -114,7 +129,23 @@ async function runSeed(seed: number) {
     } else if (op === "unblock") {
       call = manager.unblockAddress(ADDRESSES[Math.floor(next() * ADDRESSES.length)]).then(() => checkBlocks("unblock returned"));
     } else if (op === "libraryChanged") {
-      call = manager.libraryChanged("/library");
+      // Eagle reports a switch from its own event loop turn, as a host event does, at a random
+      // moment: before a start, while one is starting, while it runs, or while a save holds the queue.
+      const delay = Math.floor(next() * 80);
+      call = new Promise((resolve, reject) => setTimeout(() => {
+        generation += 1;
+        const logged = manager.libraryChanged(`/library-${generation}`);
+        // Every viewer that is open or starting has dropped the old library before the call returns.
+        for (const viewer of viewers.filter((candidate) => !candidate.stopCalled)) {
+          if (viewer.seen !== generation) violations.push(`viewer ${viewer.id} (${viewer.open ? "open" : "starting"}) still on library generation ${viewer.seen} after Eagle reported ${generation}`);
+        }
+        if (viewers.some((viewer) => !viewer.stopCalled)) libraryEventsWithViewer += 1;
+        logged.then(resolve, reject);
+      }, delay));
+    } else if (op === "status") {
+      call = manager.status();
+    } else if (op === "libraries") {
+      call = manager.libraries({ current: null, userDataPath: dir });
     } else {
       // Another window changes a setting the plugin applies only on its next start.
       call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null);
@@ -135,11 +166,18 @@ async function runSeed(seed: number) {
     if (open[0].sessionMaxAgeSeconds !== saved.sessionDurationDays * 24 * 60 * 60) failures.push(`${label}: listener has an older session length than the committed settings`);
   }
   await manager.stop();
-  return failures;
+  return { failures, libraryEventsWithViewer };
 }
 
 test("plugin manager: random interleavings of every operation keep the listener invariants", async () => {
   const failures: string[] = [];
-  for (let seed = 1; seed <= 120; seed += 1) failures.push(...await runSeed(seed));
+  let libraryEventsWithViewer = 0;
+  for (let seed = 1; seed <= 120; seed += 1) {
+    const result = await runSeed(seed);
+    failures.push(...result.failures);
+    libraryEventsWithViewer += result.libraryEventsWithViewer;
+  }
   assert.deepEqual(failures, []);
+  // The seeds deliver library changes while viewers are starting or open, not only when none exists.
+  assert.ok(libraryEventsWithViewer >= 30, `only ${libraryEventsWithViewer} library changes found a viewer`);
 }, 120_000);

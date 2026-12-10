@@ -1109,13 +1109,23 @@ test("standalone panel: random interleavings of power, switch saves and block ch
       const failures: string[] = [];
       let expectRunning: boolean | null = null;
       const history: string[] = [];
+      // Requests on separate connections may reach the server in any order, so the expected power
+      // state comes from the order the server queued them. Each power request is sent once the
+      // previous one has answered (its command was queued and run), so that order is the call
+      // order, even with transport delay; the other requests still overlap with them.
+      let powerChain: Promise<unknown> = Promise.resolve();
       for (let index = 0; index < 6; index += 1) {
         const pick = Math.floor(next() * 5);
         if (pick <= 1) {
           const on = pick === 0;
           expectRunning = on;
           history.push(on ? "on" : "off");
-          calls.push(panel.power(on));
+          const transportDelay = next() < 0.5 ? Math.floor(next() * 75) : 0;
+          powerChain = powerChain.then(async () => {
+            await new Promise((resolve) => setTimeout(resolve, transportDelay));
+            return panel.power(on);
+          });
+          calls.push(powerChain);
         } else if (pick === 2) {
           history.push("autoStart");
           // A switch save may be refused when another save changed the file first; that is fine.

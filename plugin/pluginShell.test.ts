@@ -2366,7 +2366,7 @@ test("the plugin's Auto start switch never writes back a port the standalone pan
   dom.window.close();
 });
 
-async function bundledPlugin(manager: () => unknown) {
+async function bundledPlugin(manager: () => unknown, { eagle }: { eagle?: unknown } = {}) {
   const bundle = await esbuild({
     bundle: true,
     define: { "process.env.NODE_ENV": JSON.stringify("test") },
@@ -2381,10 +2381,31 @@ async function bundledPlugin(manager: () => unknown) {
   } as unknown as ConstructorParameters<typeof JSDOM>[1]);
   const pluginWindow = dom.window as unknown as Window & { eval: (source: string) => unknown; require: (id: string) => unknown };
   pluginWindow.require = (id: string) => id === "path" ? path : { createServerManager: manager };
+  if (eagle) (pluginWindow as unknown as { eagle: unknown }).eagle = eagle;
   pluginWindow.eval(bundle.outputFiles[0].text);
   const find = <T extends Element>(selector: string) => dom.window.document.querySelector(selector) as T | null;
   const text = () => dom.window.document.body.textContent || "";
   return { dom, find, text };
+}
+
+// Eagle's host API as the plugin sees it: the test fires the window and library events itself.
+// The test bundle is a development build, where StrictMode runs the mount effect twice; only the
+// last registration of each handler is fired, as in the production build that registers once.
+function fakeEagleHost() {
+  const handlers = { create: [] as (() => void)[], libraryChanged: [] as ((libraryPath: string) => void)[], show: [] as (() => void)[] };
+  const eagle = {
+    library: { name: "Photos", path: "/tmp/Photos.library" },
+    onLibraryChanged(handler: (libraryPath: string) => void) { handlers.libraryChanged.push(handler); },
+    onPluginCreate(handler: () => void) { handlers.create.push(handler); },
+    onPluginShow(handler: () => void) { handlers.show.push(handler); },
+  };
+  return {
+    eagle,
+    registered: () => handlers.create.length > 0 && handlers.show.length > 0 && handlers.libraryChanged.length > 0,
+    create: () => handlers.create.at(-1)!(),
+    show: () => handlers.show.at(-1)!(),
+    libraryChanged: (libraryPath: string) => handlers.libraryChanged.at(-1)!(libraryPath),
+  };
 }
 
 test("a password typed for one user is never saved to the user who replaced that row in another window", async () => {
@@ -2547,6 +2568,7 @@ function controlledManager(initial: { port: number }) {
     },
     async start() { control.starts += 1; return snapshot(); },
     async stop() { return snapshot(); },
+    async libraryChanged(libraryPath: string) { control.log.push(`libraryChanged ${libraryPath}`); },
   };
   return { control, manager };
 }
@@ -2599,9 +2621,12 @@ test("conflict recovery: the save before Start keeps the form busy, and a re-rea
   dom.window.close();
 });
 
-test("plugin form: random save actions and re-read outcomes never leave a replaced form editable or showing a discarded draft", async () => {
+test("plugin form: random save actions, re-read outcomes and Eagle window and library events never leave a replaced form editable or showing a discarded draft", async () => {
   const { control, manager } = controlledManager({ port: 41532 });
-  const { dom, find, text } = await bundledPlugin(() => manager);
+  const host = fakeEagleHost();
+  const { dom, find, text } = await bundledPlugin(() => manager, { eagle: host.eagle });
+  await waitFor(host.registered, { timeoutMs: 3000 });
+  host.create();
   const port = () => find<HTMLInputElement>("input[aria-label=\"Port\"]")!;
   const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]")!;
   const power = () => find<HTMLInputElement>("label[aria-label=\"Start or stop server\"] input")!;
@@ -2611,6 +2636,13 @@ test("plugin form: random save actions and re-read outcomes never leave a replac
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   };
   const editable = () => !port().disabled && !autoStart().disabled && !power().disabled;
+  // Each control on its own: one disabled control must not hide another that is editable.
+  const assertAllDisabled = (when: string) => assert.deepEqual(
+    { autoStart: autoStart().disabled, port: port().disabled, power: power().disabled },
+    { autoStart: true, port: true, power: true },
+    when,
+  );
+  const statusCalls = () => control.log.filter((entry) => entry === "status").length;
   await waitFor(() => Boolean(find("input[aria-label=\"Port\"]") && editable()), { timeoutMs: 3000 });
   let state = 0x2545f491;
   const next = () => {
@@ -2641,35 +2673,126 @@ test("plugin form: random save actions and re-read outcomes never leave a replac
     else power().click();
 
     await waitFor(saveCalled, { timeoutMs: 3000 }).catch(() => assert.fail(`${label}: no save (${history.join("; ")})`));
-    // Nothing is editable while the save is under way.
-    assert.equal(editable(), false, `${label}: editable during the save`);
+    const statusBefore = statusCalls();
+    let shown = false;
+    let libraryEvents = 0;
+    // Eagle events while the save is held: the window is shown again (0-2 times) and the library may change.
+    for (let shows = Math.floor(next() * 3); shows > 0; shows -= 1) {
+      host.show();
+      shown = true;
+      history.push(`${label}: show during save`);
+    }
+    if (next() < 0.4) {
+      const libraryPath = `/tmp/library-${step}.library`;
+      host.libraryChanged(libraryPath);
+      libraryEvents += 1;
+      history.push(`${label}: library change during save`);
+      // The service hears of the switch at once, not after the save.
+      await waitFor(() => control.log.includes(`libraryChanged ${libraryPath}`), { timeoutMs: 3000 })
+        .catch(() => assert.fail(`${label}: library change waited for the save`));
+      // Its sortIndex re-read is the only status read a held save lets through.
+      await waitFor(() => statusCalls() === statusBefore + libraryEvents, { timeoutMs: 3000 }).catch(() => assert.fail(`${label}: status ${statusCalls()} vs ${statusBefore}+${libraryEvents}: ${control.log.slice(-8).join(" / ")} (${history.join("; ")})`));
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.floor(next() * 20)));
+    // Nothing is editable while the save is under way, and a shown window has not re-read yet.
+    assertAllDisabled(`${label}: a control is editable during the save (${history.join("; ")})`);
+    assert.equal(statusCalls(), statusBefore + libraryEvents, `${label}: the window re-read ran during the save`);
+    // Only a refused save's re-read is held; a window re-read after a successful save reads at once.
+    if (outcome === "saved") control.reread = null;
     save.resolve(null);
     if (outcome === "saved") {
       await waitFor(() => editable(), { timeoutMs: 3000 });
       assert.equal(port().value, String(draft), `${label}: saved draft not shown`);
+      assert.equal(statusCalls(), statusBefore + libraryEvents + (shown ? 1 : 0), `${label}: window re-reads not coalesced`);
       continue;
     }
     // Refused: nothing is editable until the re-read is done.
-    await waitFor(() => control.log[control.log.length - 1] === "status", { timeoutMs: 3000 });
+    await waitFor(() => statusCalls() === statusBefore + libraryEvents + 1, { timeoutMs: 3000 });
+    control.reread = null;
+    if (next() < 0.5) {
+      host.show();
+      shown = true;
+      history.push(`${label}: show during re-read`);
+    }
     await new Promise((resolve) => setTimeout(resolve, Math.floor(next() * 20)));
-    assert.equal(editable(), false, `${label}: editable during the re-read (${history.join("; ")}) port=${port().disabled} auto=${autoStart().disabled} power=${power().disabled}`);
+    assertAllDisabled(`${label}: a control is editable during the re-read (${history.join("; ")})`);
     if (outcome === "failed") {
       read.reject(new Error("disk unavailable"));
       await waitFor(() => editable(), { timeoutMs: 3000 });
       assert.match(text(), /reading them again failed/, label);
       assert.doesNotMatch(text(), /The saved settings are shown now/, label);
-      // The user's own draft stays on the old settings; a retry is refused again.
-      assert.equal(port().value, String(draft), label);
-      setValue(port(), String(before));
+      // The user's own draft stays on the old settings and a retry is refused again, unless the
+      // window was shown meanwhile: its re-read then replaced the form with the saved settings.
+      assert.equal(port().value, String(shown ? before : draft), label);
+      if (!shown) setValue(port(), String(before));
     } else {
       if (outcome === "changed") control.setSaved(43000 + step);
-      const shown = Number(control.snapshot().settings.port);
+      const saved = Number(control.snapshot().settings.port);
       read.resolve(control.snapshot());
       await waitFor(() => editable(), { timeoutMs: 3000 });
-      assert.equal(port().value, String(shown), `${label}: the form shows ${port().value}, saved is ${shown}`);
+      assert.equal(port().value, String(saved), `${label}: the form shows ${port().value}, saved is ${saved}`);
       assert.match(text(), /The saved settings are shown now/, label);
     }
+    assert.equal(statusCalls(), statusBefore + libraryEvents + 1 + (shown ? 1 : 0), `${label}: window re-reads not coalesced`);
     assert.equal(control.starts, startsBefore, `${label}: started after a refused save`);
   }
+  // The seed reaches every kind of host event.
+  for (const event of ["show during save", "show during re-read", "library change during save"]) {
+    assert.ok(history.some((entry) => entry.endsWith(event)), `the seed never produced: ${event}`);
+  }
+  dom.window.close();
+});
+
+test("Eagle window show during a held save and its held re-read waits behind them, so no edit is discarded", async () => {
+  const { control, manager } = controlledManager({ port: 41532 });
+  const host = fakeEagleHost();
+  const { dom, find } = await bundledPlugin(() => manager, { eagle: host.eagle });
+  await waitFor(host.registered, { timeoutMs: 3000 });
+  host.create();
+  const port = () => find<HTMLInputElement>("input[aria-label=\"Port\"]")!;
+  const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]")!;
+  const power = () => find<HTMLInputElement>("label[aria-label=\"Start or stop server\"] input")!;
+  const disabled = () => ({ autoStart: autoStart().disabled, port: port().disabled, power: power().disabled });
+  const allDisabled = { autoStart: true, port: true, power: true };
+  const statusCalls = () => control.log.filter((entry) => entry === "status").length;
+  await waitFor(() => Boolean(find("input[aria-label=\"Port\"]") && !port().disabled), { timeoutMs: 3000 });
+
+  // An Auto start save is held; Eagle shows the window three times meanwhile.
+  control.conflict = true;
+  const save = deferred<unknown>();
+  control.saveGate = save.promise;
+  const read = deferred<unknown>();
+  control.reread = read.promise;
+  autoStart().click();
+  await waitFor(() => control.log.some((entry) => entry.startsWith("save")), { timeoutMs: 3000 });
+  host.show();
+  host.show();
+  host.show();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(disabled(), allDisabled, "the window re-read made the form editable during the save");
+  assert.equal(statusCalls(), 0, "the window re-read ran before the save finished");
+
+  // The save is refused; its re-read is held. Still nothing is editable, and still one read.
+  save.resolve(null);
+  await waitFor(() => statusCalls() === 1, { timeoutMs: 3000 });
+  control.reread = null;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(disabled(), allDisabled, "editable during the save's re-read");
+  assert.equal(statusCalls(), 1);
+
+  // Another window saved 41600. The re-read shows it, then the window re-read runs once, and only
+  // then is the form editable, so an edit made now is kept.
+  control.setSaved(41600);
+  read.resolve(control.snapshot());
+  await waitFor(() => !port().disabled, { timeoutMs: 3000 });
+  assert.equal(statusCalls(), 2, "three shows during one save re-read the settings once");
+  assert.equal(port().value, "41600");
+  const setValue = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  setValue(port(), "41750");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(port().value, "41750");
   dom.window.close();
 });

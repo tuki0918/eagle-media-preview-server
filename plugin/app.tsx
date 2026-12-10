@@ -91,7 +91,13 @@ const HTTPS_DOCS_URL = "https://github.com/tuki0918/eagle-media-preview-server/b
 
 function App() {
   const managerRef = useRef<ServerManager | null>(null);
-  const [busy, setBusy] = useState(false);
+  // Commands that read or replace the form run one at a time, in call order. The count covers queued
+  // and running commands, so the form stays busy until the last one is done.
+  const [busyCount, setBusyCount] = useState(0);
+  const busyCountRef = useRef(0);
+  const commandChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const showRefreshQueuedRef = useRef(false);
+  const busy = busyCount > 0;
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [serverCommandError, setServerCommandError] = useState<{ action: BusyAction | null; message: string } | null>(null);
   const [startWarning, setStartWarning] = useState<"anonymous-lan" | "insecure-http" | null>(null);
@@ -184,8 +190,16 @@ function App() {
       });
       if (globalThis.eagle?.onPluginCreate) {
         globalThis.eagle.onPluginCreate(init);
+        // Reopening the window re-reads the settings as a queued command, behind any save still
+        // running; repeated shows while one is waiting share it.
         globalThis.eagle.onPluginShow?.(() => {
-          void runCommand(() => managerRef.current?.status(), { quiet: true }).then(() => refreshLibraries());
+          if (showRefreshQueuedRef.current) return;
+          showRefreshQueuedRef.current = true;
+          const readStatus = () => {
+            showRefreshQueuedRef.current = false;
+            return managerRef.current?.status();
+          };
+          void runCommand(readStatus, { quiet: true }).then(() => refreshLibraries());
         });
       } else {
         init();
@@ -267,12 +281,24 @@ function App() {
     }
   }
 
-  async function runCommand(command: () => Promise<PluginStatus> | PluginStatus | null | undefined, { action = null, quiet = false, savingSettings = false }: { action?: BusyAction | null; quiet?: boolean; savingSettings?: boolean } = {}) {
+  function changeBusyCount(delta: number) {
+    busyCountRef.current += delta;
+    setBusyCount(busyCountRef.current);
+  }
+
+  // The form is busy from the call, not from when the command reaches the front of the queue.
+  function runCommand(command: () => Promise<PluginStatus> | PluginStatus | null | undefined, options: { action?: BusyAction | null; quiet?: boolean; savingSettings?: boolean } = {}) {
+    changeBusyCount(1);
+    const run = commandChainRef.current.then(() => runCommandNow(command, options));
+    commandChainRef.current = run.catch(() => false);
+    return run;
+  }
+
+  async function runCommandNow(command: () => Promise<PluginStatus> | PluginStatus | null | undefined, { action = null, quiet = false, savingSettings = false }: { action?: BusyAction | null; quiet?: boolean; savingSettings?: boolean }) {
     if (!savingSettings) {
       setServerCommandError(null);
       setPanelError(null);
     }
-    setBusy(true);
     setBusyAction(action);
     try {
       const nextStatus = await command();
@@ -285,12 +311,15 @@ function App() {
       else setServerCommandError({ action, message: errorMessage(error) });
       return false;
     } finally {
-      setBusy(false);
       setBusyAction(null);
+      changeBusyCount(-1);
     }
   }
 
   async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts = userPasswordsRef.current, successMessage = "" }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string } = {}) {
+    // A save is built from the form as shown, so it may start only when no command is queued that
+    // could replace the form first (the queue is empty whenever the count is zero).
+    if (busyCountRef.current > 0) return false;
     const effectiveAuthUsers = Array.isArray(patch.authUsers)
       ? patch.authUsers.map((user) => normalizeAuthUser(user as AuthUser))
       : authUsers;
@@ -673,7 +702,7 @@ function App() {
   }
 
   async function startOrStopServer(checked: boolean) {
-    if (busy) return;
+    if (busyCountRef.current > 0) return;
     if (checked) {
       if (!confirmUnsafePublicStart()) return;
       setStartWarning(null);
