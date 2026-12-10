@@ -1071,3 +1071,21 @@ test("the CLI counts only users with a password, and its start check comes befor
     assert.match(lines.join("\n"), /Server 1: blocked: remote_requires_password/);
   }
 });
+
+test("the standalone rules use the start plan's presence rule: only spaces are padding", async () => {
+  const dir = await workspace();
+  const photos = await createLibrary(dir, "Photos");
+  const settingsPath = await writeSettings(dir, {});
+  const resolve = async (servers: unknown[]) => resolveStandaloneConfig({ settingsPath, configPath: await writeConfig(dir, { servers }) });
+  // Spaces only: off, so port 0 is fine.
+  assert.equal((await resolve([{ libraries: [photos], port: 0, externalUrl: "   " }])).servers[0].externalUrl, "   ");
+  // A tab is set (and invalid): it needs a fixed port like any address.
+  await assert.rejects(resolve([{ libraries: [photos], port: 0, externalUrl: "\t" }]), /needs a fixed port/);
+  // On the command line, a set address leaves the refusal to the start check, by its code.
+  const lines: string[] = [];
+  await assert.rejects(
+    runStandalone(["--settings", settingsPath, "--access-log", join(dir, "log.jsonl"), "--library", photos, "--external-url", "\t", "--host", "0.0.0.0"], { log: (line: string) => lines.push(line), lanAddresses: [] }),
+    /No server could start/,
+  );
+  assert.match(lines.join("\n"), /Server 1: blocked: remote_requires_password/);
+});

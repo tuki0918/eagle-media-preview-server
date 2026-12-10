@@ -1516,7 +1516,7 @@ test("plugin app restores status when a restart settings save fails", async () =
   const app = await readPluginAppSource();
 
   assert.match(app, /const previousStatus = status;/);
-  assert.match(app, /if \(!saved\) setStatus\(previousStatus\);/);
+  assert.match(app, /if \(!saved\) setStatus\(\(current\) => current\.settingsRevision === previousStatus\.settingsRevision \? previousStatus : current\);/);
 });
 
 test("plugin app resolves Windows drive paths without a leading slash", async () => {
@@ -2363,5 +2363,155 @@ test("the plugin's Auto start switch never writes back a port the standalone pan
   const saved = JSON.parse(await readFile(filePath, "utf8"));
   assert.equal(saved.port, 41600);
   assert.equal(saved.autoStart, true);
+  dom.window.close();
+});
+
+async function bundledPlugin(manager: () => unknown) {
+  const bundle = await esbuild({
+    bundle: true,
+    define: { "process.env.NODE_ENV": JSON.stringify("test") },
+    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
+    format: "iife",
+    platform: "browser",
+    write: false,
+  });
+  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", {
+    runScripts: "outside-only",
+    url: "file:///tmp/eagle-plugin/plugin/index.html",
+  } as unknown as ConstructorParameters<typeof JSDOM>[1]);
+  const pluginWindow = dom.window as unknown as Window & { eval: (source: string) => unknown; require: (id: string) => unknown };
+  pluginWindow.require = (id: string) => id === "path" ? path : { createServerManager: manager };
+  pluginWindow.eval(bundle.outputFiles[0].text);
+  const find = <T extends Element>(selector: string) => dom.window.document.querySelector(selector) as T | null;
+  const text = () => dom.window.document.body.textContent || "";
+  return { dom, find, text };
+}
+
+test("a password typed for one user is never saved to the user who replaced that row in another window", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const runtime = createRequire(import.meta.url)(new URL("runtime.cjs", generatedServiceUrl).pathname);
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-plugin-drafts-"));
+  const filePath = path.join(dir, "settings.json");
+  const aliceHash = runtime.hashPassword("alice-old");
+  const bobHash = runtime.hashPassword("bob-own");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532, authUsers: [{ username: "alice", passwordHash: aliceHash, role: "viewer" }] }));
+  const { dom, find, text } = await bundledPlugin(() => runtime.createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, activeClients: () => 0, summary: () => ({}), entries: () => [] },
+    lanAddressProvider: () => [],
+    settingsStore: runtime.createSettingsStore({ filePath }),
+  }));
+  const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]");
+  const password = () => find<HTMLInputElement>("input[autocomplete=\"new-password\"]");
+  await waitFor(() => Boolean(autoStart() && !autoStart()!.disabled && password() && !password()!.disabled), { timeoutMs: 3000 });
+  // A new password for Alice, not saved yet.
+  const valueSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+  valueSetter?.call(password(), "typed-for-alice");
+  password()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+
+  // Another window replaces Alice with Bob in the same row.
+  await runtime.createSettingsStore({ filePath }).update(() => ({ authUsers: [{ username: "bob", passwordHash: bobHash, role: "viewer" }] }), async () => null);
+
+  autoStart()!.click();
+  await waitFor(() => /Settings were changed in another window/.test(text()) && !autoStart()!.disabled, { timeoutMs: 3000 });
+  // The form shows Bob, without the password typed for Alice.
+  assert.equal(find<HTMLInputElement>("input[aria-label=\"Username for user 1\"]")?.value, "bob");
+  assert.equal(password()!.value, "");
+  autoStart()!.click();
+  await waitFor(() => autoStart()!.checked && !autoStart()!.disabled, { timeoutMs: 3000 });
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(saved.autoStart, true);
+  assert.deepEqual(saved.authUsers.map((user: { username: string; passwordHash: string }) => [user.username, user.passwordHash]), [["bob", bobHash]]);
+  dom.window.close();
+});
+
+test("a refused save keeps the form busy until the saved settings are shown, and says so when they can't be read", async () => {
+  const base = { settings: { authEnabled: false, authUsers: [], autoStart: false, host: "127.0.0.1", port: 41532 }, settingsRevision: "r1", state: "stopped", url: "" };
+  const changed = { ...base, settings: { ...base.settings, port: 41600 }, settingsRevision: "r2" };
+  let reread: () => Promise<unknown> = async () => base;
+  const { find, text, dom } = await bundledPlugin(() => ({
+    async init() { return base; },
+    async status() { return reread(); },
+    async saveSettings() { throw new Error("Settings changed on disk. Reload settings and try again."); },
+    async start() { return base; },
+    async stop() { return base; },
+  }));
+  const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]");
+  const port = () => find<HTMLInputElement>("input[aria-label=\"Port\"]");
+  await waitFor(() => Boolean(autoStart() && !autoStart()!.disabled && port()?.value === "41532"), { timeoutMs: 3000 });
+
+  // The re-read is slow: the form stays busy, with nothing claimed yet.
+  let finishRead!: (value: unknown) => void;
+  let failRead!: (error: Error) => void;
+  reread = () => new Promise((resolve, reject) => { finishRead = resolve; failRead = reject; });
+  autoStart()!.click();
+  await waitFor(() => typeof finishRead === "function", { timeoutMs: 3000 });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(autoStart()!.disabled, true);
+  assert.doesNotMatch(text(), /saved settings are shown/);
+  finishRead(changed);
+  await waitFor(() => !autoStart()!.disabled, { timeoutMs: 3000 });
+  assert.equal(port()!.value, "41600");
+  assert.match(text(), /The saved settings are shown now/);
+
+  // The re-read fails: the old form stays, and the message says the settings aren't shown.
+  reread = () => Promise.reject(new Error("disk unavailable"));
+  autoStart()!.click();
+  await waitFor(() => /reading them again failed/.test(text()) && !autoStart()!.disabled, { timeoutMs: 3000 });
+  assert.match(text(), /disk unavailable/);
+  assert.doesNotMatch(text(), /The saved settings are shown now/);
+  assert.equal(port()!.value, "41600");
+  void failRead;
+  dom.window.close();
+});
+
+test("after a block-list change the form saves normally, unless the file also changed in another window", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const runtime = createRequire(import.meta.url)(new URL("runtime.cjs", generatedServiceUrl).pathname);
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-plugin-block-"));
+  const filePath = path.join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532 }));
+  const { readFileSync } = await import("node:fs");
+  const onDisk = () => JSON.parse(readFileSync(filePath, "utf8"));
+  const { dom, find, text } = await bundledPlugin(() => runtime.createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, activeClients: () => 0, summary: () => ({}), entries: () => [] },
+    lanAddressProvider: () => [],
+    settingsStore: runtime.createSettingsStore({ filePath }),
+  }));
+  const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]");
+  const valueSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+  const block = async (address: string) => {
+    const input = find<HTMLInputElement>("input[aria-label=\"Address to block\"]")!;
+    valueSetter?.call(input, address);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const button = [...dom.window.document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === "Block") as HTMLButtonElement;
+    await waitFor(() => !button.disabled);
+    button.click();
+    await waitFor(() => onDisk().blockedAddresses?.some((entry: { address: string }) => entry.address === address), { timeoutMs: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  // Blocking asks first.
+  (dom.window as unknown as { confirm: () => boolean }).confirm = () => true;
+  await waitFor(() => Boolean(autoStart() && !autoStart()!.disabled), { timeoutMs: 3000 });
+
+  // Only the plugin's own block changed the file: the switch saves.
+  await block("192.168.1.50");
+  autoStart()!.click();
+  await waitFor(() => autoStart()!.checked && !autoStart()!.disabled, { timeoutMs: 3000 });
+  await waitFor(() => onDisk().autoStart === true, { timeoutMs: 3000 });
+
+  // Another window changed the port, then the plugin blocked another address: the form's other
+  // fields are still the old ones, so its next save is refused and the port is kept.
+  await runtime.createSettingsStore({ filePath }).update(() => ({ port: 41600 }), async () => null);
+  await block("192.168.1.51");
+  autoStart()!.click();
+  await waitFor(() => /Settings were changed in another window/.test(text()) && !autoStart()!.disabled, { timeoutMs: 3000 });
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(saved.port, 41600);
+  assert.equal(saved.autoStart, true);
+  assert.deepEqual(saved.blockedAddresses.map((entry: { address: string }) => entry.address), ["192.168.1.50", "192.168.1.51"]);
   dom.window.close();
 });

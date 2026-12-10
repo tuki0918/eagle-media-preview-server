@@ -76,6 +76,7 @@ type BusyAction = "restarting" | "starting" | "stopping";
 const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "Starting", stopping: "Stopping" });
 const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection.";
 const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
+const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Close and reopen this window to load them before saving.";
 const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
 const PUBLIC_NETWORK_WITHOUT_PASSWORD_MESSAGE = "Public Network is enabled and password protection is off. Anyone on this network may be able to access the viewer. Start the server anyway?";
 const PUBLIC_NETWORK_HTTP_WITH_PASSWORD_MESSAGE = "HTTPS is disabled, so the connection is not protected. Start the server?";
@@ -103,6 +104,8 @@ function App() {
   const [settingsExpanded, setSettingsExpanded] = useState(true);
   const [passwordDraftRevision, setPasswordDraftRevision] = useState(0);
   const userPasswordsRef = useRef<Record<string, string>>({});
+  // The saved settings the form was last filled from (status.settingsRevision names them).
+  const formBaseRef = useRef<PluginSettings | undefined>(undefined);
   const [libraries, setLibraries] = useState<LibraryList | null>(null);
   const libraryNames = useMemo(() => new Map(libraries?.items.map(({ id, name }) => [id, name])), [libraries]);
   const [accessLog, setAccessLog] = useState<AccessLogSummary | null>(null);
@@ -271,11 +274,12 @@ function App() {
     setBusyAction(action);
     try {
       const nextStatus = await command();
-      if (nextStatus) setStatus(nextStatus);
+      if (nextStatus) installStatus(nextStatus);
       if (!quiet && !savingSettings) setMessage("");
       return true;
     } catch (error) {
-      if (savingSettings) setErrorMessage(error);
+      // Inside the command, so the form stays busy until a refused save has reloaded the settings.
+      if (savingSettings) await handleSaveError(error);
       else setServerCommandError({ action, message: errorMessage(error) });
       return false;
     } finally {
@@ -349,7 +353,8 @@ function App() {
         setStatus((current) => ({ ...current, state: "stopped" }));
       }
       const saved = await runCommand(() => managerRef.current?.saveSettings(payload), { action: restarting ? "restarting" : null, quiet: true, savingSettings: true });
-      if (!saved) setStatus(previousStatus);
+      // Undo the optimistic state, unless a refused save already showed the newly saved settings.
+      if (!saved) setStatus((current) => current.settingsRevision === previousStatus.settingsRevision ? previousStatus : current);
       if (saved) {
         clearResolvedStartWarning();
         unsharedLibrariesRef.current.clear();
@@ -362,7 +367,7 @@ function App() {
     }
     try {
       const nextStatus = await managerRef.current?.saveSettings(payload);
-      if (nextStatus) setStatus(nextStatus);
+      if (nextStatus) installStatus(nextStatus);
       clearResolvedStartWarning();
       unsharedLibrariesRef.current.clear();
       if (hasUserPasswords) clearUserPasswordDrafts();
@@ -370,7 +375,7 @@ function App() {
       void refreshLibraries();
       return true;
     } catch (error) {
-      setErrorMessage(error);
+      await handleSaveError(error);
       return false;
     }
   }
@@ -407,10 +412,16 @@ function App() {
     }
   }
 
-  // Takes only the saved block list, so unsaved edits in the Settings form are kept.
+  // Takes only the saved block list, so unsaved edits in the Settings form are kept. The form then
+  // stands on the new saved revision only if nothing else changed in the file; otherwise its next
+  // save is refused and the saved settings are shown (see handleSaveError).
   function applyBlockedAddresses(nextStatus: PluginStatus) {
+    const base = formBaseRef.current;
+    const onlyBlockList = Boolean(base && nextStatus.settings && withoutBlockList(base) === withoutBlockList(nextStatus.settings));
+    if (onlyBlockList) formBaseRef.current = nextStatus.settings;
     setStatus((current) => ({
       ...current,
+      ...(onlyBlockList ? { settingsRevision: nextStatus.settingsRevision } : {}),
       settings: { ...(current.settings || {}), blockedAddresses: nextStatus.settings?.blockedAddresses || [] },
     }));
   }
@@ -557,15 +568,36 @@ function App() {
   }
 
   function setErrorMessage(error: unknown) {
-    if (/Settings changed on disk/.test(errorMessage(error))) {
-      // Show what is saved now, so the change can be made again on top of it.
-      setMessage(SETTINGS_CHANGED_MESSAGE, true);
-      void Promise.resolve(managerRef.current?.status()).then((next) => {
-        if (next) setStatus(next);
-      }).catch(() => {});
+    setMessage(errorMessage(error), true);
+  }
+
+  // A save refused because the file changed (another window saved): the saved settings replace the
+  // form before the form is usable again. If they can't be read, the form keeps its old revision, so
+  // a retry is refused again rather than saved over the other change.
+  async function handleSaveError(error: unknown) {
+    if (!/Settings changed on disk/.test(errorMessage(error))) {
+      setErrorMessage(error);
       return;
     }
-    setMessage(errorMessage(error), true);
+    try {
+      const next = await managerRef.current?.status();
+      if (!next) throw new Error("the plugin service is not available");
+      installStatus(next);
+      setMessage(SETTINGS_CHANGED_MESSAGE, true);
+    } catch (readError) {
+      setMessage(`${SETTINGS_RELOAD_FAILED_MESSAGE} ${errorMessage(readError)}`, true);
+    }
+  }
+
+  // Replaces the form with settings from the service. Password drafts and their visibility belong
+  // to the rows they were typed in (by index), so they never carry over to replaced rows: a draft
+  // for one user must not be saved as another user's password.
+  function installStatus(next: PluginStatus) {
+    formBaseRef.current = next.settings;
+    setStatus(next);
+    setPasswordVisibleByIndex({});
+    unsharedLibrariesRef.current.clear();
+    clearUserPasswordDrafts();
   }
 
   function setUserPasswordDraft(index: number, value: string) {
@@ -1059,3 +1091,9 @@ createRoot(root).render(
     <App />
   </React.StrictMode>,
 );
+
+// Settings compared without the block list, which the Activity panel saves on its own.
+function withoutBlockList(settings: PluginSettings) {
+  const { blockedAddresses: _blockedAddresses, ...rest } = settings;
+  return JSON.stringify(rest);
+}

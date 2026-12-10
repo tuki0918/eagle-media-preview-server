@@ -16,7 +16,7 @@ const { randomBytes } = require("crypto");
 const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
-const { normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 
 interface ServedLibrary {
   name: string;
@@ -113,7 +113,7 @@ function serverFrom(base: Record<string, unknown>, override: Record<string, unkn
   if (anyPort) merged.port = base.port;
   // normalizeSettings checks the port and hostname the same way the plugin does.
   const checked = normalizeSettings(withLoadableCustomDomain(merged));
-  if (externalUrl && anyPort) throw new Error(`${where}: a Tailscale address (externalUrl) needs a fixed port, not port 0`);
+  if (externalUrlIsSet(externalUrl) && anyPort) throw new Error(`${where}: a Tailscale address (externalUrl) needs a fixed port, not port 0`);
   return {
     customDomain: checked.customDomain,
     externalUrl,
@@ -188,7 +188,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   // Only a network address typed on the command line is refused without sign-in: one in a settings
   // file was chosen there (the plugin's Public Network switch writes it), and is shown as a warning.
   // With a Tailscale address the start check refuses the server with its own code instead.
-  if (cli.host && !String(cli.externalUrl ?? "").trim() && !authUsers.length && !isLoopback(cli.host) && !cli.allowAnonymousLan) {
+  if (cli.host && !externalUrlIsSet(cli.externalUrl) && !authUsers.length && !isLoopback(cli.host) && !cli.allowAnonymousLan) {
     throw new Error(
       `Listening on ${cli.host} would let anyone on the network browse without signing in. ` +
       "Turn on password protection in the plugin (settings.json), or pass --allow-anonymous-lan.",
@@ -234,7 +234,7 @@ function checkExternalUrls(servers: ServerPlan[], settingsExternalUrl: string, s
   const seen: Array<{ authority: string; host: string; where: string }> = [];
   const parse = (value: string) => {
     try {
-      return value.trim() ? normalizeExternalUrl(value) : null;
+      return externalUrlIsSet(value) ? normalizeExternalUrl(value) : null;
     } catch {
       return null;
     }

@@ -266,3 +266,67 @@ test("the viewer's own refusal is reported with its code, not as an error", asyn
   });
   assertBlocked(await manager.start(), "remote_requires_password");
 });
+
+test("an address of only control characters is set and invalid, not off; only spaces are padding", () => {
+  for (const externalUrl of ["\t", "\n", "  \r", "\u000b", " \u0000 "]) {
+    assert.equal(codeFor({ externalUrl }), "remote_url_invalid", JSON.stringify(externalUrl));
+    // The password code still comes first.
+    assert.equal(codeFor({ externalUrl, hasUsers: false }), "remote_requires_password", JSON.stringify(externalUrl));
+  }
+  for (const externalUrl of ["", " ", "   ", null, undefined]) assert.equal(codeFor({ externalUrl }), null, JSON.stringify(externalUrl));
+});
+
+test("Stop during a start that hasn't listened yet waits for it, and no listener is left open", async () => {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const dir = await mkdtemp(join(tmpdir(), "emps-overlap-"));
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port, host: "127.0.0.1" }));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let entered!: () => void;
+  const reachedStart = new Promise<void>((resolve) => { entered = resolve; });
+  let created = 0;
+  const manager = createServerManager({
+    accessLog: { load: async () => {}, record() {}, flush: async () => {}, touch() {}, activeClients: () => 0, filePath: join(dir, "log.jsonl") },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+    // The real viewer, paused just before it opens its listener.
+    viewerServerFactory(options: Record<string, unknown>) {
+      created += 1;
+      const real = createViewerServer(options);
+      return {
+        async start() { entered(); await gate; await real.start(); },
+        stop: () => real.stop(),
+        status: () => real.status(),
+      };
+    },
+  });
+  const starting = manager.start();
+  await reachedStart;
+  const secondStart = manager.start();
+  const stopping = manager.stop();
+  release();
+  assert.equal((await starting).state, "running");
+  // The second Start, asked while the first was under way, found it running: one viewer only.
+  assert.equal((await secondStart).state, "running");
+  assert.equal(created, 1);
+  assert.equal((await stopping).state, "stopped");
+  // Once Stop has returned, nothing answers on the port.
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/auth/status`));
+  assert.equal((await manager.status()).state, "stopped");
+});
+
+test("a save that restarts the server waits for a start under way, then restarts on the saved settings", async () => {
+  const harness = await pluginHarness(VALID_REMOTE);
+  const starting = harness.manager.start();
+  const saving = harness.manager.saveSettings({ sessionDurationDays: 3 });
+  assert.equal((await starting).state, "running");
+  const saved = await saving;
+  assert.equal(saved.state, "running");
+  // Started, then restarted for the new session length: two viewers, the last with the new value.
+  assert.equal(harness.created.length, 2);
+  assert.equal(harness.created[1].sessionMaxAgeSeconds, 3 * 24 * 60 * 60);
+});

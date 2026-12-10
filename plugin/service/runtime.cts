@@ -861,6 +861,74 @@ function createServerManager({
     });
   }
 
+  // Starts and stops run one at a time, in the order asked (Start, Stop, restart, a save that
+  // restarts). A Stop asked while a start is under way runs after it, so once Stop returns no
+  // listener from an earlier start is open, and none can open later.
+  let lifecycleChain: Promise<unknown> = Promise.resolve();
+  function lifecycle<T>(task: () => Promise<T>) {
+    const run = lifecycleChain.then(() => task());
+    lifecycleChain = run.catch(() => {});
+    return run;
+  }
+
+  async function startNow() {
+    const settings = await settingsStore.load();
+    if (viewer?.status().state === "running") return snapshot(settings);
+    // A viewer that failed to start was built from older settings; it is never started again.
+    await discardViewer();
+    // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
+    // read, before anything is created, and the viewer is built from those same settings.
+    const block = startBlockFor(settings);
+    if (block) return refuse(block, settings);
+    // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
+    // doesn't hold up the start.
+    await settingsStore.ensureEpoch?.().catch(() => {});
+    let attempt: ManagedViewer | null = null;
+    try {
+      attempt = await createViewer(settings);
+      await attempt.start();
+      // Kept only once it listens, so a failed attempt is never reused by the next start.
+      viewer = attempt;
+      blocked = null;
+      stateOverride = "running";
+      lastError = "";
+      logSystemEvent("server_start");
+      logOpenLibrary(attempt);
+    } catch (error) {
+      await attempt?.stop().catch(() => {});
+      // The viewer's own check on what it was given (design §4.6) refuses with the same code.
+      if (error instanceof StartBlockedError) {
+        const { code, fix } = error as StartBlock;
+        return refuse({ code, fix }, settings);
+      }
+      blocked = null;
+      stateOverride = "error";
+      lastError = errorMessage(error);
+      logSystemEvent("server_start_failed", { path: lastError });
+    }
+    return snapshot(settings);
+  }
+
+  async function stopNow() {
+    if (viewer) {
+      // A failed close must not leave the old viewer behind, or the next start would reuse it.
+      const stopping = viewer;
+      viewer = null;
+      try {
+        await stopping.stop();
+      } finally {
+        stateOverride = "stopped";
+        logSystemEvent("server_stop");
+        // Eagle may be closing the plugin; the batched write might not get another chance.
+        await accessLog.flush();
+      }
+    }
+    stateOverride = "stopped";
+    lastError = "";
+    blocked = null;
+    return snapshot();
+  }
+
   function refuse(block: StartBlock, settings: PluginSettings) {
     blocked = block;
     stateOverride = "blocked";
@@ -902,78 +970,23 @@ function createServerManager({
     async init() {
       await accessLog.load();
       const settings = await settingsStore.load();
-      if (settings.autoStart) return this.start();
+      if (settings.autoStart) return lifecycle(startNow);
       return snapshot(settings);
     },
 
-    async start() {
-      const settings = await settingsStore.load();
-      if (viewer?.status().state === "running") return snapshot(settings);
-      // A viewer that failed to start was built from older settings; it is never started again.
-      await discardViewer();
-      // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
-      // read, before anything is created, and the viewer is built from those same settings.
-      const block = startBlockFor(settings);
-      if (block) return refuse(block, settings);
-      // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
-      // doesn't hold up the start.
-      await settingsStore.ensureEpoch?.().catch(() => {});
-      let attempt: ManagedViewer | null = null;
-      try {
-        attempt = await createViewer(settings);
-        await attempt.start();
-        // Kept only once it listens, so a failed attempt is never reused by the next start.
-        viewer = attempt;
-        blocked = null;
-        stateOverride = "running";
-        lastError = "";
-        logSystemEvent("server_start");
-        logOpenLibrary(attempt);
-      } catch (error) {
-        await attempt?.stop().catch(() => {});
-        // The viewer's own check on what it was given (design §4.6) refuses with the same code.
-        if (error instanceof StartBlockedError) {
-          const { code, fix } = error as StartBlock;
-          return refuse({ code, fix }, settings);
-        }
-        blocked = null;
-        stateOverride = "error";
-        lastError = errorMessage(error);
-        logSystemEvent("server_start_failed", { path: lastError });
-      }
-      return snapshot(settings);
-    },
+    start: () => lifecycle(startNow),
 
-    async stop() {
-      if (viewer) {
-        // A failed close must not leave the old viewer behind, or the next start would reuse it.
-        const stopping = viewer;
-        viewer = null;
-        try {
-          await stopping.stop();
-        } finally {
-          stateOverride = "stopped";
-          logSystemEvent("server_stop");
-          // Eagle may be closing the plugin; the batched write might not get another chance.
-          await accessLog.flush();
-        }
-      }
-      stateOverride = "stopped";
-      lastError = "";
-      blocked = null;
-      return snapshot();
-    },
+    stop: () => lifecycle(stopNow),
 
-    async restart() {
-      await this.stop();
-      return this.start();
-    },
+    restart: () => lifecycle(async () => {
+      await stopNow();
+      return startNow();
+    }),
 
     // `revision` is the settingsRevision of the snapshot the form was filled from: the form sends
     // every field, so it is saved only onto the file it was read from (design §4.4).
     saveSettings({ revision, ...input }: SettingsInput & { revision?: unknown }) {
       return queueSettingsChange(async () => {
-        const wasRunning = viewer?.status().state === "running";
         let current: PluginSettings | null = null;
         const settings = await settingsStore.save((before) => {
           current = before;
@@ -982,17 +995,21 @@ function createServerManager({
         if (!current) throw new Error("The settings store didn't report the settings it changed");
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
-        const restartRequired = serverRestartSettingsChanged(current, settings);
-        if (viewer && restartRequired) {
-          await this.stop();
-          if (wasRunning) return this.start();
-        } else if (restartRequired && stateOverride !== "stopped") {
-          // A failed or refused start was about the old settings; the next start checks the new ones.
-          stateOverride = "stopped";
-          lastError = "";
-          blocked = null;
-        }
-        return snapshot(settings);
+        if (!serverRestartSettingsChanged(current, settings)) return snapshot(settings);
+        // After any start or stop already under way, so it sees the server as that leaves it.
+        return lifecycle(async () => {
+          if (viewer) {
+            const wasRunning = viewer.status().state === "running";
+            await stopNow();
+            if (wasRunning) return startNow();
+          } else if (stateOverride !== "stopped") {
+            // A failed or refused start was about the old settings; the next start checks the new ones.
+            stateOverride = "stopped";
+            lastError = "";
+            blocked = null;
+          }
+          return snapshot(settings);
+        });
       });
     },
 

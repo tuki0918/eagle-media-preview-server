@@ -19,11 +19,26 @@ interface ExternalUrl {
 
 class ExternalUrlError extends Error {}
 
+// Only ASCII spaces around the address are padding. Anything else (a tab, a newline) is part of the
+// value, so an address of only such characters is set, and invalid, rather than off.
+function withoutPadding(value: string) {
+  return value.replace(/^ +| +$/g, "");
+}
+
+/**
+ * Whether remote access is configured: the one presence rule for every check (the start plan, the
+ * CLI and standalone.json rules). A set but invalid value is refused by the start check.
+ */
+function externalUrlIsSet(value: unknown): boolean {
+  if (value == null) return false;
+  return withoutPadding(typeof value === "string" ? value : String(value)) !== "";
+}
+
 function normalizeExternalUrl(value: unknown): ExternalUrl {
   const typed = typeof value === "string" ? value : "";
   // Controls are refused anywhere, the ends included; only ordinary spaces around it are padding.
   if (/[\x00-\x1f\x7f]/.test(typed)) throw new ExternalUrlError("The address can't contain control characters");
-  const raw = typed.replace(/^ +| +$/g, "");
+  const raw = withoutPadding(typed);
   if (!raw) throw new ExternalUrlError("Enter the Tailscale HTTPS address");
   if (/[ \\]/.test(raw)) throw new ExternalUrlError("The address can't contain spaces or \\");
   const match = /^https:\/\/([^/?#]*)\/?$/i.exec(raw);
@@ -61,6 +76,6 @@ function canonicalHost(rawHost: string) {
   return host;
 }
 
-module.exports = { ExternalUrlError, normalizeExternalUrl };
+module.exports = { ExternalUrlError, externalUrlIsSet, normalizeExternalUrl };
 
 export type { ExternalAuthority, ExternalUrl };

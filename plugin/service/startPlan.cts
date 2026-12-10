@@ -1,4 +1,4 @@
-const { normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 
 import type { ExternalUrl } from "./externalUrl.cjs";
 
@@ -50,7 +50,7 @@ function planServer({ externalUrl, host, httpsEnabled, hasUsers }: {
 }): Readonly<ServerPlan> {
   const externalUrlRaw = typeof externalUrl === "string" ? externalUrl : externalUrl == null ? "" : String(externalUrl);
   let parsed: ExternalUrl | null = null;
-  if (externalUrlRaw.trim()) {
+  if (externalUrlIsSet(externalUrlRaw)) {
     try {
       parsed = normalizeExternalUrl(externalUrlRaw);
     } catch {
@@ -61,7 +61,7 @@ function planServer({ externalUrl, host, httpsEnabled, hasUsers }: {
 }
 
 function startBlock(plan: Readonly<ServerPlan>): StartBlock | null {
-  if (!plan.externalUrlRaw.trim()) return null;
+  if (!externalUrlIsSet(plan.externalUrlRaw)) return null;
   const block = (code: StartBlockCode) => ({ code, fix: FIXES[code] });
   if (!plan.hasUsers) return block("remote_requires_password");
   if (!plan.externalUrl) return block("remote_url_invalid");
