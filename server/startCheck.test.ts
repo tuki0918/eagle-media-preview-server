@@ -330,3 +330,63 @@ test("a save that restarts the server waits for a start under way, then restarts
   assert.equal(harness.created.length, 2);
   assert.equal(harness.created[1].sessionMaxAgeSeconds, 3 * 24 * 60 * 60);
 });
+
+test("Stop called while init() is still reading, before Auto start, leaves no listener", async () => {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const dir = await mkdtemp(join(tmpdir(), "emps-init-stop-"));
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port, host: "127.0.0.1", autoStart: true }));
+  let release!: () => void;
+  const logRead = new Promise<void>((resolve) => { release = resolve; });
+  const manager = createServerManager({
+    // The access log is still being read when Stop is called.
+    accessLog: { load: () => logRead, record() {}, flush: async () => {}, touch() {}, activeClients: () => 0, filePath: join(dir, "log.jsonl") },
+    lanAddressProvider: () => [],
+    settingsStore: createSettingsStore({ filePath }),
+  });
+  const init = manager.init();
+  const stopping = manager.stop();
+  release();
+  assert.equal((await init).state, "running");
+  assert.equal((await stopping).state, "stopped");
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/auth/status`));
+});
+
+test("a block or unblock saved while a start is held reaches the listener that start opens", async () => {
+  for (const unblocking of [false, true]) {
+    const harness = await pluginHarness(unblocking ? { blockedAddresses: [{ address: "192.168.1.50", addedAt: 1 }] } : {});
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const live: string[][] = [];
+    const manager = createServerManager({
+      accessLog: { load: async () => {}, record() {}, flush: async () => {}, filePath: `${harness.filePath}.log` },
+      lanAddressProvider: () => [],
+      settingsStore: createSettingsStore({ filePath: harness.filePath }),
+      viewerServerFactory(options: { blockedAddresses: Array<{ address: string }> }) {
+        live.push(options.blockedAddresses.map((entry) => entry.address));
+        let state = "stopped";
+        return {
+          async start() { await gate; state = "running"; },
+          async stop() { state = "stopped"; },
+          setBlockedAddresses(list: Array<{ address: string }>) { live.push(list.map((entry) => entry.address)); },
+          status: () => ({ state, host: "127.0.0.1", port: 41999 }),
+        };
+      },
+    });
+    const starting = manager.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const change = unblocking ? manager.unblockAddress("192.168.1.50") : manager.blockAddress("192.168.1.50");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await starting;
+    const saved = await change;
+    const committed = saved.settings.blockedAddresses.map((entry: { address: string }) => entry.address);
+    assert.deepEqual(committed, unblocking ? [] : ["192.168.1.50"]);
+    // What the listener enforces last is what was committed.
+    assert.deepEqual(live[live.length - 1], committed, unblocking ? "unblock" : "block");
+    await manager.stop();
+  }
+});

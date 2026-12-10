@@ -2,7 +2,7 @@ import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -965,7 +965,7 @@ async function startPanel(settings: Record<string, unknown>) {
     const { revision } = await get("/api/settings");
     return post("/api/settings/switch", { revision, field, checked, allowAnonymousLan: true });
   };
-  return { edit, port, post, power, running, settingsPath, toggle };
+  return { edit, get, port, post, power, running, settingsPath, toggle };
 }
 
 const PANEL_VALID = { externalUrl: REMOTE_URL, authEnabled: true, authUsers: REMOTE_USERS, host: "127.0.0.1" };
@@ -1089,3 +1089,61 @@ test("the standalone rules use the start plan's presence rule: only spaces are p
   );
   assert.match(lines.join("\n"), /Server 1: blocked: remote_requires_password/);
 });
+
+test("standalone panel: random interleavings of power, switch saves and block changes keep the listener invariants", async () => {
+  const panel = await startPanel({ authEnabled: false, host: "127.0.0.1" });
+  let state = 0x9e3779b9;
+  const next = () => {
+    state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
+  const listening = () => new Promise<boolean>((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port: panel.port });
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => resolve(false));
+  });
+  const addresses = ["192.168.1.10", "192.168.1.11", "10.0.0.5"];
+  try {
+    for (let round = 0; round < 12; round += 1) {
+      const calls: Array<Promise<unknown>> = [];
+      const failures: string[] = [];
+      let expectRunning: boolean | null = null;
+      const history: string[] = [];
+      for (let index = 0; index < 6; index += 1) {
+        const pick = Math.floor(next() * 5);
+        if (pick <= 1) {
+          const on = pick === 0;
+          expectRunning = on;
+          history.push(on ? "on" : "off");
+          calls.push(panel.power(on));
+        } else if (pick === 2) {
+          history.push("autoStart");
+          // A switch save may be refused when another save changed the file first; that is fine.
+          calls.push(panel.toggle("autoStart", next() < 0.5).then((response) => {
+            if (response.status !== 200 && response.status !== 409) failures.push(`autoStart: ${response.status}`);
+          }));
+        } else {
+          const address = addresses[Math.floor(next() * addresses.length)];
+          const blocking = pick === 3;
+          history.push(`${blocking ? "block" : "unblock"} ${address}`);
+          calls.push(panel.post(`/api/settings/${blocking ? "block" : "unblock"}`, { address }).then((response) => {
+            if (response.status !== 200) failures.push(`${blocking ? "block" : "unblock"}: ${response.status}`);
+          }));
+        }
+        if (next() < 0.5) await new Promise((resolve) => setTimeout(resolve, Math.floor(next() * 5)));
+      }
+      await Promise.all(calls);
+      const label = `round ${round}: ${history.join(", ")}`;
+      assert.deepEqual(failures, [], label);
+      const snapshot = await panel.get("/api/status");
+      if (expectRunning !== null) {
+        assert.equal(snapshot.servers[0].state === "running", expectRunning, label);
+        assert.equal(await listening(), expectRunning, label);
+      }
+      const saved = JSON.parse(await readFile(panel.settingsPath, "utf8"));
+      assert.deepEqual(snapshot.blockedAddresses.map((entry: { address: string }) => entry.address), (saved.blockedAddresses || []).map((entry: { address: string }) => entry.address), label);
+    }
+  } finally {
+    await panel.running.stop();
+  }
+}, 60_000);

@@ -156,7 +156,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(app, /successMessage = ""/);
   assert.match(app, /if \(saved && hasUserPasswords\) clearUserPasswordDrafts\(\);/);
   assert.match(app, /if \(saved\) setMessage\(successMessage\);/);
-  assert.match(app, /if \(hasUserPasswords\) clearUserPasswordDrafts\(\);/);
+  assert.match(app, /if \(saved && hasUserPasswords\) clearUserPasswordDrafts\(\);/);
   assert.match(app, /if \(!forceSave && !hasUserPasswords && !settingsPayloadChanged\(settings, payload\)\)/);
   assert.match(app, /const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection\.";/);
   assert.match(app, /const nextAuthEnabled = Boolean\(patch\.authEnabled \?\? authEnabled\);/);
@@ -1516,7 +1516,7 @@ test("plugin app restores status when a restart settings save fails", async () =
   const app = await readPluginAppSource();
 
   assert.match(app, /const previousStatus = status;/);
-  assert.match(app, /if \(!saved\) setStatus\(\(current\) => current\.settingsRevision === previousStatus\.settingsRevision \? previousStatus : current\);/);
+  assert.match(app, /if \(!saved && installCountRef\.current === installsBefore\) setStatus\(previousStatus\);/);
 });
 
 test("plugin app resolves Windows drive paths without a leading slash", async () => {
@@ -2513,5 +2513,163 @@ test("after a block-list change the form saves normally, unless the file also ch
   assert.equal(saved.port, 41600);
   assert.equal(saved.autoStart, true);
   assert.deepEqual(saved.blockedAddresses.map((entry: { address: string }) => entry.address), ["192.168.1.50", "192.168.1.51"]);
+  dom.window.close();
+});
+
+// A fake manager whose saved settings, save results and re-reads the test controls.
+function controlledManager(initial: { port: number }) {
+  let revision = 1;
+  let saved = { port: initial.port };
+  const snapshot = (settings = saved, rev = revision) => ({
+    settings: { authEnabled: false, authUsers: [{ username: "alice", role: "viewer", hasPassword: true }], autoStart: false, host: "127.0.0.1", port: settings.port },
+    settingsRevision: `r${rev}`,
+    state: "stopped",
+    url: "",
+  });
+  const control = {
+    conflict: false,
+    reread: null as null | Promise<unknown>,
+    starts: 0,
+    log: [] as string[],
+    saveGate: null as null | Promise<unknown>,
+    snapshot,
+    setSaved(port: number) { saved = { port }; revision += 1; },
+  };
+  const manager = {
+    async init() { return snapshot(); },
+    async status() { control.log.push("status"); return control.reread ?? snapshot(); },
+    async saveSettings(payload: { port?: number }) {
+      control.log.push(`save ${payload.port} conflict=${control.conflict}`);
+      if (control.saveGate) await control.saveGate;
+      if (control.conflict) throw new Error("Settings changed on disk. Reload settings and try again.");
+      control.setSaved(Number(payload.port ?? saved.port));
+      return snapshot();
+    },
+    async start() { control.starts += 1; return snapshot(); },
+    async stop() { return snapshot(); },
+  };
+  return { control, manager };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, reject, resolve };
+}
+
+test("conflict recovery: the save before Start keeps the form busy, and a re-read with the same revision still replaces the draft", async () => {
+  const { control, manager } = controlledManager({ port: 41532 });
+  const { dom, find, text } = await bundledPlugin(() => manager);
+  const port = () => find<HTMLInputElement>("input[aria-label=\"Port\"]")!;
+  const power = () => find<HTMLInputElement>("label[aria-label=\"Start or stop server\"] input")!;
+  const password = () => find<HTMLInputElement>("input[autocomplete=\"new-password\"]")!;
+  const setValue = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  await waitFor(() => Boolean(find("input[aria-label=\"Port\"]") && !port().disabled), { timeoutMs: 3000 });
+
+  // Start with an unsaved password: the save before Start is refused, and its re-read is slow.
+  setValue(password(), "new-secret");
+  control.conflict = true;
+  const read = deferred<unknown>();
+  control.reread = read.promise;
+  power().click();
+  await waitFor(() => port().disabled, { timeoutMs: 3000 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(port().disabled, true);
+  assert.equal(power().disabled, true);
+  control.setSaved(41600);
+  read.resolve(control.snapshot());
+  await waitFor(() => !port().disabled, { timeoutMs: 3000 });
+  assert.equal(port().value, "41600");
+  assert.equal(control.starts, 0);
+
+  // A draft port; the save is refused, and the re-read finds the file as it was (same revision).
+  setValue(port(), "41750");
+  const sameRead = deferred<unknown>();
+  control.reread = sameRead.promise;
+  find<HTMLFormElement>("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  await waitFor(() => port().disabled, { timeoutMs: 3000 });
+  sameRead.resolve(control.snapshot());
+  await waitFor(() => !port().disabled, { timeoutMs: 3000 });
+  assert.match(text(), /The saved settings are shown now/);
+  assert.equal(port().value, "41600");
+  dom.window.close();
+});
+
+test("plugin form: random save actions and re-read outcomes never leave a replaced form editable or showing a discarded draft", async () => {
+  const { control, manager } = controlledManager({ port: 41532 });
+  const { dom, find, text } = await bundledPlugin(() => manager);
+  const port = () => find<HTMLInputElement>("input[aria-label=\"Port\"]")!;
+  const autoStart = () => find<HTMLInputElement>("input[aria-label=\"Auto start\"]")!;
+  const power = () => find<HTMLInputElement>("label[aria-label=\"Start or stop server\"] input")!;
+  const password = () => find<HTMLInputElement>("input[autocomplete=\"new-password\"]")!;
+  const setValue = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  const editable = () => !port().disabled && !autoStart().disabled && !power().disabled;
+  await waitFor(() => Boolean(find("input[aria-label=\"Port\"]") && editable()), { timeoutMs: 3000 });
+  let state = 0x2545f491;
+  const next = () => {
+    state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
+  const history: string[] = [];
+  for (let step = 0; step < 24; step += 1) {
+    const action = (["switch", "form", "power"] as const)[Math.floor(next() * 3)];
+    const outcome = (["saved", "same", "changed", "failed"] as const)[Math.floor(next() * 4)];
+    const draft = 42000 + step;
+    const label = `step ${step}: ${action}, ${outcome}`;
+    history.push(label);
+    setValue(port(), String(draft));
+    // A password draft makes the save before Start happen at all.
+    if (action === "power") setValue(password(), `secret-${step}`);
+    const before = Number(control.snapshot().settings.port);
+    control.conflict = outcome !== "saved";
+    const read = deferred<unknown>();
+    control.reread = read.promise;
+    const save = deferred<unknown>();
+    control.saveGate = save.promise;
+    const startsBefore = control.starts;
+    const savesBefore = control.log.filter((entry) => entry.startsWith("save")).length;
+    const saveCalled = () => control.log.filter((entry) => entry.startsWith("save")).length > savesBefore;
+    if (action === "switch") autoStart().click();
+    else if (action === "form") find<HTMLFormElement>("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    else power().click();
+
+    await waitFor(saveCalled, { timeoutMs: 3000 }).catch(() => assert.fail(`${label}: no save (${history.join("; ")})`));
+    // Nothing is editable while the save is under way.
+    assert.equal(editable(), false, `${label}: editable during the save`);
+    save.resolve(null);
+    if (outcome === "saved") {
+      await waitFor(() => editable(), { timeoutMs: 3000 });
+      assert.equal(port().value, String(draft), `${label}: saved draft not shown`);
+      continue;
+    }
+    // Refused: nothing is editable until the re-read is done.
+    await waitFor(() => control.log[control.log.length - 1] === "status", { timeoutMs: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, Math.floor(next() * 20)));
+    assert.equal(editable(), false, `${label}: editable during the re-read (${history.join("; ")}) port=${port().disabled} auto=${autoStart().disabled} power=${power().disabled}`);
+    if (outcome === "failed") {
+      read.reject(new Error("disk unavailable"));
+      await waitFor(() => editable(), { timeoutMs: 3000 });
+      assert.match(text(), /reading them again failed/, label);
+      assert.doesNotMatch(text(), /The saved settings are shown now/, label);
+      // The user's own draft stays on the old settings; a retry is refused again.
+      assert.equal(port().value, String(draft), label);
+      setValue(port(), String(before));
+    } else {
+      if (outcome === "changed") control.setSaved(43000 + step);
+      const shown = Number(control.snapshot().settings.port);
+      read.resolve(control.snapshot());
+      await waitFor(() => editable(), { timeoutMs: 3000 });
+      assert.equal(port().value, String(shown), `${label}: the form shows ${port().value}, saved is ${shown}`);
+      assert.match(text(), /The saved settings are shown now/, label);
+    }
+    assert.equal(control.starts, startsBefore, `${label}: started after a refused save`);
+  }
   dom.window.close();
 });

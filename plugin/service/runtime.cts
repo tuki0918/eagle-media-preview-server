@@ -835,17 +835,24 @@ function createServerManager({
       .catch(() => {});
   }
 
-  // Settings saves and block-list changes each read the settings, change them and save them; one
-  // at a time, so two quick changes don't both start from the same settings and drop one.
-  let settingsChain: Promise<unknown> = Promise.resolve();
-  function queueSettingsChange<T>(task: () => Promise<T>) {
-    const run = settingsChain.then(task);
-    settingsChain = run.catch(() => {});
+  // One queue for everything that writes the settings or starts, stops or changes the listener:
+  // init (Auto start), Start, Stop, restart, settings saves (and their restart), block and unblock,
+  // and library changes. Each takes its place in the order called, before its first await, and
+  // runs alone, so:
+  // - once Stop returns, no listener from an earlier operation is open, and none opens later;
+  // - the running listener always has the block list and settings last committed here, because a
+  //   block saved before a start is read by that start, and one saved after it finds the viewer;
+  // - two saves never start from the same settings.
+  // Tasks call the internal steps (startNow, stopNow) directly, never the queued entry points.
+  let operationChain: Promise<unknown> = Promise.resolve();
+  function serialized<T>(task: () => Promise<T>) {
+    const run = operationChain.then(() => task());
+    operationChain = run.catch(() => {});
     return run;
   }
 
   function updateBlockedAddresses(event: string, address: string, change: (current: BlockedAddress[]) => BlockedAddress[] | null) {
-    return queueSettingsChange(async () => {
+    return serialized(async () => {
       // Computed from the list in the file under the settings lock, so a block saved by another
       // window in the meantime is kept.
       let changed = false;
@@ -859,16 +866,6 @@ function createServerManager({
       logSystemEvent(event, { path: address });
       return snapshot(settings);
     });
-  }
-
-  // Starts and stops run one at a time, in the order asked (Start, Stop, restart, a save that
-  // restarts). A Stop asked while a start is under way runs after it, so once Stop returns no
-  // listener from an earlier start is open, and none can open later.
-  let lifecycleChain: Promise<unknown> = Promise.resolve();
-  function lifecycle<T>(task: () => Promise<T>) {
-    const run = lifecycleChain.then(() => task());
-    lifecycleChain = run.catch(() => {});
-    return run;
   }
 
   async function startNow() {
@@ -967,18 +964,20 @@ function createServerManager({
   }
 
   return {
-    async init() {
+    // Its place is taken before anything is read, so a Stop called after init() runs after its
+    // Auto start.
+    init: () => serialized(async () => {
       await accessLog.load();
       const settings = await settingsStore.load();
-      if (settings.autoStart) return lifecycle(startNow);
+      if (settings.autoStart) return startNow();
       return snapshot(settings);
-    },
+    }),
 
-    start: () => lifecycle(startNow),
+    start: () => serialized(startNow),
 
-    stop: () => lifecycle(stopNow),
+    stop: () => serialized(stopNow),
 
-    restart: () => lifecycle(async () => {
+    restart: () => serialized(async () => {
       await stopNow();
       return startNow();
     }),
@@ -986,7 +985,7 @@ function createServerManager({
     // `revision` is the settingsRevision of the snapshot the form was filled from: the form sends
     // every field, so it is saved only onto the file it was read from (design §4.4).
     saveSettings({ revision, ...input }: SettingsInput & { revision?: unknown }) {
-      return queueSettingsChange(async () => {
+      return serialized(async () => {
         let current: PluginSettings | null = null;
         const settings = await settingsStore.save((before) => {
           current = before;
@@ -996,29 +995,27 @@ function createServerManager({
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
         if (!serverRestartSettingsChanged(current, settings)) return snapshot(settings);
-        // After any start or stop already under way, so it sees the server as that leaves it.
-        return lifecycle(async () => {
-          if (viewer) {
-            const wasRunning = viewer.status().state === "running";
-            await stopNow();
-            if (wasRunning) return startNow();
-          } else if (stateOverride !== "stopped") {
-            // A failed or refused start was about the old settings; the next start checks the new ones.
-            stateOverride = "stopped";
-            lastError = "";
-            blocked = null;
-          }
-          return snapshot(settings);
-        });
+        if (viewer) {
+          const wasRunning = viewer.status().state === "running";
+          await stopNow();
+          if (wasRunning) return startNow();
+        } else if (stateOverride !== "stopped") {
+          // A failed or refused start was about the old settings; the next start checks the new ones.
+          stateOverride = "stopped";
+          lastError = "";
+          blocked = null;
+        }
+        return snapshot(settings);
       });
     },
 
     // Logged with or without the server running; the settings hold the secret behind the library id.
-    async libraryChanged(libraryPath = "") {
+    // Queued like a start, so a viewer that is starting hears of the switch once it runs.
+    libraryChanged: (libraryPath = "") => serialized(async () => {
       viewer?.notifyLibraryChanged?.();
       const settings = await settingsStore.load().catch(() => null);
       logSystemEvent("library_changed", { libraryId: settings ? libraryIdFor(libraryPath, settings.sessionSecret) : "" });
-    },
+    }),
 
     // Asks Eagle to open another library. Eagle reports the switch through onLibraryChanged, which
     // updates the viewer, the log, and the panel the same as a switch made in Eagle itself.

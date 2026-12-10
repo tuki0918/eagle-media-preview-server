@@ -106,6 +106,8 @@ function App() {
   const userPasswordsRef = useRef<Record<string, string>>({});
   // The saved settings the form was last filled from (status.settingsRevision names them).
   const formBaseRef = useRef<PluginSettings | undefined>(undefined);
+  // How many times the service's settings have replaced the form (see installStatus).
+  const installCountRef = useRef(0);
   const [libraries, setLibraries] = useState<LibraryList | null>(null);
   const libraryNames = useMemo(() => new Map(libraries?.items.map(({ id, name }) => [id, name])), [libraries]);
   const [accessLog, setAccessLog] = useState<AccessLogSummary | null>(null);
@@ -346,38 +348,28 @@ function App() {
       });
     }
 
-    if (restartRunning) {
-      const previousStatus = status;
-      const restarting = willRestartServer(status, payload);
-      if (restarting) {
-        setStatus((current) => ({ ...current, state: "stopped" }));
-      }
-      const saved = await runCommand(() => managerRef.current?.saveSettings(payload), { action: restarting ? "restarting" : null, quiet: true, savingSettings: true });
-      // Undo the optimistic state, unless a refused save already showed the newly saved settings.
-      if (!saved) setStatus((current) => current.settingsRevision === previousStatus.settingsRevision ? previousStatus : current);
-      if (saved) {
-        clearResolvedStartWarning();
-        unsharedLibrariesRef.current.clear();
-      }
-      if (saved && hasUserPasswords) clearUserPasswordDrafts();
-      if (saved) setMessage(successMessage);
-      // The status badges follow the saved settings, so refresh them after every save.
-      if (saved) void refreshLibraries();
-      return saved;
+    // Every save, including the one before a Start, runs as a command: the form is busy until the
+    // save and any re-read of the saved settings are done, so it is never editable on settings
+    // that are being replaced.
+    const previousStatus = status;
+    const restarting = restartRunning && willRestartServer(status, payload);
+    if (restarting) {
+      setStatus((current) => ({ ...current, state: "stopped" }));
     }
-    try {
-      const nextStatus = await managerRef.current?.saveSettings(payload);
-      if (nextStatus) installStatus(nextStatus);
+    const installsBefore = installCountRef.current;
+    const saved = await runCommand(() => managerRef.current?.saveSettings(payload), { action: restarting ? "restarting" : null, quiet: true, savingSettings: true });
+    // Undo the optimistic state, unless the settings were installed again meanwhile (a refused
+    // save shows the saved settings, which may even have the same revision as before).
+    if (!saved && installCountRef.current === installsBefore) setStatus(previousStatus);
+    if (saved) {
       clearResolvedStartWarning();
       unsharedLibrariesRef.current.clear();
-      if (hasUserPasswords) clearUserPasswordDrafts();
-      setMessage(successMessage);
-      void refreshLibraries();
-      return true;
-    } catch (error) {
-      await handleSaveError(error);
-      return false;
     }
+    if (saved && hasUserPasswords) clearUserPasswordDrafts();
+    if (saved) setMessage(successMessage);
+    // The status badges follow the saved settings, so refresh them after every save.
+    if (saved) void refreshLibraries();
+    return saved;
   }
 
   async function refreshLibraries({ reportErrors = false } = {}) {
@@ -593,6 +585,7 @@ function App() {
   // to the rows they were typed in (by index), so they never carry over to replaced rows: a draft
   // for one user must not be saved as another user's password.
   function installStatus(next: PluginStatus) {
+    installCountRef.current += 1;
     formBaseRef.current = next.settings;
     setStatus(next);
     setPasswordVisibleByIndex({});
