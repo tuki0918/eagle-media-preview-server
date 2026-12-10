@@ -5,7 +5,7 @@ import { get as httpGet } from "node:http";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 
 const require = createRequire(import.meta.url);
 const { parseArgs, renderTable, runLogs, runStandalone } = require("../dist/.generated/plugin-service/standalone.cjs");
@@ -488,6 +488,9 @@ test("the management panel saves shared settings, preserves editable drafts and 
     assert.equal((await post("/api/settings/unblock", { address })).status, 200);
     assert.equal((await direct()).status, 200);
 
+    // That a block reaches the running viewer is checked through a LAN peer in
+    // "a block or unblock in the panel reaches the running viewer at once".
+
     const revisionAfterSave = saved.form.revision;
     const invalidHttps = await post("/api/settings/switch", { revision: revisionAfterSave, field: "httpsEnabled", checked: true });
     assert.equal(invalidHttps.status, 400);
@@ -513,6 +516,55 @@ test("the management panel saves shared settings, preserves editable drafts and 
     assert.equal(passwordOn.status, 200);
     assert.equal((await passwordOn.json()).snapshot.servers[0].state, "running");
     assert.equal((await login("alicia", "existing password")).status, 200);
+  } finally {
+    await running.stop();
+  }
+});
+
+// This computer's own LAN address reaches the viewer as a device on the network: the only kind of
+// client a block applies to before the Tailscale route (S3/S4).
+const lanIpv4 = Object.values(networkInterfaces()).flat().find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address || "";
+
+test.skipIf(!lanIpv4)("a block or unblock in the panel reaches the running viewer at once", async () => {
+  const dir = await workspace();
+  const library = await createLibrary(dir, "Photos");
+  const reservation = createServer();
+  await new Promise<void>((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "0.0.0.0", resolve);
+  });
+  const port = (reservation.address() as { port: number }).port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  await writeSettings(dir, {
+    port,
+    host: "0.0.0.0",
+    authUsers: [{ username: "alice", passwordHash: "x".repeat(64), role: "viewer" }],
+    autoStart: true,
+    sharedLibraries: [{ path: library, name: "Photos" }],
+  });
+  await writeFile(join(dir, "index.html"), "<title>Media Preview Server</title>");
+  await writeFile(join(dir, "app.js"), "");
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir });
+  try {
+    const url = new URL(running.panelUrl);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+    const post = (path: string, input: unknown) => fetch(url.origin + path, { method: "POST", headers, body: JSON.stringify(input) });
+    const status = await (await fetch(url.origin + "/api/status", { headers })).json();
+    assert.equal(status.servers[0].state, "running");
+    assert.equal(status.servers[0].port, port);
+    // 0: dropped unanswered.
+    const fromLan = () => new Promise<number>((resolveStatus) => {
+      const request = httpGet({ host: lanIpv4, port, path: "/api/auth/status", agent: false }, (response) => {
+        response.resume();
+        response.once("end", () => resolveStatus(response.statusCode || 0));
+      });
+      request.once("error", () => resolveStatus(0));
+    });
+    assert.equal(await fromLan(), 200);
+    assert.equal((await post("/api/settings/block", { address: lanIpv4 })).status, 200);
+    assert.equal(await fromLan(), 0);
+    assert.equal((await post("/api/settings/unblock", { address: lanIpv4 })).status, 200);
+    assert.equal(await fromLan(), 200);
   } finally {
     await running.stop();
   }

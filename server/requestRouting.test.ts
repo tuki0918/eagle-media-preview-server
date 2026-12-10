@@ -1,3 +1,4 @@
+import { createServer as createHttpServer, type IncomingMessage } from "node:http";
 import { connect as netConnect } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { createRequire } from "node:module";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { createViewerServer } from "./viewerServer.js";
 
 // Request parsing and routing (design §4.2, step S1): what reaches a handler, and what is refused
@@ -13,8 +14,9 @@ import { createViewerServer } from "./viewerServer.js";
 // http.request can't send most of these requests.
 
 const require = createRequire(import.meta.url);
-const { classifyRoute, parseRequest } = require("../dist/.generated/plugin-service/requestRoute.cjs");
+const { applyHeaderLimits, classifyRoute, parseRequest } = require("../dist/.generated/plugin-service/requestRoute.cjs");
 const { startStandalonePanel } = require("../dist/.generated/plugin-service/standalonePanel.cjs");
+const { createLogCooldown } = require("../dist/.generated/plugin-service/viewerServer.cjs");
 
 const TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
 MIIDCTCCAfGgAwIBAgIUUHUI19IWC5rws+d99s190uGba4owDQYJKoZIhvcNAQEL
@@ -69,7 +71,7 @@ j9au/Rn/iKVsbCyRku14oFc=
 
 type Viewer = ReturnType<typeof createViewerServer>;
 type Scheme = "http" | "https";
-interface RawResponse { status: number; text: string }
+interface RawResponse { status: number; statuses: number[]; text: string }
 
 const PASSWORD_LOGIN = JSON.stringify({ username: "eagle", password: "secret" });
 
@@ -88,14 +90,36 @@ function rawRequest(address: { host: string; port: number; scheme?: Scheme }, re
     socket.once("error", reject);
     socket.once("close", () => {
       const text = Buffer.concat(chunks).toString("latin1");
-      const match = /^HTTP\/1\.[01] (\d{3})/.exec(text);
-      resolve({ status: match ? Number(match[1]) : 0, text });
+      // Every status line, so an interim 100 Continue before the final answer shows.
+      const statuses = [...text.matchAll(/HTTP\/1\.[01] (\d{3}) /g)].map((match) => Number(match[1]));
+      resolve({ status: statuses[0] ?? 0, statuses, text });
     });
   });
 }
 
 function fillerLines(count: number) {
   return Array.from({ length: count }, (_, index) => `X-Filler-${index}: ${index}`);
+}
+
+// As short as a header line gets, so many of them stay far below the 16 KiB byte limit.
+function shortLines(count: number) {
+  return Array.from({ length: count }, () => "a: 1");
+}
+
+function headBytes(requestLine: string, lines: string[]) {
+  return Buffer.byteLength(`${[requestLine, ...lines, "Connection: close"].join("\r\n")}\r\n\r\n`);
+}
+
+async function withPanel(run: (port: number) => Promise<void>) {
+  const assets = await mkdtemp(join(tmpdir(), "emps-routing-panel-"));
+  await writeFile(join(assets, "index.html"), "<title>Panel</title>");
+  await writeFile(join(assets, "app.js"), "");
+  const panel = await startStandalonePanel({}, { assets, port: 0 });
+  try {
+    await run(panel.port);
+  } finally {
+    await panel.stop();
+  }
 }
 
 async function tlsFixture() {
@@ -174,6 +198,8 @@ test("Host must be a hostname, an IPv4 address or a bracketed IPv6 address with 
       `[::1:${port}`, `::1:${port}`, `[fe80::1%en0]:${port}`, `[::1]x:${port}`,
       `localhost/evil:${port}`, `user@localhost:${port}`, `local_host:${port}`, `-localhost:${port}`, `local..host:${port}`,
       `${"a".repeat(64)}.example:${port}`, `localhost:${port}:1`,
+      // Hosts a browser reads as IPv4 numbers (WHATWG "ends in a number").
+      `0x7f000001:${port}`, `localhost.0x1:${port}`, `localhost.0x:${port}`, `localhost.0X1:${port}`, `localhost.1:${port}`,
     ]) {
       assert.equal((await get(host)).status, 400, host);
     }
@@ -224,6 +250,55 @@ test("421 is logged like a block: once a minute per peer and Host", async () => 
   assert.deepEqual(entries.filter((entry) => entry.event === "misdirected").map((entry) => entry.status), [421, 421]);
 });
 
+test("at capacity, the 421 log keeps every running cooldown and logs new pairs only once old ones expire", async () => {
+  const paths: string[] = [];
+  const accessLog = { record: (entry: { event: string; path?: string }) => entry.event === "misdirected" && paths.push(entry.path || ""), touch() {} };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-10T00:00:00Z"));
+    await withViewer({ accessLog }, async (_viewer, port) => {
+      const misdirect = async (name: string) => {
+        assert.equal((await rawRequest(local(port), `GET /${name} HTTP/1.1`, [`Host: ${name}.example:${port}`])).status, 421);
+      };
+      // 500 pairs fill the cache; two more arrive while it is full.
+      for (let index = 0; index < 502; index += 1) await misdirect(`h${index}`);
+      vi.setSystemTime(new Date("2026-12-10T00:00:30Z"));
+      // The first pair is still within its minute.
+      await misdirect("h0");
+      assert.equal(paths.length, 500);
+      assert.deepEqual(paths.slice(0, 2), ["/h0", "/h1"]);
+      assert.equal(paths.filter((path) => path === "/h0").length, 1);
+      vi.setSystemTime(new Date("2026-12-10T00:01:01Z"));
+      // A minute on, expired pairs make room again.
+      await misdirect("h0");
+      await misdirect("late");
+      assert.deepEqual(paths.slice(500), ["/h0", "/late"]);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Shared by the 421 log and the blocked-address log, whose capacity can't be reached from loopback.
+test("the log cooldown keeps running cooldowns when full and makes room only from expired keys", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(0);
+    const due = createLogCooldown(60_000, 3);
+    assert.deepEqual(["a", "b", "c", "a"].map(due), [true, true, true, false]);
+    vi.setSystemTime(30_000);
+    // Full, and nothing has expired: a new key waits, and old keys keep their minute.
+    assert.deepEqual(["d", "a", "b", "c"].map(due), [false, false, false, false]);
+    vi.setSystemTime(60_000);
+    // A key past its minute is due again, and the two expired keys make room for two new ones.
+    assert.deepEqual(["a", "d", "e", "f"].map(due), [true, true, true, false]);
+    vi.setSystemTime(120_000);
+    assert.deepEqual(["f", "a"].map(due), [true, true]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("an unsafe request from [::1] on the same origin is accepted", async () => {
   await withViewer({ viewerPassword: "secret" }, async (_viewer, port) => {
     const host = `[::1]:${port}`;
@@ -251,31 +326,93 @@ test.skipIf(!lan)("a LAN peer is served by IP address or the configured Hostname
   });
 });
 
-test("the header block is limited to 100 lines and 16 KiB, on the viewer and the panel", async () => {
-  const assets = await mkdtemp(join(tmpdir(), "emps-routing-panel-"));
-  await writeFile(join(assets, "index.html"), "<title>Panel</title>");
-  await writeFile(join(assets, "app.js"), "");
-  const panel = await startStandalonePanel({}, { assets, port: 0 });
-  try {
-    await withViewer({}, async (_viewer, viewerPort) => {
-      for (const [name, port, path] of [["viewer", viewerPort, "/api/auth/status"], ["panel", panel.port, "/"]] as const) {
-        const host = `Host: 127.0.0.1:${port}`;
-        const get = (lines: string[]) => rawRequest(local(port), `GET ${path} HTTP/1.1`, lines);
-        // Connection: close is the last of the 100 lines.
-        assert.equal((await get([host, ...fillerLines(98)])).status, 200, `${name}: 100 lines`);
-        assert.equal((await get([host, ...fillerLines(99)])).status, 431, `${name}: 101 lines`);
-        // Past Node's default count limit, where a late duplicate Host used to be cut off unseen.
-        const late = await get([host, ...fillerLines(1100), "Host: evil.example"]);
-        assert.ok([400, 431].includes(late.status), `${name}: late duplicate Host gave ${late.status}`);
-        const head = (padding: number) => [host, `X-Padding: ${"a".repeat(padding)}`];
-        const fixed = `GET ${path} HTTP/1.1\r\n${host}\r\nX-Padding: \r\nConnection: close\r\n\r\n`.length;
-        assert.equal((await get(head(16384 - fixed - 64))).status, 200, `${name}: just under 16 KiB`);
-        assert.equal((await get(head(16384 - fixed + 64))).status, 431, `${name}: just over 16 KiB`);
-      }
+test("the header block is limited to 100 lines and 16 KiB, on the HTTP and HTTPS viewer and the panel", async () => {
+  const tls = await tlsFixture();
+  await withPanel(async (panelPort) => {
+    await withViewer({}, async (_httpViewer, httpPort) => {
+      await withViewer(tls, async (_httpsViewer, httpsPort) => {
+        for (const [name, address, path] of [
+          ["HTTP viewer", local(httpPort), "/api/auth/status"],
+          ["HTTPS viewer", { ...local(httpsPort), scheme: "https" as const }, "/api/auth/status"],
+          ["panel", local(panelPort), "/"],
+        ] as const) {
+          const host = `Host: 127.0.0.1:${address.port}`;
+          const requestLine = `GET ${path} HTTP/1.1`;
+          const get = (lines: string[]) => rawRequest(address, requestLine, lines);
+          // Connection: close is the last of the 100 lines.
+          assert.equal((await get([host, ...fillerLines(98)])).status, 200, `${name}: 100 lines`);
+          assert.equal((await get([host, ...fillerLines(99)])).status, 431, `${name}: 101 lines`);
+          // Past Node's default count cut-off (which would hide the second Host), and still well
+          // under the byte limit, so only the line handling can refuse it.
+          const late = [host, ...shortLines(1100), "Host: evil.example"];
+          assert.ok(headBytes(requestLine, late) < 16384 - 1024);
+          const lateResponse = await get(late);
+          assert.ok([400, 431].includes(lateResponse.status), `${name}: late duplicate Host gave ${lateResponse.status}`);
+          // Over the byte limit with long lines: Node's own 431.
+          assert.ok(headBytes(requestLine, [host, ...fillerLines(1100)]) > 16384);
+          assert.equal((await get([host, ...fillerLines(1100), "Host: evil.example"])).status, 431, `${name}: oversized late Host`);
+          const head = (padding: number) => [host, `X-Padding: ${"a".repeat(padding)}`];
+          const fixed = headBytes(requestLine, head(0));
+          assert.equal((await get(head(16384 - fixed - 64))).status, 200, `${name}: just under 16 KiB`);
+          assert.equal((await get(head(16384 - fixed + 64))).status, 431, `${name}: just over 16 KiB`);
+        }
+      });
     });
-  } finally {
-    await panel.stop();
-  }
+  });
+});
+
+test("applyHeaderLimits lets the request see every header line, which Node cuts off by default", async () => {
+  const seen = async (limited: boolean) => {
+    let lines = 0;
+    const server = createHttpServer((req: IncomingMessage, res) => {
+      lines = req.rawHeaders.length / 2;
+      res.writeHead(204, { Connection: "close" }).end();
+    });
+    if (limited) applyHeaderLimits(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const response = await rawRequest(local(port), "GET / HTTP/1.1", [`Host: 127.0.0.1:${port}`, ...shortLines(1100), "Host: evil.example"]);
+      assert.equal(response.status, 204);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    return lines;
+  };
+  // 1,100 filler lines, two Host lines and Connection: close.
+  assert.equal(await seen(true), 1103);
+  assert.ok(await seen(false) < 1103);
+});
+
+test("Expect is answered only after the request is admitted, on the viewer and the panel", async () => {
+  const tls = await tlsFixture();
+  await withPanel(async (panelPort) => {
+    await withViewer({}, async (_httpViewer, httpPort) => {
+      await withViewer(tls, async (_httpsViewer, httpsPort) => {
+        for (const [name, address, path] of [
+          ["HTTP viewer", local(httpPort), "/api/auth/status"],
+          ["HTTPS viewer", { ...local(httpsPort), scheme: "https" as const }, "/api/auth/status"],
+          ["panel", local(panelPort), "/"],
+        ] as const) {
+          const host = `Host: 127.0.0.1:${address.port}`;
+          const get = (lines: string[]) => rawRequest(address, `GET ${path} HTTP/1.1`, lines);
+          for (const expect of ["Expect: 100-continue", "Expect: something-else"]) {
+            // No interim 100 and no 417 for a request that is refused anyway.
+            assert.deepEqual((await get([host, expect, ...shortLines(99)])).statuses, [431], `${name}: ${expect}, 101 lines`);
+          }
+          assert.deepEqual((await get([host, "Expect: 100-continue"])).statuses, [100, 200], `${name}: admitted 100-continue`);
+          assert.deepEqual((await get([host, "Expect: something-else"])).statuses, [417], `${name}: admitted unknown expectation`);
+        }
+        // The viewer's own refusals come first too.
+        for (const expect of ["Expect: 100-continue", "Expect: something-else"]) {
+          const get = (lines: string[]) => rawRequest(local(httpPort), "GET /api/auth/status HTTP/1.1", [...lines, expect]);
+          assert.deepEqual((await get([`Host: evil.example:${httpPort}`])).statuses, [421], expect);
+          assert.deepEqual((await get([`Host: 127.0.0.1:${httpPort}`, `Host: 127.0.0.1:${httpPort}`])).statuses, [400], expect);
+          assert.deepEqual((await get([`Host: 127.0.0.1:${httpPort}`, "X-Forwarded-For: 203.0.113.5"])).statuses, [421], expect);
+        }
+      });
+    });
+  });
 });
 
 for (const scheme of ["https", "http"] as const) {

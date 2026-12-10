@@ -1,6 +1,6 @@
 const { isIP } = require("net");
 
-import type { IncomingMessage } from "http";
+import type { IncomingMessage, Server, ServerResponse } from "http";
 
 // Every request is parsed and given a route before the block list, sign-in or any handler sees it.
 // The URL is never built from the Host header: `new URL(target, "http://" + host)` lets a Host such
@@ -44,6 +44,25 @@ const PROXY_HEADERS = new Set(["x-forwarded-for", "x-forwarded-host", "x-forward
 function applyHeaderLimits<T extends { maxHeadersCount: number | null }>(server: T): T {
   server.maxHeadersCount = 0;
   return server;
+}
+
+/**
+ * Node answers a request's `Expect` header before the request callback runs: 100 Continue, or 417
+ * for an expectation it doesn't know. `admit` runs first, so a request the server refuses gets that
+ * refusal and never an interim 100. `admit` answers the refused requests itself.
+ */
+function admitBeforeExpectations(server: Server, { admit, expectationFailed }: {
+  admit: (req: IncomingMessage, res: ServerResponse) => boolean;
+  expectationFailed: (res: ServerResponse) => void;
+}) {
+  server.on("checkContinue", (req: IncomingMessage, res: ServerResponse) => {
+    if (!admit(req, res)) return;
+    res.writeContinue();
+    server.emit("request", req, res);
+  });
+  server.on("checkExpectation", (req: IncomingMessage, res: ServerResponse) => {
+    if (admit(req, res)) expectationFailed(res);
+  });
 }
 
 function tooManyHeaderLines(req: IncomingMessage) {
@@ -90,14 +109,17 @@ function canonicalIpv6(bracketed: string) {
   return new URL(`http://[${address}]`).hostname;
 }
 
-// A name whose last label is a number is read as an IPv4 address by browsers ("0x7f.1", "127.1"),
-// so it must be a plain dotted quad here, without leading zeros or a trailing dot.
+// A name whose last label is a number is read as an IPv4 address by browsers ("127.1", "0x7f000001";
+// WHATWG "ends in a number"), so a decimal one must be a plain dotted quad here, without leading
+// zeros or a trailing dot, and a hexadecimal one is refused.
 function canonicalName(sent: string) {
   const name = sent.endsWith(".") ? sent.slice(0, -1) : sent;
   if (!name || name.length > 253) return "";
   const labels = name.split(".");
   if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return "";
-  if (!/^[0-9]+$/.test(labels[labels.length - 1])) return name;
+  const last = labels[labels.length - 1];
+  if (/^0x[0-9a-f]*$/.test(last)) return "";
+  if (!/^[0-9]+$/.test(last)) return name;
   const dottedQuad = labels.length === 4 && labels.every((label) => /^(?:0|[1-9][0-9]{0,2})$/.test(label) && Number(label) <= 255);
   return dottedQuad && name === sent ? name : "";
 }
@@ -148,6 +170,7 @@ function classifyRoute(request: ParsedRequest, { customDomain, listenerPort, pee
 module.exports = {
   MAX_HEADER_BYTES,
   MAX_HEADER_LINES,
+  admitBeforeExpectations,
   applyHeaderLimits,
   classifyRoute,
   parseRequest,

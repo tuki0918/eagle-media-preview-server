@@ -5,7 +5,7 @@ const { isIP } = require("net");
 const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
-const { MAX_HEADER_BYTES, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
+const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
 const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs");
@@ -37,7 +37,7 @@ const {
 
 import type { IncomingMessage, RequestListener, ServerResponse } from "http";
 import type { Server as NetServer, Socket } from "net";
-import type { ListenerScheme } from "./requestRoute.cjs";
+import type { ListenerScheme, ParsedRequest } from "./requestRoute.cjs";
 
 interface AccessLogRecorder {
   record(entry: { event: string; ext?: string; fields?: string[]; ip: string; itemId?: string; libraryId?: string; method?: string; path?: string; size?: number; status?: number; type: "auth" | "browse" | "edit" | "view"; user?: string }): unknown;
@@ -413,23 +413,15 @@ function createViewerServer({
   };
   const blockList = createAddressBlockList(blockedAddresses);
   // A blocked client usually retries in a loop, so each address is logged at most once a minute.
-  const blockedLoggedAt = new Map<string, number>();
+  const blockedLogDue = createLogCooldown(BLOCKED_LOG_INTERVAL_MS, LOGIN_FAILURE_MAX_ENTRIES);
   const logBlocked = (ip: string, path = "") => {
-    if (!accessLog) return;
-    const at = Date.now();
-    if (at - (blockedLoggedAt.get(ip) || 0) < BLOCKED_LOG_INTERVAL_MS) return;
-    if (blockedLoggedAt.size > LOGIN_FAILURE_MAX_ENTRIES) blockedLoggedAt.clear();
-    blockedLoggedAt.set(ip, at);
+    if (!accessLog || !blockedLogDue(ip)) return;
     accessLog.record({ type: "auth", event: "blocked", ip, path, status: 403 });
   };
-  const misdirectedLoggedAt = new Map<string, number>();
+  // The same for a request to an address this server doesn't serve, per client and Host.
+  const misdirectedLogDue = createLogCooldown(BLOCKED_LOG_INTERVAL_MS, LOGIN_FAILURE_MAX_ENTRIES);
   const logMisdirected = (ip: string, host: string, path: string) => {
-    if (!accessLog) return;
-    const key = `${ip}\u0000${host}`;
-    const at = Date.now();
-    if (at - (misdirectedLoggedAt.get(key) || 0) < BLOCKED_LOG_INTERVAL_MS) return;
-    if (misdirectedLoggedAt.size > LOGIN_FAILURE_MAX_ENTRIES) misdirectedLoggedAt.clear();
-    misdirectedLoggedAt.set(key, at);
+    if (!accessLog || !misdirectedLogDue(`${ip}\u0000${host}`)) return;
     accessLog.record({ type: "auth", event: "misdirected", ip, path, status: 421 });
   };
   // Per-library users need a signed-in user to check; without password protection they are not applied.
@@ -601,22 +593,28 @@ function createViewerServer({
   };
 
   const listenerScheme: ListenerScheme = httpsEnabled ? "https" : "http";
+  // Before anything else reads the request: only a well-formed request to an address this server
+  // serves gets further, whatever its method and whether or not it is signed in. Refused requests
+  // are answered here.
+  const admitRequest = (req: IncomingMessage, res: ServerResponse): ParsedRequest | null => {
+    const parsed = parseRequest(req, listenerScheme);
+    if (!parsed.ok) {
+      refuseRequest(res, parsed.status);
+      return null;
+    }
+    const peer = normalizeClientAddress(clientAddress(req));
+    if (!classifyRoute(parsed.request, { customDomain: trustedCustomDomain, listenerPort: boundPort, peer })) {
+      logMisdirected(peer, parsed.request.authority.host, parsed.request.target.pathname);
+      refuseRequest(res, 421);
+      return null;
+    }
+    return parsed.request;
+  };
   const server = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      // Before anything else reads the request: only a well-formed request to an address this
-      // server serves gets further, whatever its method and whether or not it is signed in.
-      const parsed = parseRequest(req, listenerScheme);
-      if (!parsed.ok) {
-        refuseRequest(res, parsed.status);
-        return;
-      }
-      const { authority, target: url } = parsed.request;
-      const peer = normalizeClientAddress(clientAddress(req));
-      if (!classifyRoute(parsed.request, { customDomain: trustedCustomDomain, listenerPort: boundPort, peer })) {
-        logMisdirected(peer, authority.host, url.pathname);
-        refuseRequest(res, 421);
-        return;
-      }
+      const admitted = admitRequest(req, res);
+      if (!admitted) return;
+      const { authority, target: url } = admitted;
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
       // Direct clients are dropped when they connect; this also catches clients behind a local proxy.
       const requestAddress = displayClientAddress(req, trustForwardedFor);
@@ -716,6 +714,10 @@ function createViewerServer({
       const code = error instanceof HttpError && error.code ? { code: error.code } : {};
       sendJson(res, status, { error: errorMessage(error) || "Internal server error", ...code });
     }
+  });
+  admitBeforeExpectations(server, {
+    admit: (req: IncomingMessage, res: ServerResponse) => Boolean(admitRequest(req, res)),
+    expectationFailed: (res: ServerResponse) => refuseRequest(res, 417),
   });
   (server as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
   const openSockets = new Set<Socket>();
@@ -904,16 +906,35 @@ function closeIdleSockets(server: NetServer) {
   (server as NetServer & { closeIdleConnections?: () => void }).closeIdleConnections?.();
 }
 
-const REFUSAL_MESSAGES: Record<400 | 421 | 431, string> = {
+const REFUSAL_MESSAGES = {
   400: "Bad request",
+  417: "Expectation failed",
   421: "This address isn't served here.",
   431: "Too many request headers",
 };
 
 // Sent before sign-in, so it names nothing about this server or the library.
-function refuseRequest(res: ServerResponse, status: 400 | 421 | 431) {
+function refuseRequest(res: ServerResponse, status: keyof typeof REFUSAL_MESSAGES) {
   res.writeHead(status, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify({ error: REFUSAL_MESSAGES[status] }));
+}
+
+// Whether a repeating event is due to be logged again for this key: at most once per interval. When
+// the map is full, keys whose interval has passed make room; if none has, a new key isn't logged
+// until one does, so a key logged recently is never logged again early.
+function createLogCooldown(intervalMs: number, maxEntries: number) {
+  const loggedAt = new Map<string, number>();
+  return (key: string) => {
+    const at = Date.now();
+    const last = loggedAt.get(key);
+    if (last !== undefined && at - last < intervalMs) return false;
+    if (last === undefined && loggedAt.size >= maxEntries) {
+      for (const [entry, time] of loggedAt) if (at - time >= intervalMs) loggedAt.delete(entry);
+      if (loggedAt.size >= maxEntries) return false;
+    }
+    loggedAt.set(key, at);
+    return true;
+  };
 }
 
 function createProtocolServer({ httpsCertPath = "", httpsEnabled = false, httpsKeyPath = "" }: {
@@ -2032,4 +2053,4 @@ async function readJson(req: IncomingMessage): Promise<JsonObject> {
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
-module.exports = { createViewerServer, resolveDefaultPublicDir, sha256 };
+module.exports = { createLogCooldown, createViewerServer, resolveDefaultPublicDir, sha256 };
