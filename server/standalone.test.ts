@@ -57,6 +57,7 @@ test("parses the serve options and the logs command", () => {
     allowUnknownFormat: false,
     command: "serve",
     configPath: "",
+    externalUrl: "",
     follow: true,
     help: false,
     host: "",
@@ -65,6 +66,7 @@ test("parses the serve options and the logs command", () => {
     port: "8080",
     settingsPath: "",
   });
+  assert.equal(parseArgs(["--library", "/a.library", "--external-url", "https://mac.tail1.ts.net"]).externalUrl, "https://mac.tail1.ts.net");
   assert.deepEqual(parseArgs(["logs", "-f", "-n", "10"]), { accessLogPath: "", command: "logs", configPath: "", follow: true, help: false, lines: 10, settingsPath: "" });
   assert.equal(parseArgs(["--panel"]).panel, true);
   assert.equal(parseArgs(["--panel", "--panel-port", "0"]).panelPort, 0);
@@ -146,7 +148,8 @@ test("without standalone.json, serves the libraries the plugin shares; --library
     const flags = await resolveStandaloneConfig({ settingsPath: sharedSettings, libraries: [photos], port: "0" });
     assert.equal(flags.servers[0].port, 0);
     assert.equal(flags.source, "command line");
-    await assert.rejects(resolveStandaloneConfig({ settingsPath: sharedSettings, port: "9000" }), /--port and --host go with --library/);
+    await assert.rejects(resolveStandaloneConfig({ settingsPath: sharedSettings, port: "9000" }), /--port, --host and --external-url go with --library/);
+    await assert.rejects(resolveStandaloneConfig({ settingsPath: sharedSettings, externalUrl: "https://mac.tail1.ts.net" }), /--port, --host and --external-url go with --library/);
     await assert.rejects(resolveStandaloneConfig({ settingsPath: sharedSettings, libraries: [photos], host: "0.0.0.0" }), /without signing in/);
     assert.equal((await resolveStandaloneConfig({ settingsPath: sharedSettings, libraries: [photos], host: "0.0.0.0", allowAnonymousLan: true })).servers[0].host, "0.0.0.0");
   } finally {
@@ -831,5 +834,177 @@ test("both management panels display, search, export, and clear only their own a
     assert.deepEqual((await manager.accessLogSummary()).recent.map((entry: { event: string }) => entry.event), ["log_cleared"]);
   } finally {
     await running.stop();
+  }
+});
+
+// Design §4.6 and §4.9 for the standalone server, step S2.
+const { hashPassword } = require("../dist/.generated/plugin-service/runtime.cjs");
+const REMOTE_URL = "https://mac.tail1234.ts.net";
+const REMOTE_USERS = [{ username: "alice", passwordHash: hashPassword("password"), role: "viewer" }];
+
+async function freePort() {
+  const reservation = createServer();
+  await new Promise<void>((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = reservation.address() as { port: number };
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+  return port;
+}
+
+async function freshCertificate() {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await workspace();
+  const httpsCertPath = join(dir, "cert.pem");
+  const httpsKeyPath = join(dir, "key.pem");
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-keyout", httpsKeyPath, "-out", httpsCertPath], { stdio: "ignore" });
+  } catch {
+    return null;
+  }
+  return { httpsCertPath, httpsKeyPath };
+}
+
+test("standalone externalUrl: per server, not inherited, one port per host name, a fixed port", async () => {
+  const dir = await workspace();
+  const photos = await createLibrary(dir, "Photos");
+  const settingsPath = await writeSettings(dir, { externalUrl: REMOTE_URL, authEnabled: true, authUsers: REMOTE_USERS });
+  const resolve = async (servers: unknown[]) => resolveStandaloneConfig({ settingsPath, configPath: await writeConfig(dir, { servers }) });
+
+  // settings.json's address belongs to the plugin; a server without its own has none.
+  assert.equal((await resolve([{ libraries: [photos], port: 41600 }])).servers[0].externalUrl, "");
+  assert.equal((await resolveStandaloneConfig({ settingsPath, libraries: [photos] })).servers[0].externalUrl, "");
+  const own = await resolve([{ libraries: [photos], port: 41600, externalUrl: "https://work.tail1234.ts.net" }]);
+  assert.equal(own.servers[0].externalUrl, "https://work.tail1234.ts.net");
+  // The plugin and a standalone server may answer the same address on purpose.
+  assert.equal((await resolve([{ libraries: [photos], port: 41600, externalUrl: REMOTE_URL }])).servers[0].externalUrl, REMOTE_URL);
+  assert.equal((await resolveStandaloneConfig({ settingsPath, libraries: [photos], externalUrl: "https://work.tail1234.ts.net:8443" })).servers[0].externalUrl, "https://work.tail1234.ts.net:8443");
+
+  await assert.rejects(resolve([
+    { libraries: [photos], port: 41600, externalUrl: "https://work.tail1234.ts.net" },
+    { libraries: [photos], port: 41601, externalUrl: "HTTPS://WORK.tail1234.ts.net:443/" },
+  ]), /Servers 1 and 2 both use the Tailscale address https:\/\/work\.tail1234\.ts\.net/);
+  await assert.rejects(resolve([
+    { libraries: [photos], port: 41600, externalUrl: "https://work.tail1234.ts.net" },
+    { libraries: [photos], port: 41601, externalUrl: "https://work.tail1234.ts.net:8443" },
+  ]), /one host name can have only one Tailscale address/);
+  // The same host as the plugin's, on another port.
+  await assert.rejects(resolve([{ libraries: [photos], port: 41600, externalUrl: `${REMOTE_URL}:8443` }]), /server 1 uses https:\/\/mac\.tail1234\.ts\.net:8443, but .*\(the plugin\) uses https:\/\/mac\.tail1234\.ts\.net/);
+  await assert.rejects(resolveStandaloneConfig({ settingsPath, libraries: [photos], externalUrl: `${REMOTE_URL}:8443` }), /one host name can have only one Tailscale address/);
+  await assert.rejects(resolve([{ libraries: [photos], port: 0, externalUrl: "https://work.tail1234.ts.net" }]), /needs a fixed port, not port 0/);
+  await assert.rejects(resolveStandaloneConfig({ settingsPath, libraries: [photos], port: "0", externalUrl: "https://work.tail1234.ts.net" }), /needs a fixed port/);
+  // An invalid address isn't a configuration error: the start check refuses that server alone.
+  assert.equal((await resolve([{ libraries: [photos], port: 41600, externalUrl: "http://work" }])).servers[0].externalUrl, "http://work");
+});
+
+const STANDALONE_CODES = ["remote_requires_password", "remote_url_invalid", "remote_requires_loopback_bind", "remote_with_builtin_https", "remote_and_lan"] as const;
+
+test("the CLI refuses every start-check code before listening, from settings.json, standalone.json and flags", async () => {
+  for (const code of STANDALONE_CODES) {
+    const dir = await workspace();
+    const photos = await createLibrary(dir, "Photos");
+    const port = await freePort();
+    const signedIn = { authEnabled: true, authUsers: REMOTE_USERS };
+    const settings = code === "remote_requires_password" ? {}
+      : code === "remote_with_builtin_https" ? { ...signedIn, httpsEnabled: true, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" }
+      : signedIn;
+    const settingsPath = await writeSettings(dir, { port, ...settings });
+    const flags = code === "remote_url_invalid" ? ["--external-url", "http://mac.tail1234.ts.net"]
+      : code === "remote_requires_loopback_bind" ? ["--external-url", REMOTE_URL, "--host", "::1"]
+      : code === "remote_and_lan" ? ["--external-url", REMOTE_URL, "--host", "0.0.0.0"]
+      : ["--external-url", REMOTE_URL];
+    const lines: string[] = [];
+    await assert.rejects(
+      runStandalone(["--settings", settingsPath, "--access-log", join(dir, "log.jsonl"), "--library", photos, "--allow-anonymous-lan", ...flags], { log: (line: string) => lines.push(line), lanAddresses: [] }),
+      /No server could start/,
+      code,
+    );
+    assert.match(lines.join("\n"), new RegExp(`Server 1: blocked: ${code} \\(`), code);
+    assert.match(lines.join("\n"), new RegExp(`${port}\\s+blocked: ${code}`), code);
+    // Nothing listened on the port.
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(port, "127.0.0.1", resolve); });
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+  }
+  // The same from standalone.json: one server refused, the other runs.
+  const dir = await workspace();
+  const photos = await createLibrary(dir, "Photos");
+  const [first, second] = [await freePort(), await freePort()];
+  const settingsPath = await writeSettings(dir, { port: first });
+  const configPath = await writeConfig(dir, { servers: [{ libraries: [photos], port: first, externalUrl: REMOTE_URL }, { libraries: [photos], port: second }] });
+  const lines: string[] = [];
+  const running = await runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] });
+  try {
+    assert.match(lines.join("\n"), /Server 1: blocked: remote_requires_password/);
+    assert.equal(running.servers.length, 1);
+  } finally {
+    await running.stop();
+  }
+});
+
+async function startPanel(settings: Record<string, unknown>) {
+  const dir = await workspace();
+  const photos = await createLibrary(dir, "Photos");
+  const port = await freePort();
+  await writeSettings(dir, { port, autoStart: false, sharedLibraries: [{ path: photos, name: "Photos" }], ...settings });
+  await writeFile(join(dir, "index.html"), "<title>Media Preview Server</title>");
+  await writeFile(join(dir, "app.js"), "");
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
+  const url = new URL(running.panelUrl);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const post = async (path: string, body: unknown = {}) => fetch(url.origin + path, { method: "POST", headers, body: JSON.stringify(body) });
+  const get = async (path: string) => (await fetch(url.origin + path, { headers })).json();
+  const power = async (on: boolean) => (await post(`/api/servers/0/${on ? "start" : "stop"}`)).json();
+  const toggle = async (field: string, checked: boolean) => {
+    const { revision } = await get("/api/settings");
+    return post("/api/settings/switch", { revision, field, checked, allowAnonymousLan: true });
+  };
+  return { port, power, running, toggle };
+}
+
+const PANEL_VALID = { externalUrl: REMOTE_URL, authEnabled: true, authUsers: REMOTE_USERS, host: "127.0.0.1" };
+
+test("panel power refuses every start-check code from settings.json, and a fixed setting starts the server", async () => {
+  for (const code of STANDALONE_CODES) {
+    const blocking = code === "remote_requires_password" ? { authEnabled: false }
+      : code === "remote_url_invalid" ? { externalUrl: "http://mac.tail1234.ts.net" }
+      : code === "remote_requires_loopback_bind" ? { host: "::1" }
+      : code === "remote_with_builtin_https" ? { httpsEnabled: true, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" }
+      : { host: "0.0.0.0" };
+    const panel = await startPanel({ ...PANEL_VALID, ...blocking });
+    try {
+      const snapshot = await panel.power(true);
+      assert.equal(snapshot.servers[0].state, "error", code);
+      assert.equal(snapshot.servers[0].error, `blocked: ${code}`);
+      if (code === "remote_requires_password") {
+        // Fixed through the panel: the next start makes a new plan from the saved settings.
+        assert.equal((await panel.toggle("authEnabled", true)).status, 200);
+        assert.equal((await panel.power(true)).servers[0].state, "running");
+      }
+    } finally {
+      await panel.running.stop();
+    }
+  }
+});
+
+test("a panel switch that restarts the running server is refused by the start check", async () => {
+  const certificate = await freshCertificate();
+  const cases: Array<[string, boolean, string, Record<string, unknown>]> = [
+    ["authEnabled", false, "remote_requires_password", {}],
+    ["host", true, "remote_and_lan", {}],
+    ...(certificate ? [["httpsEnabled", true, "remote_with_builtin_https", certificate] as [string, boolean, string, Record<string, unknown>]] : []),
+  ];
+  for (const [field, checked, code, extra] of cases) {
+    const panel = await startPanel({ ...PANEL_VALID, ...extra });
+    try {
+      assert.equal((await panel.power(true)).servers[0].state, "running", code);
+      const response = await panel.toggle(field, checked);
+      assert.equal(response.status, 200, code);
+      const { snapshot } = await response.json();
+      assert.equal(snapshot.servers[0].error, `blocked: ${code}`, code);
+    } finally {
+      await panel.running.stop();
+    }
   }
 });

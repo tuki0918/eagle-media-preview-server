@@ -16,6 +16,7 @@ const { randomBytes } = require("crypto");
 const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
+const { normalizeExternalUrl } = require("./externalUrl.cjs");
 
 interface ServedLibrary {
   name: string;
@@ -24,6 +25,8 @@ interface ServedLibrary {
 
 interface ServerPlan {
   customDomain: string;
+  /** This server's Tailscale HTTPS address as given, or "". Never inherited from settings.json. */
+  externalUrl: string;
   host: string;
   httpsCertPath: string;
   httpsEnabled: boolean;
@@ -35,6 +38,7 @@ interface ServerPlan {
 interface CliOverrides {
   allowAnonymousLan?: boolean;
   configPath?: string;
+  externalUrl?: string;
   host?: string;
   libraries?: string[];
   port?: string;
@@ -97,20 +101,22 @@ function normalizeLibraries(value: unknown, base: string, where: string): Served
   });
 }
 
-function serverFrom(base: Record<string, unknown>, override: Record<string, unknown>, libraries: ServedLibrary[], where: string): ServerPlan {
+function serverFrom(base: Record<string, unknown>, override: Record<string, unknown>, libraries: ServedLibrary[], where: string, externalUrl = ""): ServerPlan {
   const merged: Record<string, unknown> = { ...base };
   for (const field of SERVER_FIELDS) if (override[field] !== undefined) merged[field] = override[field];
-  const unknown = Object.keys(override).filter((key) => key !== "libraries" && key !== "name" && !(SERVER_FIELDS as readonly string[]).includes(key));
+  const unknown = Object.keys(override).filter((key) => key !== "libraries" && key !== "name" && key !== "externalUrl" && !(SERVER_FIELDS as readonly string[]).includes(key));
   if (unknown.length) {
-    throw new Error(`${where}: ${unknown.map((key) => `"${key}"`).join(", ")} can't be set here. A server may set only ${SERVER_FIELDS.join(", ")}; everything else comes from settings.json.`);
+    throw new Error(`${where}: ${unknown.map((key) => `"${key}"`).join(", ")} can't be set here. A server may set only ${SERVER_FIELDS.join(", ")} and externalUrl; everything else comes from settings.json.`);
   }
   // Port 0 asks the system for any free port, which the settings format doesn't allow.
   const anyPort = String(merged.port) === "0";
   if (anyPort) merged.port = base.port;
   // normalizeSettings checks the port and hostname the same way the plugin does.
   const checked = normalizeSettings(withLoadableCustomDomain(merged));
+  if (externalUrl && anyPort) throw new Error(`${where}: a Tailscale address (externalUrl) needs a fixed port, not port 0`);
   return {
     customDomain: checked.customDomain,
+    externalUrl,
     host: checked.host,
     httpsCertPath: checked.httpsCertPath,
     httpsEnabled: checked.httpsEnabled,
@@ -137,16 +143,17 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   let servers: ServerPlan[];
   let source: string;
   if (cli.panel) {
-    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath)];
+    // The panel's server is the settings file's own, so it uses that file's address.
+    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, settings.externalUrl)];
     source = `${settingsPath} (shared libraries)`;
   } else if (cli.libraries?.length) {
     const override: Record<string, unknown> = {};
     if (cli.port) override.port = cli.port;
     if (cli.host) override.host = cli.host;
-    servers = [serverFrom(base, override, normalizeLibraries(cli.libraries, process.cwd(), "--library"), "--library")];
+    servers = [serverFrom(base, override, normalizeLibraries(cli.libraries, process.cwd(), "--library"), "--library", cli.externalUrl || "")];
     source = "command line";
   } else {
-    if (cli.port || cli.host) throw new Error("--port and --host go with --library; to change where a server in standalone.json listens, edit that file");
+    if (cli.port || cli.host || cli.externalUrl) throw new Error("--port, --host and --external-url go with --library; to change where a server in standalone.json listens, edit that file");
     const config = await readJsonFile(configPath, { optional: !cli.configPath });
     const configBase = join(configPath, "..");
     if (config) {
@@ -155,7 +162,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
       servers = entries.map((entry, index) => {
         const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
         const where = `${configPath}, server ${index + 1}`;
-        return serverFrom(base, record, normalizeLibraries(record.libraries, configBase, where), where);
+        return serverFrom(base, record, normalizeLibraries(record.libraries, configBase, where), where, storedExternalUrl(record.externalUrl));
       });
       source = configPath;
     } else if (settings.libraryProtectionEnabled && settings.sharedLibraries.length) {
@@ -175,6 +182,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
     if (server.port && ports.has(server.port)) throw new Error(`Servers ${ports.get(server.port)! + 1} and ${index + 1} both use port ${server.port}`);
     ports.set(server.port, index);
   });
+  checkExternalUrls(servers, cli.panel ? "" : settings.externalUrl, settingsPath);
 
   const authUsers = settings.authEnabled ? settings.authUsers : [];
   // Only a network address typed on the command line is refused without sign-in: one in a settings
@@ -210,6 +218,43 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
       ? new Set<string>(settings.sharedLibraries.map((library: ServedLibrary) => libraryPathKey(library.path)))
       : null,
   };
+}
+
+function storedExternalUrl(value: unknown) {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// Design §4.1 and §4.9: one Tailscale address per server, and one port per host name within one
+// configuration (settings.json and its standalone.json). Cookies don't tell ports apart, so two
+// servers on one name with different ports would sign each other out. An invalid address is left
+// to the start check, which refuses only that server.
+function checkExternalUrls(servers: ServerPlan[], settingsExternalUrl: string, settingsPath: string) {
+  const seen: Array<{ authority: string; host: string; where: string }> = [];
+  const parse = (value: string) => {
+    try {
+      return value.trim() ? normalizeExternalUrl(value) : null;
+    } catch {
+      return null;
+    }
+  };
+  const plugin = parse(settingsExternalUrl);
+  if (plugin) seen.push({ authority: plugin.origin, host: plugin.authority.host, where: `${settingsPath} (the plugin)` });
+  servers.forEach((server, index) => {
+    const parsed = parse(server.externalUrl);
+    if (!parsed) return;
+    const where = `server ${index + 1}`;
+    for (const other of seen) {
+      // The plugin and a standalone server may answer the same address on purpose: they share
+      // sign-ins, and only one of them can hold the port at a time.
+      if (other.authority === parsed.origin && other.where.endsWith("(the plugin)")) continue;
+      if (other.authority === parsed.origin) throw new Error(`Servers ${other.where.replace("server ", "")} and ${index + 1} both use the Tailscale address ${parsed.origin}`);
+      if (other.host === parsed.authority.host) {
+        throw new Error(`${where} uses ${parsed.origin}, but ${other.where} uses ${other.authority}: one host name can have only one Tailscale address (port) in one configuration`);
+      }
+    }
+    seen.push({ authority: parsed.origin, host: parsed.authority.host, where });
+  });
 }
 
 module.exports = { SERVER_FIELDS, defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolveStandaloneConfig, stateDir };

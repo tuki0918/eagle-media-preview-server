@@ -1,4 +1,4 @@
-const { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } = require("fs").promises;
+const { readFile, stat, writeFile } = require("fs").promises;
 const { createHash, createPrivateKey, createPublicKey, pbkdf2Sync, randomBytes, X509Certificate } = require("crypto");
 const { dirname, join } = require("path");
 const { homedir, networkInterfaces } = require("os");
@@ -10,8 +10,14 @@ const { normalizeBlockedAddress, normalizeBlockedAddresses } = require("./addres
 const { serverRestartSettingsChanged } = require("./settingsChange.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { libraryIdFor, libraryNameFromPath, libraryPathKey, normalizeSharedLibraries } = require("./libraryAccess.cjs");
+const { planServer, startBlock } = require("./startPlan.cjs");
+const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
+
+import type { StartBlock } from "./startPlan.cjs";
 
 type ServerStatus = "error" | "running" | "stopped";
+/** "blocked": the start check refused the settings (design §4.6); nothing was started. */
+type ManagerState = ServerStatus | "blocked";
 type UserRole = "admin" | "editor" | "viewer";
 
 interface AuthUser {
@@ -37,6 +43,8 @@ interface BlockedAddress {
 export interface PluginSettings {
   blockedAddresses: BlockedAddress[];
   customDomain: string;
+  /** The Tailscale HTTPS address as typed (design §4.1). Kept even when invalid; the start check refuses it. */
+  externalUrl: string;
   allowMetadataEditing: boolean;
   authUsers: AuthUser[];
   autoStart: boolean;
@@ -67,6 +75,7 @@ export type SettingsInput = Partial<Omit<PluginSettings, "port">> & {
 
 interface SettingsStore {
   filePath?: string;
+  ensureEpoch?(): Promise<string>;
   load(): Promise<PluginSettings>;
   save(input?: SettingsInput): Promise<PluginSettings>;
 }
@@ -117,6 +126,7 @@ interface ServerManagerOptions {
   settingsStore?: SettingsStore;
   viewerServerFactory?: (settings: {
     customDomain: string;
+    externalUrl: string;
     authUsers: AuthUser[];
     host: string;
     httpsCertPath: string;
@@ -145,6 +155,7 @@ interface NetworkEntry {
 const DEFAULT_SETTINGS: PluginSettings = {
   blockedAddresses: [],
   customDomain: "",
+  externalUrl: "",
   allowMetadataEditing: false,
   authUsers: [],
   autoStart: false,
@@ -182,10 +193,16 @@ function defaultSettingsPath() {
 export class SettingsValidationError extends Error {}
 export class SettingsConflictError extends Error {}
 
-export function createSettingsStore({ filePath = defaultSettingsPath() }: { filePath?: string } = {}) {
-  // save() reads the file, merges and writes it back, and load() writes it when migrating or
-  // creating it. Either running alongside a save could write back stale settings over the save, so
-  // all file access runs one at a time.
+interface SettingsStoreOptions {
+  filePath?: string;
+  /** Test hooks: run while the lock is held, before and after the settings file is replaced. */
+  checkpoints?: { beforeRename?(): Promise<void>; afterRename?(): Promise<void> };
+}
+
+export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoints = {} }: SettingsStoreOptions = {}) {
+  // Within this process, file access runs one at a time. Between processes (the plugin, the
+  // standalone panel, the CLI), every write holds the settings file's OS lock and re-reads the file
+  // under it, so each writer applies only its own change to what the file holds then (design §4.4).
   let fileChain: Promise<unknown> = Promise.resolve();
   function queued<T>(task: () => Promise<T>) {
     const run = fileChain.then(task);
@@ -193,35 +210,62 @@ export function createSettingsStore({ filePath = defaultSettingsPath() }: { file
     return run;
   }
 
-  // Reads (and migrates or creates) the file; only called from inside the queue.
-  async function loadNow() {
-    try {
-      const raw = await readFile(filePath, "utf8");
-      const input = withLoadableCustomDomain(JSON.parse(raw));
-      const settings = normalizeSettings(input);
-      if (needsSettingsMigration(input, settings)) {
-        const migrated = withSessionSecret(settings);
-        await writeSettingsFile(filePath, migrated);
-        return migrated;
-      }
-      return settings;
-    } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") {
-        const created = createDefaultSettings();
-        await writeSettingsFile(filePath, created);
-        return created;
-      }
+  async function readText(): Promise<string | null> {
+    return readFile(filePath, "utf8").catch((error: unknown) => {
+      if (isNodeError(error) && error.code === "ENOENT") return null;
       throw error;
+    });
+  }
+
+  // What a write starts from: the file as it is now, migrated in memory, or new settings.
+  function settingsFromText(text: string | null) {
+    if (text === null) return { settings: createDefaultSettings(), write: true };
+    const input = withLoadableCustomDomain(JSON.parse(text));
+    const settings = normalizeSettings(input);
+    if (needsSettingsMigration(input, settings)) return { settings: withSessionSecret(settings), write: true };
+    return { settings, write: false };
+  }
+
+  async function replaceSettings(target: string, text: string) {
+    await writeFileAtomic(target, text, checkpoints.beforeRename);
+    await checkpoints.afterRename?.();
+  }
+
+  async function readEpochFile(resolved: string): Promise<string | null> {
+    return readFile(epochPathFor(resolved), "utf8").catch((error: unknown) => {
+      if (isNodeError(error) && error.code === "ENOENT") return null;
+      throw error;
+    });
+  }
+
+  // Under the lock: a new epoch when the Tailscale address changes, or when there is none yet. It
+  // goes first, so a crash before the settings are written only signs everyone out.
+  async function writeEpochIfNeeded(resolved: string, before: PluginSettings | null, after: PluginSettings) {
+    const missing = (await readEpochFile(resolved)) === null;
+    if (missing || (before !== null && before.externalUrl !== after.externalUrl)) {
+      await writeFileAtomic(epochPathFor(resolved), newEpoch());
     }
+  }
+
+  // Reads (and migrates or creates) the file. Only creation and migration write, under the lock and
+  // from what the file holds by then, so two processes starting at once leave one valid file.
+  async function loadNow(): Promise<PluginSettings> {
+    const first = settingsFromText(await readText());
+    if (!first.write) return first.settings;
+    return withSettingsLock(filePath, async (resolved: string) => {
+      const text = await readText();
+      const current = settingsFromText(text);
+      if (!current.write) return current.settings;
+      await writeEpochIfNeeded(resolved, null, current.settings);
+      await replaceSettings(resolved, serializeSettings(current.settings));
+      return current.settings;
+    });
   }
 
   const revisionOf = (text: string) => createHash("sha256").update(text).digest("base64url") as string;
 
   async function readCurrent() {
-    const text: string | null = await readFile(filePath, "utf8").catch((error: unknown) => {
-      if (isNodeError(error) && error.code === "ENOENT") return null;
-      throw error;
-    });
+    const text = await readText();
     const raw: unknown = text === null ? {} : JSON.parse(text) ?? {};
     return {
       revision: text === null ? "missing" : revisionOf(text),
@@ -237,47 +281,47 @@ export function createSettingsStore({ filePath = defaultSettingsPath() }: { file
     update<T>(
       makeInput: (current: Awaited<ReturnType<typeof readCurrent>>) => SettingsInput,
       validate: (settings: PluginSettings) => Promise<T>,
-    ) {
-      return queued(async () => {
+    ): Promise<{ before: PluginSettings; settings: PluginSettings; result: T }> {
+      return queued(() => withSettingsLock(filePath, async (resolved: string) => {
         const current = await readCurrent();
         const input = makeInput(current);
         const next = await prepareSettings(current.settings, input).catch((error: unknown) => {
           throw new SettingsValidationError(errorMessage(error), { cause: error });
         });
         const result = await validate(next);
-        const target: string = await realpath(filePath).catch((error: unknown) => {
-          if (isNodeError(error) && error.code === "ENOENT") return filePath;
-          throw error;
-        });
-        const dir = dirname(target);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        const temporary = join(dir, `.settings-${randomBytes(12).toString("hex")}.tmp`);
         // Retain hand-written fields and remove the migrated single-user credentials.
         const raw = current.raw && typeof current.raw === "object" && !Array.isArray(current.raw)
           ? current.raw as Record<string, unknown>
           : {};
         const { allowMetadataEditing: _editing, basicAuthUser: _user, passwordHash: _hash, userPasswords: _passwords, ...retained } = raw;
-        const text = serializeSettings(next, retained);
-        try {
-          await writeFile(temporary, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
-          if ((await readCurrent()).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
-          await rename(temporary, target);
-        } finally {
-          await rm(temporary, { force: true });
-        }
+        // A writer without the lock (an older version) may have replaced the file meanwhile.
+        if ((await readCurrent()).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
+        await writeEpochIfNeeded(resolved, current.settings, next);
+        await replaceSettings(resolved, serializeSettings(next, retained));
         return { before: current.settings, settings: next, result };
-      });
+      }));
     },
     load: () => queued(loadNow),
-    save: (input: SettingsInput = {}) => queued(() => saveNow(input)),
+    save: (input: SettingsInput = {}): Promise<PluginSettings> => queued(() => withSettingsLock(filePath, async (resolved: string) => {
+      const current = settingsFromText(await readText()).settings;
+      const next = await prepareSettings(current, input);
+      await writeEpochIfNeeded(resolved, current, next);
+      await replaceSettings(resolved, serializeSettings(next));
+      return next;
+    })),
+    /** The epoch for this settings file, created under the lock when there is none (a server start). */
+    ensureEpoch: (): Promise<string> => queued(async () => {
+      const existing = await readEpochFile(await resolveSettingsPath(filePath));
+      if (existing !== null) return existing;
+      return withSettingsLock(filePath, async (resolved: string) => {
+        const current = await readEpochFile(resolved);
+        if (current !== null) return current;
+        const value = newEpoch();
+        await writeFileAtomic(epochPathFor(resolved), value);
+        return value;
+      });
+    }),
   };
-
-  async function saveNow(input: SettingsInput) {
-    const current = await loadNow();
-    const next = await prepareSettings(current, input);
-    await writeSettingsFile(filePath, next);
-    return next;
-  }
 
   return store;
 }
@@ -323,14 +367,6 @@ function serializeSettings(settings: PluginSettings, retained: Record<string, un
   return `${JSON.stringify({ ...retained, ...canonicalSettings(settings) }, null, 2)}\n`;
 }
 
-async function writeSettingsFile(filePath: string, settings: PluginSettings) {
-  const settingsDir = dirname(filePath);
-  await mkdir(settingsDir, { recursive: true, mode: 0o700 });
-  await chmod(settingsDir, 0o700);
-  await writeFile(filePath, serializeSettings(settings), { encoding: "utf8", mode: 0o600 });
-  await chmod(filePath, 0o600);
-}
-
 function createDefaultSettings(): PluginSettings {
   return withSessionSecret({ ...DEFAULT_SETTINGS });
 }
@@ -358,6 +394,7 @@ function normalizeSettings(input: SettingsInput = {}): PluginSettings {
   return {
     blockedAddresses: normalizeBlockedAddresses(input.blockedAddresses),
     customDomain: normalizeCustomDomain(input.customDomain),
+    externalUrl: storedExternalUrl(input.externalUrl),
     autoStart: Boolean(input.autoStart ?? DEFAULT_SETTINGS.autoStart),
     allowMetadataEditing: authEnabled && authUsersCanEditMetadata(authUsers),
     authUsers,
@@ -382,6 +419,13 @@ function normalizeSettings(input: SettingsInput = {}): PluginSettings {
     uploadMaxSizeMB: normalizeUploadMaxSizeMB(input.uploadMaxSizeMB),
     uploadTimeoutMinutes: normalizeUploadTimeoutMinutes(input.uploadTimeoutMinutes),
   };
+}
+
+// Stored as typed. A value that isn't text (a hand edit) is kept as text too, so it blocks the start
+// instead of silently turning remote access off.
+function storedExternalUrl(value: unknown) {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 // These are only edited by hand, to get out of a tight spot, so a typo falls back to the default
@@ -410,6 +454,7 @@ function canonicalSettings(settings: PluginSettings) {
     settingsVersion: CURRENT_SETTINGS_VERSION,
     blockedAddresses: settings.blockedAddresses,
     customDomain: settings.customDomain,
+    externalUrl: settings.externalUrl,
     authUsers: settings.authUsers,
     autoStart: settings.autoStart,
     authEnabled: settings.authEnabled,
@@ -432,7 +477,7 @@ function canonicalSettings(settings: PluginSettings) {
 
 // Settings whose changes go in the access log, by name only. Passwords, secrets, and bookkeeping stay
 // out, and blocked addresses have their own events.
-const LOGGED_SETTING_FIELDS = ["authEnabled", "authUsers", "autoStart", "customDomain", "host", "httpsCertPath", "httpsEnabled", "httpsKeyPath", "libraryProtectionEnabled", "port", "sessionDurationDays", "sharedLibraries", "trustForwardedFor", "experimentalSort", "uploadMaxSizeMB", "uploadTimeoutMinutes"] as const;
+const LOGGED_SETTING_FIELDS = ["authEnabled", "authUsers", "autoStart", "customDomain", "externalUrl", "host", "httpsCertPath", "httpsEnabled", "httpsKeyPath", "libraryProtectionEnabled", "port", "sessionDurationDays", "sharedLibraries", "trustForwardedFor", "experimentalSort", "uploadMaxSizeMB", "uploadTimeoutMinutes"] as const;
 
 export function changedSettingFields(before: PluginSettings, after: PluginSettings) {
   return LOGGED_SETTING_FIELDS.filter((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
@@ -695,8 +740,9 @@ function createServerManager({
   defaultEagleUserDataPath = defaultEagleUserDataDir,
 }: ServerManagerOptions = {}) {
   let viewer: ManagedViewer | null = null;
-  let stateOverride: ServerStatus = "stopped";
+  let stateOverride: ManagerState = "stopped";
   let lastError = "";
+  let blocked: StartBlock | null = null;
 
   async function snapshot(settings: PluginSettings | null = null) {
     const loadedSettings = settings || await settingsStore.load();
@@ -719,6 +765,7 @@ function createServerManager({
         lanAddresses,
       }),
       lastError: status.lastError || lastError,
+      startBlock: viewer ? null : blocked,
     };
   }
 
@@ -766,6 +813,7 @@ function createServerManager({
   async function createViewer(settings: PluginSettings) {
     return viewerServerFactory({
       customDomain: settings.customDomain,
+      externalUrl: settings.externalUrl,
       host: settings.host,
       httpsCertPath: settings.httpsCertPath,
       httpsEnabled: settings.httpsEnabled,
@@ -796,6 +844,26 @@ function createServerManager({
     async start() {
       const settings = await settingsStore.load();
       const wasRunning = viewer?.status().state === "running";
+      // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
+      // read, before anything is created. A refused plan leaves no viewer behind, so the next start
+      // builds a new one from whatever the settings are then.
+      const block: StartBlock | null = wasRunning ? null : startBlock(planServer({
+        externalUrl: settings.externalUrl,
+        host: settings.host,
+        httpsEnabled: settings.httpsEnabled,
+        hasUsers: settings.authEnabled && settings.authUsers.length > 0,
+      }));
+      blocked = block;
+      if (block) {
+        viewer = null;
+        stateOverride = "blocked";
+        lastError = block.fix;
+        logSystemEvent("server_start_failed", { path: block.code });
+        return snapshot(settings);
+      }
+      // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
+      // doesn't hold up the start.
+      await settingsStore.ensureEpoch?.().catch(() => {});
       try {
         if (!viewer) viewer = await createViewer(settings);
         await viewer.start();
@@ -829,6 +897,7 @@ function createServerManager({
       }
       stateOverride = "stopped";
       lastError = "";
+      blocked = null;
       return snapshot();
     },
 
@@ -938,6 +1007,7 @@ function createServerManager({
 
 module.exports = {
   DEFAULT_SETTINGS,
+  SettingsBusyError,
   SettingsConflictError,
   SettingsValidationError,
   buildAccessUrl,

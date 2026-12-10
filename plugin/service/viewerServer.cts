@@ -6,6 +6,7 @@ const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
+const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
 const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs");
@@ -61,6 +62,8 @@ interface ViewerServerOptions {
   /** How long a request other than an upload may take to send its body. */
   requestBodyTimeoutMs?: number;
   customDomain?: string;
+  /** The Tailscale HTTPS address as stored. Only checked by the start plan until the external route exists. */
+  externalUrl?: string;
   allowMetadataEditing?: boolean;
   authUsers?: AuthUser[];
   basicAuthUsername?: string;
@@ -354,6 +357,7 @@ function createViewerServer({
   accessLog: requestedAccessLog = null,
   blockedAddresses = [],
   customDomain = "",
+  externalUrl = "",
   host = "0.0.0.0",
   allowMetadataEditing = false,
   authUsers = [],
@@ -389,6 +393,10 @@ function createViewerServer({
   let lastError = "";
   let requestCount = 0;
   const resolvedAuthUsers = resolveAuthUsers({ allowMetadataEditing, authUsers, basicAuthUsername, passwordHash, viewerPassword });
+  // The start check again, on what this viewer was actually given (design §4.6). Callers check
+  // first; this keeps a refused combination from ever reaching a listener.
+  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0 }));
+  if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
   const resolvedSessionSecret = String(sessionSecret || "").trim() || randomBytes(32).toString("base64url");
   const authSessions = new Map<string, AuthSession>();
@@ -610,7 +618,7 @@ function createViewerServer({
     }
     return parsed.request;
   };
-  const server = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, async (req: IncomingMessage, res: ServerResponse) => {
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const admitted = admitRequest(req, res);
       if (!admitted) return;
@@ -714,24 +722,30 @@ function createViewerServer({
       const code = error instanceof HttpError && error.code ? { code: error.code } : {};
       sendJson(res, status, { error: errorMessage(error) || "Internal server error", ...code });
     }
-  });
-  admitBeforeExpectations(server, {
-    admit: (req: IncomingMessage, res: ServerResponse) => Boolean(admitRequest(req, res)),
-    expectationFailed: (res: ServerResponse) => refuseRequest(res, 417),
-  });
-  (server as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
+  };
   const openSockets = new Set<Socket>();
-  // The raw TCP socket is reported for both HTTP and HTTPS, so destroying it also ends TLS sessions.
-  server.on("connection", (socket: Socket) => {
-    const remote = socket.remoteAddress || "";
-    if (blockList.isBlocked(remote)) {
-      logBlocked(normalizeClientAddress(remote));
-      socket.destroy();
-      return;
-    }
-    openSockets.add(socket);
-    socket.once("close", () => openSockets.delete(socket));
-  });
+  // Built on the first start, so the certificate files are read only when the server starts.
+  let server: NetServer | null = null;
+  const buildServer = () => {
+    const built = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, handleRequest);
+    admitBeforeExpectations(built, {
+      admit: (req: IncomingMessage, res: ServerResponse) => Boolean(admitRequest(req, res)),
+      expectationFailed: (res: ServerResponse) => refuseRequest(res, 417),
+    });
+    (built as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
+    // The raw TCP socket is reported for both HTTP and HTTPS, so destroying it also ends TLS sessions.
+    built.on("connection", (socket: Socket) => {
+      const remote = socket.remoteAddress || "";
+      if (blockList.isBlocked(remote)) {
+        logBlocked(normalizeClientAddress(remote));
+        socket.destroy();
+        return;
+      }
+      openSockets.add(socket);
+      socket.once("close", () => openSockets.delete(socket));
+    });
+    return built;
+  };
 
   return {
     async start() {
@@ -740,15 +754,16 @@ function createViewerServer({
       void sweepUploads();
       lastError = "";
       try {
+        const listening = server ??= buildServer();
         await new Promise<void>((resolveStart, rejectStart) => {
-          server.once("error", rejectStart);
-          server.listen(port, host, () => {
-            server.off("error", rejectStart);
+          listening.once("error", rejectStart);
+          listening.listen(port, host, () => {
+            listening.off("error", rejectStart);
             resolveStart();
           });
         });
-        serverInstance = server;
-        const address = server.address();
+        serverInstance = listening;
+        const address = listening.address();
         boundAddress = typeof address === "object" && address ? address.address : host;
         boundPort = typeof address === "object" && address ? address.port : port;
         state = "running";

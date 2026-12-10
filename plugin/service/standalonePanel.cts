@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 
 const { accessLogCsv } = require("./accessLog.cjs");
 const { serveStatic, securityHeaders } = require("./static.cjs");
+const { SettingsBusyError } = require("./settingsLock.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, tooManyHeaderLines } = require("./requestRoute.cjs");
 
 export const DEFAULT_PANEL_PORT = 41531;
@@ -200,7 +201,7 @@ export async function startStandalonePanel(controls: PanelControls, {
       if (res.headersSent) res.destroy();
       else {
         const status = error instanceof PanelRequestError ? error.status
-          : error instanceof SettingsConflictError ? 409
+          : error instanceof SettingsConflictError || error instanceof SettingsBusyError ? 409
           : error instanceof SettingsValidationError ? 400
           : 500;
         json(res, status, {

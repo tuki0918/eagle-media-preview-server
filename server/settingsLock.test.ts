@@ -1,0 +1,257 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+import { afterEach, test } from "vitest";
+
+// The settings lock and epoch file (design §4.4), step S2. Writers in other processes are real
+// child processes using the real store (server/fixtures/settingsWriter.cjs); nothing is mocked.
+// Written to run on Windows too (share-mode lock); it has only been run on macOS so far.
+
+const require = createRequire(import.meta.url);
+const RUNTIME = resolve("dist/.generated/plugin-service/runtime.cjs");
+const { createSettingsStore, hashPassword } = require(RUNTIME);
+const { LOCK_WAIT_MS, settingsLockSupported } = require("../dist/.generated/plugin-service/settingsLock.cjs");
+const WRITER = resolve("server/fixtures/settingsWriter.cjs");
+const BUSY = /Settings are being saved by another window\. Try again\./;
+
+const children: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+});
+
+interface Writer {
+  child: ChildProcess;
+  request(message: Record<string, unknown>): Promise<{ ok: boolean; error?: string; settings?: Record<string, unknown>; revision?: string }>;
+  paused(): Promise<string>;
+  resume(): void;
+}
+
+async function writer(filePath: string): Promise<Writer> {
+  const child = fork(WRITER, [RUNTIME, filePath], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  children.push(child);
+  let next = 0;
+  const pending = new Map<number, (body: never) => void>();
+  const pauses: Array<(stage: string) => void> = [];
+  const pausedStages: string[] = [];
+  child.on("message", (message: { id?: number; type?: string; stage?: string }) => {
+    if (message.type === "paused") {
+      const waiter = pauses.shift();
+      if (waiter) waiter(message.stage!);
+      else pausedStages.push(message.stage!);
+    } else if (message.id !== undefined) {
+      pending.get(message.id)?.(message as never);
+      pending.delete(message.id);
+    }
+  });
+  await new Promise<void>((resolveReady) => child.once("message", () => resolveReady()));
+  return {
+    child,
+    request(message) {
+      const id = (next += 1);
+      return new Promise((resolveReply) => {
+        pending.set(id, resolveReply as never);
+        child.send({ id, ...message });
+      });
+    },
+    paused() {
+      const stage = pausedStages.shift();
+      return stage ? Promise.resolve(stage) : new Promise((resolvePause) => pauses.push(resolvePause));
+    },
+    resume() {
+      child.send({ type: "continue" });
+    },
+  };
+}
+
+async function settingsDir() {
+  return mkdtemp(join(tmpdir(), "emps-lock-"));
+}
+
+async function seed(filePath: string, settings: Record<string, unknown> = {}) {
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532, ...settings }, null, 2));
+}
+
+const onDisk = async (filePath: string) => JSON.parse(await readFile(filePath, "utf8"));
+const lockTest = test.skipIf(!settingsLockSupported);
+
+lockTest("two processes saving different fields at once both keep their change; a stale panel form fails", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath);
+  const [first, second] = [await writer(filePath), await writer(filePath)];
+  for (let round = 1; round <= 5; round += 1) {
+    const results = await Promise.all([
+      first.request({ type: "save", input: { sessionDurationDays: round } }),
+      second.request({ type: "save", input: { uploadTimeoutMinutes: round * 10 } }),
+    ]);
+    assert.ok(results.every((result) => result.ok), JSON.stringify(results));
+    const saved = await onDisk(filePath);
+    assert.equal(saved.sessionDurationDays, round);
+    assert.equal(saved.uploadTimeoutMinutes, round * 10);
+  }
+  // The panel's save carries the revision its form was read at.
+  const { revision } = await second.request({ type: "read" });
+  assert.ok((await first.request({ type: "save", input: { autoStart: true } })).ok);
+  const stale = await second.request({ type: "update", revision, input: { sessionDurationDays: 30 } });
+  assert.equal(stale.ok, false);
+  assert.match(stale.error!, /Settings changed/);
+  assert.equal((await onDisk(filePath)).sessionDurationDays, 5);
+});
+
+lockTest("a stale plugin snapshot doesn't undo a port change saved by the panel", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath, { port: 41532 });
+  const plugin = createSettingsStore({ filePath });
+  const before = await plugin.load();
+  assert.equal(before.port, 41532);
+  const panel = await writer(filePath);
+  const { revision } = await panel.request({ type: "read" });
+  assert.ok((await panel.request({ type: "update", revision, input: { port: 41600 } })).ok);
+  // The plugin still holds the old settings, and saves only what it changed.
+  const saved = await plugin.save({ autoStart: true });
+  assert.equal(saved.port, 41600);
+  assert.equal((await onDisk(filePath)).port, 41600);
+  assert.equal((await onDisk(filePath)).autoStart, true);
+});
+
+for (const stage of ["before-rename", "after-rename"]) {
+  lockTest(`a holder paused ${stage.replace("-", " ")} makes the other process wait, then fail after ${LOCK_WAIT_MS / 1000} s; nothing is lost`, async () => {
+    const filePath = join(await settingsDir(), "settings.json");
+    await seed(filePath);
+    const holder = await writer(filePath);
+    const held = holder.request({ type: "save", pause: stage, input: { sessionDurationDays: 9 } });
+    assert.equal(await holder.paused(), stage);
+    const other = createSettingsStore({ filePath });
+    const started = Date.now();
+    await assert.rejects(() => other.save({ uploadTimeoutMinutes: 15 }), BUSY);
+    const waited = Date.now() - started;
+    assert.ok(waited >= LOCK_WAIT_MS - 100 && waited < LOCK_WAIT_MS + 1500, `waited ${waited} ms`);
+    holder.resume();
+    assert.ok((await held).ok);
+    await other.save({ uploadTimeoutMinutes: 15 });
+    const saved = await onDisk(filePath);
+    assert.equal(saved.sessionDurationDays, 9);
+    assert.equal(saved.uploadTimeoutMinutes, 15);
+  });
+}
+
+lockTest("a holder killed while holding the lock releases it at once; the file holds the last completed save", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath);
+  const holder = await writer(filePath);
+  assert.ok((await holder.request({ type: "save", input: { sessionDurationDays: 4 } })).ok);
+  void holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 8 } });
+  await holder.paused();
+  const exited = new Promise((resolveExit) => holder.child.once("exit", resolveExit));
+  holder.child.kill("SIGKILL");
+  await exited;
+  const other = createSettingsStore({ filePath });
+  const started = Date.now();
+  await other.save({ uploadTimeoutMinutes: 20 });
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+  const saved = await onDisk(filePath);
+  assert.equal(saved.sessionDurationDays, 4);
+  assert.equal(saved.uploadTimeoutMinutes, 20);
+});
+
+lockTest("first creation and migration by two processes at once leave one valid file", async () => {
+  for (const legacy of [false, true]) {
+    const filePath = join(await settingsDir(), "settings.json");
+    if (legacy) await writeFile(filePath, JSON.stringify({ settingsVersion: 1, passwordHash: hashPassword("x"), basicAuthUser: "eagle", authEnabled: true }));
+    const [first, second] = [await writer(filePath), await writer(filePath)];
+    const [a, b] = await Promise.all([first.request({ type: "load" }), second.request({ type: "load" })]);
+    assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
+    // Both read what one of them wrote: the same new session secret.
+    assert.equal(a.settings!.sessionSecret, b.settings!.sessionSecret);
+    const saved = await onDisk(filePath);
+    assert.equal(saved.settingsVersion, 2);
+    assert.equal(saved.sessionSecret, a.settings!.sessionSecret);
+    if (legacy) assert.equal(saved.authUsers[0].username, "eagle");
+    const names = (await readdir(join(filePath, ".."))).filter((name) => name.endsWith(".tmp"));
+    assert.deepEqual(names, []);
+  }
+});
+
+lockTest("a symlinked folder and a symlink to the file share the file's lock", async () => {
+  const dir = await settingsDir();
+  const realDir = join(dir, "real");
+  await mkdir(realDir);
+  const filePath = join(realDir, "settings.json");
+  await seed(filePath);
+  await symlink(realDir, join(dir, "linked"), process.platform === "win32" ? "junction" : "dir");
+  await symlink(filePath, join(dir, "settings-link.json"));
+  const holder = await writer(filePath);
+  for (const viaPath of [join(dir, "linked", "settings.json"), join(dir, "settings-link.json")]) {
+    const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
+    await holder.paused();
+    await assert.rejects(() => createSettingsStore({ filePath: viaPath }).save({ autoStart: true }), BUSY, viaPath);
+    holder.resume();
+    assert.ok((await held).ok);
+    // Saved through the link, the file stays a link and the target holds the change.
+    await createSettingsStore({ filePath: viaPath }).save({ uploadTimeoutMinutes: 25 });
+    assert.equal((await onDisk(filePath)).uploadTimeoutMinutes, 25);
+  }
+  assert.ok((await stat(join(dir, "settings-link.json"))).isFile());
+  assert.deepEqual((await readdir(dir)).sort(), ["linked", "real", "settings-link.json"]);
+  assert.deepEqual((await readdir(realDir)).filter((name) => name.endsWith(".lock")), ["settings.json.lock"]);
+});
+
+lockTest("two settings files in one folder have their own lock and epoch; one never waits for the other", async () => {
+  const dir = await settingsDir();
+  const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
+  await seed(a);
+  await seed(b);
+  const holder = await writer(a);
+  const held = holder.request({ type: "save", pause: "before-rename", input: { autoStart: true } });
+  await holder.paused();
+  const started = Date.now();
+  await createSettingsStore({ filePath: b }).save({ autoStart: true });
+  assert.ok(Date.now() - started < 1000);
+  holder.resume();
+  assert.ok((await held).ok);
+  const names = (await readdir(dir)).sort();
+  for (const name of ["a.json.epoch", "a.json.lock", "b.json.epoch", "b.json.lock"]) assert.ok(names.includes(name), names.join(", "));
+  assert.notEqual(await readFile(join(dir, "a.json.epoch"), "utf8"), await readFile(join(dir, "b.json.epoch"), "utf8"));
+});
+
+lockTest("a lock that can't be opened for another reason fails the save and changes nothing", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  await seed(filePath, { sessionDurationDays: 3 });
+  const before = await readFile(filePath, "utf8");
+  // A folder where the lock file goes: opening it fails with something other than "busy".
+  await mkdir(`${filePath}.lock`);
+  await assert.rejects(() => createSettingsStore({ filePath }).save({ sessionDurationDays: 5 }), (error: NodeJS.ErrnoException) => !BUSY.test(error.message) && Boolean(error.code));
+  assert.equal(await readFile(filePath, "utf8"), before);
+});
+
+test("epoch: created once, replaced only when the Tailscale address changes, untouched by hand edits", async () => {
+  const filePath = join(await settingsDir(), "settings.json");
+  const epochPath = `${filePath}.epoch`;
+  const store = createSettingsStore({ filePath });
+  await store.load();
+  const created = await readFile(epochPath, "utf8");
+  assert.match(created, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(await store.ensureEpoch(), created);
+  await store.save({ sessionDurationDays: 3 });
+  assert.equal(await readFile(epochPath, "utf8"), created);
+  await store.save({ externalUrl: "https://mac.tail1234.ts.net" });
+  const rotated = await readFile(epochPath, "utf8");
+  assert.notEqual(rotated, created);
+  await store.save({ externalUrl: "" });
+  const cleared = await readFile(epochPath, "utf8");
+  assert.ok(![created, rotated].includes(cleared));
+  // A hand edit is read as it is and doesn't touch the epoch.
+  const text = JSON.parse(await readFile(filePath, "utf8"));
+  await writeFile(filePath, JSON.stringify({ ...text, sessionDurationDays: 11, externalUrl: "https://other.tail1234.ts.net" }));
+  const loaded = await createSettingsStore({ filePath }).load();
+  assert.equal(loaded.sessionDurationDays, 11);
+  assert.equal(loaded.externalUrl, "https://other.tail1234.ts.net");
+  assert.equal(await readFile(epochPath, "utf8"), cleared);
+  // A missing epoch is created again by the next start or write, with a new value.
+  const { rm } = await import("node:fs/promises");
+  await rm(epochPath);
+  const fresh = await createSettingsStore({ filePath }).ensureEpoch();
+  assert.ok(![created, rotated, cleared].includes(fresh));
+});

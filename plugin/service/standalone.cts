@@ -15,6 +15,7 @@ const { buildAccessUrl, getLanAddresses } = require("./runtime.cjs");
 const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolveStandaloneConfig } = require("./standaloneConfig.cjs");
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
+const { planServer, startBlock } = require("./startPlan.cjs");
 
 interface ServeOptions {
   accessLogPath: string;
@@ -22,6 +23,7 @@ interface ServeOptions {
   allowUnknownFormat: boolean;
   command: "serve";
   configPath: string;
+  externalUrl: string;
   follow: boolean;
   help: boolean;
   host: string;
@@ -46,6 +48,7 @@ type LibraryStatus = "idle" | "not found" | "not shared";
 
 interface ServerPlan {
   customDomain: string;
+  externalUrl: string;
   host: string;
   httpsCertPath: string;
   httpsEnabled: boolean;
@@ -85,6 +88,7 @@ Options:
   --library <path>          Serve this library; repeat for more. Replaces standalone.json's servers
   --port <number>           With --library: the port (default: settings.json's; 0 for any free one)
   --host <address>          With --library: the address to listen on (default: settings.json's)
+  --external-url <url>      With --library: this server's Tailscale HTTPS address (https://<name>.ts.net)
   --settings <file>         The plugin's settings (default: ~/.eagle-media-preview-server/settings.json)
   --config <file>           The servers (default: ~/.eagle-media-preview-server/standalone.json; CLI only)
   --access-log <file>       Where to write the access log (default: ~/.eagle-media-preview-server/standalone-access-log.jsonl)
@@ -98,7 +102,7 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
   const command = argv[0] === "logs" ? "logs" : "serve";
   const args = command === "logs" ? argv.slice(1) : argv;
   const common = { accessLogPath: "", configPath: "", follow: false, help: false, settingsPath: "" };
-  const serve: ServeOptions = { ...common, command: "serve", allowAnonymousLan: false, allowUnknownFormat: false, host: "", libraries: [], panel: false, port: "" };
+  const serve: ServeOptions = { ...common, command: "serve", allowAnonymousLan: false, allowUnknownFormat: false, externalUrl: "", host: "", libraries: [], panel: false, port: "" };
   const logs: LogsOptions = { ...common, command: "logs", lines: 50 };
   const target = command === "logs" ? logs : serve;
   const flags = new Set<string>();
@@ -130,6 +134,7 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
       serve.panelPort = Number(port);
     } else if (command === "serve" && flag === "--port") serve.port = value();
     else if (command === "serve" && flag === "--host") serve.host = value();
+    else if (command === "serve" && flag === "--external-url") serve.externalUrl = value();
     else if (command === "serve" && flag === "--allow-anonymous-lan") serve.allowAnonymousLan = true;
     else if (command === "serve" && flag === "--allow-unknown-format") serve.allowUnknownFormat = true;
     else throw new Error(`Unknown option: ${arg}`);
@@ -183,6 +188,7 @@ async function runStandalone(argv: string[], {
   const overrides = {
     allowAnonymousLan: options.allowAnonymousLan,
     configPath: options.configPath,
+    externalUrl: options.externalUrl,
     host: options.host,
     libraries: options.libraries,
     port: options.port,
@@ -227,9 +233,28 @@ async function runStandalone(argv: string[], {
     },
   };
 
+  // Why a server was refused by the start check, shown with its status.
+  const blockFixes = new Map<number, string>();
+
   async function startServer(index: number) {
     if (running.has(index)) return;
     const server = config.servers[index];
+    // Before any library, certificate or listener is touched (design §4.6).
+    const block = startBlock(planServer({
+      externalUrl: server.externalUrl,
+      host: server.host,
+      httpsEnabled: server.httpsEnabled,
+      hasUsers: config.common.authUsers.length > 0,
+    }));
+    if (block) {
+      serverStatus[index] = `blocked: ${block.code}`;
+      blockFixes.set(index, block.fix);
+      recorder.record({ type: "system", event: "server_start_failed", ip: "this computer", path: `port ${server.port}: ${serverStatus[index]}` });
+      return;
+    }
+    blockFixes.delete(index);
+    // A first start creates the session epoch next to the settings file (design §4.4).
+    await settingsStore.ensureEpoch().catch(() => {});
     const served = new Set<Backend>();
     for (const library of server.libraries) {
       const key = libraryPathKey(library.path);
@@ -265,6 +290,7 @@ async function runStandalone(argv: string[], {
         accessLog: recorder,
         backends: [...served],
         customDomain: server.customDomain,
+        externalUrl: server.externalUrl,
         host: server.host,
         httpsCertPath: server.httpsCertPath,
         httpsEnabled: server.httpsEnabled,
@@ -356,7 +382,10 @@ async function runStandalone(argv: string[], {
     for (const [index, server] of config.servers.entries()) {
       const url = running.get(index)?.url
         ?? buildAccessUrl({ customDomain: server.customDomain, host: server.host, httpsEnabled: server.httpsEnabled, port: server.port, lanAddresses });
-      const status = serverStatus[index] === "running" ? "running" : serverStatus[index].startsWith("port in use") ? "port in use" : "not started";
+      const status = serverStatus[index] === "running" ? "running"
+        : serverStatus[index].startsWith("port in use") ? "port in use"
+        : serverStatus[index].startsWith("blocked: ") ? serverStatus[index]
+        : "not started";
       server.libraries.forEach((library, position) => {
         rows.push(position === 0
           ? [String(running.get(index)?.viewer.status().boundPort || server.port || "-"), status, url, library.name, describeLibrary(library.path)]
@@ -378,7 +407,7 @@ async function runStandalone(argv: string[], {
     log("");
     for (const line of statusTable()) log(line);
     for (const [index, status] of serverStatus.entries()) {
-      if (status !== "running") log(`  Server ${index + 1}: ${status}`);
+      if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
     }
     log("");
   }
