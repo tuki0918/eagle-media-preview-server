@@ -158,13 +158,12 @@ async function runSeed(seed: number) {
     } else if (op === "libraries") {
       call = manager.libraries({ current: null, userDataPath: dir });
     } else {
-      // Another window changes a setting the plugin applies only on its next start. Without the
-      // settings lock between stores (Linux, owner decision 15), a write that finds the file changed
-      // under it is refused rather than losing the other change; that refusal is the expected outcome.
-      call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null).catch((error: Error) => {
-        if (!settingsLockSupported && /Settings changed on disk/.test(error.message)) return null;
-        throw error;
-      });
+      // Another window changes a setting the plugin applies only on its next start. Where stores have
+      // no lock between them (Linux, owner decision 15; Eagle doesn't run there), two writers at once
+      // can lose a write by design, so there this write runs alone, with everything else settled.
+      if (!settingsLockSupported) await Promise.all(pending);
+      call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null);
+      if (!settingsLockSupported) await call.catch(() => null);
     }
     pending.push(call.catch((error: Error) => violations.push(`${op} failed: ${error.message}`)));
     if (next() < 0.5) await pause();

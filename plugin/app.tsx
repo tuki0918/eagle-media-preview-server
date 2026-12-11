@@ -152,8 +152,10 @@ function App() {
   // action or until that state changes (Hammer S6b 11, Jelly 4).
   const [checkNote, setCheckNote] = useState<{ text: string; key: string } | null>(null);
   const checkRequestRef = useRef(0);
-  // The request a check is running for: one check per action, whoever asks for it.
-  const checkRunningRef = useRef(-1);
+  // The request a check has run for: one check per action and per start, whoever asks for it and
+  // whether or not the first one is still running (the switch's check and the start check after its
+  // render would otherwise both run).
+  const checkedRequestRef = useRef(-1);
   // The switch's own flow (S6e): it shows off until the forwarding is created, and takes no click.
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
@@ -436,6 +438,10 @@ function App() {
     if (!checkOnStart || switchingRef.current) return;
     void autoCheck(checkKey);
   }, [checkOnStart]);
+  // A stop the panel sees ends the run: a check still in flight is dropped, and the next start checks.
+  useEffect(() => {
+    if (serverState !== "running") checkRequestRef.current += 1;
+  }, [serverState]);
 
   // Uses only refs and the state setter, so the library-change listener registered once can call it.
   async function refreshSortIndexStatus() {
@@ -1439,11 +1445,16 @@ function App() {
     const forwarding = forwardingRef.current;
     if (!forwarding) return;
     const request = checkRequestRef.current;
-    if (checkRunningRef.current === request) return;
-    checkRunningRef.current = request;
+    if (checkedRequestRef.current === request) return;
+    checkedRequestRef.current = request;
     try {
       const view = await refreshTailscale();
-      if (request !== checkRequestRef.current || !view?.available || !view.check) return;
+      if (request !== checkRequestRef.current) return;
+      if (!view?.available || !view.check) {
+        // Nothing could be checked: a later ask for this request may check.
+        checkedRequestRef.current = -1;
+        return;
+      }
       const { outcome, view: next } = await forwarding.checkConnection(view.check);
       if (request !== checkRequestRef.current) return;
       setTailscaleView(next);
@@ -1452,8 +1463,6 @@ function App() {
     } catch (error) {
       if (request !== checkRequestRef.current) return;
       setCheckNote({ text: errorMessage(error), key });
-    } finally {
-      if (checkRunningRef.current === request) checkRunningRef.current = -1;
     }
   }
 
