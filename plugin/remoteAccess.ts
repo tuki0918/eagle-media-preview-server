@@ -138,10 +138,11 @@ export function tailscaleProblemLine(reason: string, started: boolean) {
 }
 
 /**
- * The running server answers on an earlier Tailscale address than the saved one (saved since it
- * started, by another window or the CLI): the restart applies it (review s6d-2 finding 2).
+ * The running server answers on another Tailscale address than the saved one, or on none, or the
+ * saved one was cleared (saved since it started, by another window or the CLI): the restart applies
+ * it (review s6d-2 finding 2, s6d-3 finding 2).
  */
-export const RESTART_FOR_ADDRESS = "The server still uses its earlier Tailscale address. Restart the server to use the saved one.";
+export const RESTART_FOR_ADDRESS = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
 
 /** Check connection while the server is stopped: nothing is sent (S6c 6). */
 export const CHECK_STOPPED = "The server is stopped. Start it, then check.";

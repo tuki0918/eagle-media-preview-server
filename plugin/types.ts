@@ -96,6 +96,12 @@ export interface PluginStatus {
   tailscaleName?: { kind: string; reason?: string } | null;
   /** The external origin the running viewer serves ("" for none), null while none runs (S6d fix 1). */
   activeOrigin?: string | null;
+  /** The saved address as the manager reads it (S6d fix 3): canonical origin ("" unset or invalid). */
+  configuredOrigin?: string;
+  /** Whether the saved address names a Tailscale host (`*.ts.net`), as the manager reads it. */
+  configuredTailscaleName?: boolean;
+  /** The saved address's HTTPS port, null when unset or invalid. */
+  configuredServePort?: number | null;
   state?: ServerState | string;
   url?: string;
 }

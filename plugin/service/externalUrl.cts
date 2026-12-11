@@ -76,6 +76,25 @@ function canonicalHost(rawHost: string) {
   return host;
 }
 
-module.exports = { ExternalUrlError, externalUrlIsSet, normalizeExternalUrl };
+/** A Tailscale MagicDNS name (`*.ts.net`), canonical host as normalizeExternalUrl gives it. */
+function isTailscaleHost(host: string) {
+  return /\.ts\.net$/.test(host);
+}
+
+/**
+ * The canonical origin of this Mac's name as Tailscale reported it, or null when the name isn't a
+ * valid host name in the address grammar above, or isn't a Tailscale name (review s6d-3 finding 3).
+ * Every name read from Tailscale passes here before it can reach the settings or the panel.
+ */
+function tailscaleNameOrigin(name: string): string | null {
+  try {
+    const { origin, authority } = normalizeExternalUrl(`https://${name}`);
+    return authority.port === null && authority.host === name && isTailscaleHost(authority.host) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { ExternalUrlError, externalUrlIsSet, isTailscaleHost, normalizeExternalUrl, tailscaleNameOrigin };
 
 export type { ExternalAuthority, ExternalUrl };

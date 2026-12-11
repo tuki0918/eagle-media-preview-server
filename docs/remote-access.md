@@ -47,7 +47,9 @@ If the name can't be used when the server starts, the server starts without the 
 
 Until that restart, the server runs without the Tailscale address: the Endpoint and the QR code are this Mac's or your network's, and **Turn on forwarding** and **Check connection** aren't offered. **Turn off forwarding** still is.
 
-The address is fixed while the server runs. If another app or the command line saves a different address while the server is starting, the start uses that address and doesn't change it. If this Mac's name in Tailscale changes, the next start uses the new name, and every device signs in again, as after any address change.
+The address is fixed while the server runs. If another app or the command line saves a different address while the server is starting, the start uses that address and doesn't change it. If one changes, sets or clears the address while the server runs, **Server Status** and **Settings → Tailscale** say "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one."
+
+If Tailscale reports a name that isn't a valid host name, the plugin treats it like a name it couldn't read: the saved address stays as it is, and the server starts without it. If this Mac's name in Tailscale changes, the next start uses the new name, and every device signs in again, as after any address change.
 
 With the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, from a macOS account that isn't an administrator, or with more than one Tailscale account on this Mac, the plugin can't read the name, and **Settings → Tailscale** has an **HTTPS address** field instead (see "With the command" below). A saved address that isn't a Tailscale name, such as one for your own reverse proxy, also keeps its field.
 

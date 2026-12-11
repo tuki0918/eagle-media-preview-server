@@ -38,7 +38,7 @@ const origin = "https://studio-mac.tail1234.ts.net";
 const turnOff = { action: "turn_off", confirm: null, scope: "configured", bound: { profileId: "p", nodeId: "n", host: "studio-mac.tail1234.ts.net", servePort: 443, state: "on", targetPort: 41532, viewerPort: null, etag: "" } };
 const tailscaleView = {
   available: true,
-  identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac.tail1234.ts.net" },
+  identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac.tail1234.ts.net", origin },
   build: null,
   address: { host: "studio-mac.tail1234.ts.net", servePort: 443, origin },
   addressMatches: true,

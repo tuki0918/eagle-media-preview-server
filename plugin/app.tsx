@@ -35,6 +35,8 @@ interface ServerManager {
   signOutAllDevices?(): Promise<void>;
   resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
   dismissLegacyHttpsNotice?(): Promise<PluginStatus>;
+  /** A typed address as the manager reads it: canonical origin ("" unset or invalid), Tailscale name, HTTPS port. */
+  describeAddress?(value: string): { origin: string; tailscaleName: boolean; servePort: number | null };
 }
 
 /** The Tailscale forwarding line's service (design §8.1–§8.3); only on the plugin's switch path. */
@@ -224,7 +226,8 @@ function App() {
   // path): no HTTPS address field, and a reason with the next step when the name can't be used now.
   const verifiedPath = Boolean(forwardingRef.current && tailscaleView && (tailscaleView.available || tailscaleView.verified));
   // A saved address for another name (a reverse proxy) keeps its field.
-  const showAddress = !verifiedPath || (savedExternalUrl !== "" && !/^https:\/\/[^/:?#]+\.ts\.net(:\d+)?\/?$/i.test(savedExternalUrl));
+  // Whether it names a Tailscale host is the manager's reading of the saved address (review s6d-3).
+  const showAddress = !verifiedPath || (savedExternalUrl !== "" && status.configuredTailscaleName !== true);
   // S6d 3: the running viewer started without its Tailscale address; its Endpoint is local or LAN.
   const runningWithoutName = serverState === "running" && status.tailscaleName?.kind === "unusable" ? status.tailscaleName.reason || "unconfirmed" : null;
   // The running viewer doesn't answer on the saved address (review s6d-1 finding 5): its Endpoint and
@@ -233,9 +236,11 @@ function App() {
   // The origin the running viewer answers on, as the manager reports it; null while stopped or from a
   // manager that doesn't report it (then the saved address is the running one).
   const activeOrigin = serverState === "running" && typeof status.activeOrigin === "string" ? status.activeOrigin : null;
-  // Running on an earlier address than the saved one (review s6d-2 finding 2): the view describes the
-  // saved address, so none of its state is shown as the running viewer's; a restart applies it.
-  const restartForAddress = tailscaleOn && Boolean(activeOrigin) && activeOrigin !== originOfAddress(savedExternalUrl);
+  // The running viewer's origin isn't the saved one, in either direction, to or from none (review
+  // s6d-2 finding 2, s6d-3 findings 1 and 2): the view describes the saved address, so none of its
+  // state is shown as the running viewer's, and a restart applies the saved one. Both are the
+  // manager's canonical origins; the panel doesn't read addresses itself.
+  const restartForAddress = activeOrigin !== null && typeof status.configuredOrigin === "string" && activeOrigin !== status.configuredOrigin;
   // The view's forwarding state and Check apply to the running viewer only when they describe its origin.
   const viewIsForRunning = activeOrigin === null || Boolean(tailscaleView?.available && activeOrigin !== "" && tailscaleView.address.origin === activeOrigin);
   // Why Tailscale's name can't be used now, in Tailscale mode on the verified path.
@@ -269,6 +274,8 @@ function App() {
   // Open in browser: the plugin can't check them (§8.2; Hammer S6b-2 5).
   const checkShown = tailscaleOn && (serverState !== "running" || (!runningWithoutRoute && !restartForAddress && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected))));
   const tailscalePort = Number(savedSettings.port) || 41532;
+  // P of the saved address (§7.4), as the manager reads it: 443 without one.
+  const configuredServePort = status.configuredServePort ?? 443;
   // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
   const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: !verifiedPath, running: serverState === "running" });
   // Server Status's one warning line (S6d 1): Tailscale's name not usable first, then forwarding.
@@ -1092,7 +1099,7 @@ function App() {
    */
   async function confirmLeavingTailscale(): Promise<{ d3: boolean; servePort: number } | null> {
     const view = tailscaleViewRef.current;
-    const servePort = servePortOf(savedExternalUrl);
+    const servePort = configuredServePort;
     let d3 = !forwardingRef.current || !view?.available || view.forwarding.code === "foreground";
     if (view?.available && FORWARDING_ON_CODES.has(view.forwarding.code)) {
       const turnOff = view.forwarding.offers.find((offer) => offer.action === "turn_off");
@@ -1119,7 +1126,7 @@ function App() {
    */
   async function freshTailscaleOrigin(): Promise<string | null> {
     const fresh = await refreshTailscale();
-    return fresh?.available && fresh.httpsReady ? `https://${fresh.identity.dnsName}` : null;
+    return fresh?.available && fresh.httpsReady ? fresh.identity.origin : null;
   }
 
   // The Tailscale switch sets the server's mode only; it never writes Tailscale settings (§7.1).
@@ -1217,6 +1224,16 @@ function App() {
    * D3 when the address is emptied on the copy path (§6 "Later changes"; Hammer S6b 4, 6, 9).
    * Nothing is written to Tailscale unless a dialog's own button asks for it.
    */
+  // Two typed addresses are the same when the manager reads them as one origin (a trailing dot, case,
+  // :443); one it can't read is the same only as typed (review s6d-3).
+  function sameAddress(a: string, b: string) {
+    if (a === b) return true;
+    const describe = managerRef.current?.describeAddress;
+    if (!describe) return false;
+    const origin = describe(a).origin;
+    return origin !== "" && origin === describe(b).origin;
+  }
+
   async function saveWithChecks({ patch = {}, starting = false, confirmed = false, hostIfNeeded, successMessage = "Saved" }: { patch?: Record<string, unknown>; starting?: boolean; confirmed?: boolean; hostIfNeeded?: string; successMessage?: string } = {}) {
     if (busyCountRef.current > 0) return false;
     clearCheckNote();
@@ -1227,7 +1244,8 @@ function App() {
     const oldPort = Number(base.port);
     const newPort = Number(draft.port);
     const nextPatch: Record<string, unknown> = { ...patch };
-    if (newUrl && (newUrl !== oldUrl || starting) && usersMissing()) {
+    const addressChanged = !sameAddress(newUrl, oldUrl);
+    if (newUrl && (addressChanged || starting) && usersMissing()) {
       if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
       return false;
     }
@@ -1255,7 +1273,7 @@ function App() {
     if (oldUrl && !newUrl) {
       leaving = await confirmLeavingTailscale();
       if (!leaving) return false;
-    } else if (mapped && mapped.available && oldUrl && newUrl !== oldUrl) {
+    } else if (mapped && mapped.available && oldUrl && addressChanged) {
       const turnOff = mapped.forwarding.offers.find((offer) => offer.action === "turn_off");
       if (turnOff) {
         const choice = await ask(dialogs.d15Address(lineOrigin(mapped, mapped.forwarding.servePort)));
@@ -1584,7 +1602,7 @@ function App() {
             <TailscaleTab
               view={forwardingRef.current ? tailscaleView : null}
               port={tailscalePort}
-              servePort={servePortOf(savedExternalUrl)}
+              servePort={configuredServePort}
               endpointOrigin={endpointOrigin}
               busy={formDisabled || tailscaleBusy}
               copyPath={!verifiedPath}
@@ -1823,21 +1841,6 @@ function sameMapping(next: Offer, chosen: Offer) {
 function sameSettingsExcept(a: PluginSettings, b: PluginSettings, keys: string[]) {
   const pick = (value: PluginSettings) => (Object.keys(value) as Array<keyof PluginSettings>).filter((key) => !keys.includes(key) && key !== "blockedAddresses" && value[key] !== undefined).sort().map((key) => [key, value[key]]);
   return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
-}
-
-/** The origin of a saved address, as the manager reports origins ("" when it has none). */
-function originOfAddress(externalUrl: string) {
-  try {
-    return externalUrl ? new URL(externalUrl).origin : "";
-  } catch {
-    return "";
-  }
-}
-
-/** P of a saved address: 443 without a port (§7.4). */
-function servePortOf(externalUrl: unknown) {
-  const match = /^https:\/\/[^/:?#]+:(\d+)\/?$/i.exec(String(externalUrl || "").trim());
-  return match ? Number(match[1]) : 443;
 }
 
 function createNameReader(): (() => Promise<unknown>) | null {

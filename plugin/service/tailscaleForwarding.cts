@@ -2,7 +2,7 @@ const net = require("net");
 const tls = require("tls");
 const { LocalApiNoAnswerError, TailscaleAccessError, openLocalApi } = require("./tailscaleAccess.cjs");
 const { classifyPort, normalizeDnsName, otherServePorts, parseServeConfig, sameServeConfig, withMapping, withTarget, withoutMapping } = require("./tailscaleServe.cjs");
-const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, normalizeExternalUrl, tailscaleNameOrigin } = require("./externalUrl.cjs");
 
 import type { AccessOptions, AccessRefusal, AllowedBuild, LocalApi } from "./tailscaleAccess.cjs";
 import type { JsonObject, ParsedServeConfig, PortState, ServeConfig } from "./tailscaleServe.cjs";
@@ -138,7 +138,8 @@ type View =
   | { available: false; reason: CopyReason; commands: CopyCommands; verified?: boolean }
   | {
     available: true;
-    identity: { profileId: string; nodeId: string; dnsName: string };
+    /** `origin`: this Mac's address on 443, canonical, from a validated name (what the switch saves). */
+    identity: { profileId: string; nodeId: string; dnsName: string; origin: string };
     /** The matched allowlist pair, for diagnostics (G1 item 12). */
     build: AllowedBuild | null;
     /** The address the line is for: the configured HTTPS address, else this Mac's name on 443. */
@@ -338,8 +339,12 @@ function sendCheckRequest({ address, servePort, host, challenge, connect = tls.c
   });
 }
 
-/** `httpsReady`: this Mac's name is in the status's CertDomains (HTTPS Certificates on, §6 step 4'). */
-interface Identity { profileId: string; nodeId: string; dnsName: string; ips: unknown; httpsReady: boolean }
+/**
+ * `httpsReady`: this Mac's name is in the status's CertDomains (HTTPS Certificates on, §6 step 4').
+ * `origin`: https://<dnsName> on 443 in the address grammar's canonical form; the name passed
+ * tailscaleNameOrigin, so it is a valid Tailscale host name (review s6d-3 finding 3).
+ */
+interface Identity { profileId: string; nodeId: string; dnsName: string; origin: string; ips: unknown; httpsReady: boolean }
 
 type ConsistentRead =
   | { ok: true; identity: Identity; parsed: ParsedServeConfig; etag: string | null }
@@ -382,8 +387,12 @@ async function readIdentity(api: LocalApi): Promise<Identity | Refusal> {
   if (!connected) return { reason: "not_connected" };
   if (typeof self.ID !== "string" || !self.ID || typeof self.DNSName !== "string" || !self.DNSName) return { reason: "not_connected" };
   const dnsName = normalizeDnsName(self.DNSName);
+  // A name outside the address grammar (or not a Tailscale name) is a failed read: nothing built from
+  // it can reach the settings, a mapping or the panel.
+  const origin = tailscaleNameOrigin(dnsName);
+  if (!origin) return { reason: "unconfirmed" };
   const certDomains = Array.isArray(status.CertDomains) ? status.CertDomains.filter((entry): entry is string => typeof entry === "string").map(normalizeDnsName) : [];
-  return { profileId, nodeId: self.ID, dnsName, ips: self.TailscaleIPs, httpsReady: certDomains.includes(dnsName) };
+  return { profileId, nodeId: self.ID, dnsName, origin, ips: self.TailscaleIPs, httpsReady: certDomains.includes(dnsName) };
 }
 
 function sameIdentity(a: Identity, b: Identity) {
@@ -446,7 +455,7 @@ function createTailscaleNameReader({ access = {}, openAccess, platform = process
       if ("reason" in second) return refused(second.reason === "multiple_accounts" && !second.display ? "account_changed" : second.display ?? second.reason);
       if (!sameIdentity(first, second)) return { kind: "unusable", reason: "account_changed" };
       if (!first.httpsReady || !second.httpsReady) return { kind: "unusable", reason: "https_off" };
-      return { kind: "name", dnsName: second.dnsName, origin: originOf(second.dnsName, 443) };
+      return { kind: "name", dnsName: second.dnsName, origin: second.origin };
     } catch (error) {
       // An access refusal before or during a request (an unlisted daemon answers with its header).
       return refused(error instanceof TailscaleAccessError ? (error as InstanceType<typeof TailscaleAccessError>).reason : "unconfirmed");
@@ -573,7 +582,7 @@ function createTailscaleForwarding({
       : null;
     return {
       available: true,
-      identity: { profileId: read.identity.profileId, nodeId: read.identity.nodeId, dnsName: read.identity.dnsName },
+      identity: { profileId: read.identity.profileId, nodeId: read.identity.nodeId, dnsName: read.identity.dnsName, origin: read.identity.origin },
       build,
       address: { host: address.host, servePort: address.servePort, origin: address.origin },
       addressMatches: address.addressMatches,

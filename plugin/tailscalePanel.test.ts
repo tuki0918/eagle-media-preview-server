@@ -11,6 +11,7 @@ import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const { copyCommands } = require(path.resolve("dist/.generated/plugin-service/tailscaleForwarding.cjs"));
+const { describeExternalUrl } = require(path.resolve("dist/.generated/plugin-service/runtime.cjs"));
 const DNS = "studio-mac.tail1234.ts.net";
 const ORIGIN = `https://${DNS}`;
 
@@ -46,7 +47,7 @@ function offer(action: string, extra: Json = {}): Json {
 function view(code: string, { targetPort = 41532 as number | null, offers = [] as Json[], check = null as Json | null, addressSet = true, port = 41532 } = {}): Json {
   return {
     available: true,
-    identity: { profileId: "p", nodeId: "n", dnsName: DNS },
+    identity: { profileId: "p", nodeId: "n", dnsName: DNS, origin: ORIGIN },
     build: null,
     address: { host: DNS, servePort: 443, origin: ORIGIN },
     addressMatches: addressSet,
@@ -67,13 +68,21 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
   const win = dom.window as unknown as Window & { require(id: string): unknown; eval(source: string): void; eagle: unknown };
   const dialogs: Json[] = [];
   const calls: Array<[string, unknown]> = [];
-  const state = { status };
+  // The manager's canonical reading of the saved address, as the real snapshot reports it; a test's
+  // own values win.
+  const described = (next: Json): Json => {
+    const configured = describeExternalUrl(next.settings?.externalUrl);
+    return { configuredOrigin: configured.origin, configuredTailscaleName: configured.tailscaleName, configuredServePort: configured.servePort, ...next };
+  };
+  const state: { status: Json } = { status: described(status) };
   const manager: Json = {
+    describeAddress: describeExternalUrl,
     init: async () => state.status,
     status: async () => state.status,
     saveSettings: async ({ revision: _revision, ...payload }: Json) => {
       calls.push(["save", payload]);
-      state.status = { ...state.status, settings: { ...state.status.settings, ...payload } };
+      const { configuredOrigin: _o, configuredTailscaleName: _t, configuredServePort: _p, ...rest } = state.status;
+      state.status = described({ ...rest, settings: { ...state.status.settings, ...payload } });
       return state.status;
     },
     start: async () => {
@@ -503,7 +512,7 @@ test("Hammer 1: Try again acts only on the mapping the user chose; another accou
     await waitFor(() => Boolean(p.button("Turn off forwarding")));
     // The next read: an exact mapping at the same P, for a different profile and node.
     const other = offer("turn_off", { bound: { profileId: "q", nodeId: "m", state: "on", targetPort: 41532, viewerPort: null } });
-    forwarding.read = async () => (forwarding.current = { ...view("on", { offers: [other] }), identity: { profileId: "q", nodeId: "m", dnsName: DNS } });
+    forwarding.read = async () => (forwarding.current = { ...view("on", { offers: [other] }), identity: { profileId: "q", nodeId: "m", dnsName: DNS, origin: ORIGIN } });
     p.button("Turn off forwarding")!.click();
     await waitFor(() => p.dialogs.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -762,7 +771,7 @@ test("Jelly 3: turning Tailscale on with the read saying off opens D7 at once; C
 test("Hammer deviation 9: D9 offers 8443 only when it is free there for the same account, device and name", async () => {
   const cases: Array<[string, Json]> = [
     ["occupied", view("other_settings", { targetPort: null })],
-    ["another account", { ...view("off", { targetPort: null }), identity: { profileId: "q", nodeId: "m", dnsName: DNS } }],
+    ["another account", { ...view("off", { targetPort: null }), identity: { profileId: "q", nodeId: "m", dnsName: DNS, origin: ORIGIN } }],
     ["unavailable", { available: false, reason: "unconfirmed", commands: copyCommands(8443, 41532) }],
   ];
   for (const [name, at8443] of cases) {
@@ -1359,7 +1368,7 @@ test("S6d fix 1 (finding 4): turning Tailscale on reads the name again and saves
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     // The Mac's name changes after the status read.
     const renamed = "studio-mac-2.tail1234.ts.net";
-    forwarding.current = { ...view("off", { targetPort: null, addressSet: false, offers: [] }), identity: { profileId: "p", nodeId: "n", dnsName: renamed }, httpsReady: false };
+    forwarding.current = { ...view("off", { targetPort: null, addressSet: false, offers: [] }), identity: { profileId: "p", nodeId: "n", dnsName: renamed, origin: `https://${renamed}` }, httpsReady: false };
     p.toggle("Tailscale").click();
     await waitFor(() => Boolean(p.doc.querySelector('[data-testid="httpsOff"]')));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1378,7 +1387,7 @@ test("S6d fix 1 (finding 4): B2's switch also saves the name read now", async ()
   const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, forwarding });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
-    forwarding.current = { ...view("off", { targetPort: null, addressSet: false }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net" } };
+    forwarding.current = { ...view("off", { targetPort: null, addressSet: false }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net", origin: "https://studio-mac-2.tail1234.ts.net" } };
     p.toggle("Tailscale").click();
     await waitFor(() => p.calls.some(([call]) => call === "resolve"));
     assert.equal((p.calls.find(([call]) => call === "resolve")![1] as Json).externalUrl, "https://studio-mac-2.tail1234.ts.net");
@@ -1482,10 +1491,10 @@ test("S6d fix 2 (finding 2): running on address A with B saved since: the QR and
   const other = "https://studio-mac-2.tail1234.ts.net";
   // The view describes the saved address B: forwarding off there, with Turn on and a Check offer.
   const check = { bound: { profileId: "p", nodeId: "n", host: "studio-mac-2.tail1234.ts.net", servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: other } };
-  const forB = { ...view("off", { targetPort: null, offers: [offer("turn_on")], check }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net" }, address: { host: "studio-mac-2.tail1234.ts.net", servePort: 443, origin: other } };
+  const forB = { ...view("off", { targetPort: null, offers: [offer("turn_on")], check }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net", origin: "https://studio-mac-2.tail1234.ts.net" }, address: { host: "studio-mac-2.tail1234.ts.net", servePort: 443, origin: other } };
   const p = await panel({ status: { ...stoppedTailscale({ externalUrl: other }), state: "running", url: ORIGIN, activeOrigin: ORIGIN }, forwarding: fakeForwarding(forB) });
   try {
-    const restart = "The server still uses its earlier Tailscale address. Restart the server to use the saved one.";
+    const restart = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
     await waitFor(() => statusLineText(p) === restart);
     assert.equal(p.doc.querySelector('[data-testid="tailscaleProblem"]')?.textContent, restart);
     assert.equal(p.doc.querySelector<HTMLTextAreaElement>("#accessUrl")!.value, ORIGIN);
@@ -1502,5 +1511,78 @@ test("S6d fix 2 (finding 2): running on address A with B saved since: the QR and
     assert.equal(q.doc.querySelector('[data-testid="tailscaleProblem"]'), null);
   } finally {
     q.close();
+  }
+});
+
+// ---- S6d fix round 3 (code-review-s6d-3.md) ----
+
+const RESTART = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
+
+test("S6d fix 3 (finding 1): a saved address with a trailing dot, running on its canonical origin: no restart notice, Check offered, no address field", async () => {
+  const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
+  const p = await panel({ status: { ...stoppedTailscale({ externalUrl: `${ORIGIN}.` }), state: "running", url: ORIGIN, activeOrigin: ORIGIN }, forwarding: fakeForwarding(view("on", { check, offers: [offer("turn_off")] })) });
+  try {
+    await waitFor(() => Boolean(p.button("Check connection")));
+    assert.equal(p.doc.querySelector('[data-testid="tailscaleProblem"]'), null);
+    assert.equal(statusLineText(p), "");
+    assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
+  } finally {
+    p.close();
+  }
+});
+
+test("S6d fix 3 (finding 2): running on A with the address cleared since, and running locally with A saved since: the restart notice in both places, the running route kept", async () => {
+  const cleared = await panel({ status: { ...stoppedLocal(), state: "running", url: ORIGIN, activeOrigin: ORIGIN }, forwarding: fakeForwarding(view("on", { offers: [offer("turn_off")] })) });
+  try {
+    await waitFor(() => statusLineText(cleared) === RESTART);
+    assert.equal(cleared.doc.querySelector('[data-testid="tailscaleProblem"]')?.textContent, RESTART);
+    assert.equal(cleared.toggle("Tailscale").checked, false);
+    assert.equal(cleared.doc.querySelector<HTMLTextAreaElement>("#accessUrl")!.value, ORIGIN);
+  } finally {
+    cleared.close();
+  }
+  // As the adapter reads it for a viewer without the route: no Turn on (server test "S6d fix 1 (finding 5)").
+  const added = await panel({ status: { ...stoppedTailscale(), state: "running", url: "http://localhost:41532", activeOrigin: "" }, forwarding: fakeForwarding(view("off", { targetPort: null, offers: [] })) });
+  try {
+    await waitFor(() => statusLineText(added) === RESTART);
+    assert.equal(added.doc.querySelector('[data-testid="tailscaleProblem"]')?.textContent, RESTART);
+    assert.equal(added.toggle("Tailscale").checked, true);
+    assert.equal(added.doc.querySelector<HTMLTextAreaElement>("#accessUrl")!.value, "http://localhost:41532");
+    assert.equal(added.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Opens only on this computer.");
+    assert.equal(added.button("Check connection"), undefined);
+  } finally {
+    added.close();
+  }
+  // The more specific warning stays for a start that couldn't read the name.
+  const failed = await panel({ status: { ...stoppedTailscale(), state: "running", url: "http://localhost:41532", activeOrigin: "", tailscaleName: { kind: "unusable", reason: "not_connected" } }, forwarding: fakeForwarding({ available: false, reason: "not_connected", commands: copyCommands(443, 41532), verified: true }) });
+  try {
+    await waitFor(() => statusLineText(failed).startsWith("The server started without its Tailscale address."));
+  } finally {
+    failed.close();
+  }
+});
+
+test("S6d fix 3 (sweep): a draft that the manager reads as the saved origin (trailing dot, case) isn't an address change: no D15", async () => {
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const forwarding = fakeForwarding(view("on", { offers: [turnOff] }));
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  const read = forwarding.read;
+  forwarding.read = async (override?: Json) => {
+    await gate;
+    return read(override);
+  };
+  const p = await panel({ status: stoppedTailscale(), forwarding });
+  try {
+    await waitFor(() => Boolean(p.doc.querySelector('[aria-label="HTTPS address"]')));
+    setInput(p, '[aria-label="HTTPS address"]', "https://STUDIO-MAC.tail1234.ts.net.");
+    release();
+    await waitFor(() => p.text().includes("Forwarding: on"));
+    submitForm(p);
+    await waitFor(() => p.calls.some(([call]) => call === "save"));
+    assert.equal(p.dialogs.length, 0);
+    assert.equal(forwarding.acts.length, 0);
+  } finally {
+    p.close();
   }
 });

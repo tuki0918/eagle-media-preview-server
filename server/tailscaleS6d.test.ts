@@ -11,7 +11,7 @@ import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, profile, startFakeL
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
-const { createServerManager, createSettingsStore, hashPassword } = require(`${GENERATED}/runtime.cjs`);
+const { createServerManager, createSettingsStore, describeExternalUrl, hashPassword } = require(`${GENERATED}/runtime.cjs`);
 const { createTailscaleForwarding, createTailscaleNameReader, forwardingServerFromManager } = require(`${GENERATED}/tailscaleForwarding.cjs`);
 
 const cleanups: Array<() => unknown> = [];
@@ -360,4 +360,90 @@ test("S6d fix 2 (finding 3): a bundle whose identifier can't be read is a failed
   await writeFile(join(dir, "Present.app"), "");
   const presentApp = createTailscaleNameReader({ platform: "darwin", access: { appPath: join(dir, "Present.app"), runCommand: failing } });
   assert.deepEqual(await presentApp(), { kind: "unusable", reason: "unconfirmed" });
+});
+
+// ---- S6d fix round 3 (code-review-s6d-3.md) ----
+
+test("S6d fix 3 (findings 1, 2): the manager reads addresses in one canonical form: a trailing dot, case and :443 are the same origin; invalid and unset are empty", () => {
+  assert.deepEqual(describeExternalUrl(`https://${DNS}.`), { origin: `https://${DNS}`, tailscaleName: true, servePort: 443 });
+  assert.deepEqual(describeExternalUrl(`https://STUDIO-MAC.tail1234.ts.net:443/`), { origin: `https://${DNS}`, tailscaleName: true, servePort: 443 });
+  assert.deepEqual(describeExternalUrl(`https://${DNS}:8443`), { origin: `https://${DNS}:8443`, tailscaleName: true, servePort: 8443 });
+  assert.deepEqual(describeExternalUrl("https://viewer.home.example"), { origin: "https://viewer.home.example", tailscaleName: false, servePort: 443 });
+  assert.deepEqual(describeExternalUrl("https://bad_name.tail1234.ts.net"), { origin: "", tailscaleName: false, servePort: null });
+  assert.deepEqual(describeExternalUrl(""), { origin: "", tailscaleName: false, servePort: null });
+});
+
+test("S6d fix 3 (finding 1): a saved address with a trailing dot: the configured and active origins are the same canonical origin, so no restart is due", async () => {
+  const { readName } = await fakeTailscale();
+  const m = await manager(readName, { externalUrl: `https://${DNS}.` });
+  await m.manager.stop();
+  for (let start = 0; start < 2; start += 1) {
+    const started = await m.manager.start();
+    assert.equal(started.state, "running");
+    assert.equal(started.activeOrigin, `https://${DNS}`);
+    assert.equal(started.configuredOrigin, `https://${DNS}`);
+    assert.equal(started.configuredTailscaleName, true);
+    assert.equal(started.configuredServePort, 443);
+    await m.manager.stop();
+  }
+  assert.equal((await m.saved()).externalUrl, `https://${DNS}.`, "the same origin: the spelling as saved is kept");
+});
+
+test("S6d fix 3 (finding 2): an address cleared, or newly saved, by another writer while the server runs: the configured and active origins differ until a restart", async () => {
+  const { readName } = await fakeTailscale();
+  const a = await manager(readName);
+  assert.equal((await a.manager.start()).activeOrigin, `https://${DNS}`);
+  await a.writer.save({ externalUrl: "" });
+  const cleared = await a.manager.status();
+  assert.deepEqual([cleared.activeOrigin, cleared.configuredOrigin], [`https://${DNS}`, ""]);
+  const b = await manager(readName, { externalUrl: "" });
+  assert.equal((await b.manager.start()).activeOrigin, "");
+  await b.writer.save({ externalUrl: `https://${DNS}` });
+  const saved = await b.manager.status();
+  assert.deepEqual([saved.activeOrigin, saved.configuredOrigin, saved.configuredTailscaleName], ["", `https://${DNS}`, true]);
+  assert.equal((await b.manager.status()).tailscaleName, null, "not a failed name read: the restart notice, not the failed-name warning");
+});
+
+test("S6d fix 3 (finding 3): a name from Tailscale outside the host name grammar, or not a Tailscale name, is a failed read: no patch, address and epoch unchanged, the local fallback with the warning", async () => {
+  const t = await fakeTailscale([profile("a", {}, { dnsName: "bad_name.tail1234.ts.net" })]);
+  assert.deepEqual(await t.readName(), { kind: "unusable", reason: "unconfirmed" });
+  const view = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: t.access }).read();
+  assert.equal(view.available, false, "no view, offer or suggestion is built from the name");
+  assert.equal(view.reason, "unconfirmed");
+  assert.equal(view.verified, true);
+  const m = await manager(t.readName, { externalUrl: `https://${DNS}:8443` });
+  await m.manager.stop();
+  await m.writer.ensureEpoch();
+  const epoch = await m.epoch();
+  assert.ok(epoch);
+  const started = await m.manager.start();
+  assert.equal(started.state, "running");
+  assert.deepEqual(started.tailscaleName, { kind: "unusable", reason: "unconfirmed" });
+  assert.equal(started.activeOrigin, "");
+  assert.equal(started.url, `http://localhost:${m.port}`);
+  assert.equal((await m.saved()).externalUrl, `https://${DNS}:8443`);
+  assert.equal(await m.epoch(), epoch);
+  // A valid name again: the next start derives it.
+  t.api.profile().dnsName = DNS;
+  await m.manager.stop();
+  assert.equal((await m.manager.start()).activeOrigin, `https://${DNS}`);
+  assert.equal(t.api.posts().length, 0);
+
+  const other = await fakeTailscale([profile("a", {}, { dnsName: "studio-mac.example.com" })]);
+  assert.deepEqual(await other.readName(), { kind: "unusable", reason: "unconfirmed" }, "not a Tailscale name");
+});
+
+test("S6d fix 3 (sweep): the manager checks a reader's name again before any save: a non-canonical, non-Tailscale or ported origin changes nothing", async () => {
+  for (const origin of ["https://bad_name.tail1234.ts.net", `https://${DNS}.`, `https://${DNS}:8443`, "https://viewer.home.example", `https://${DNS}/x`, 42]) {
+    const m = await manager(async () => ({ kind: "name", dnsName: DNS, origin }), { externalUrl: `https://studio-mac-2.tail1234.ts.net` });
+    await m.manager.stop();
+    await m.writer.ensureEpoch();
+    const epoch = await m.epoch();
+    assert.ok(epoch);
+    const started = await m.manager.start();
+    assert.equal(started.state, "running", String(origin));
+    assert.deepEqual(started.tailscaleName, { kind: "unusable", reason: "unconfirmed" }, String(origin));
+    assert.equal((await m.saved()).externalUrl, "https://studio-mac-2.tail1234.ts.net", String(origin));
+    assert.equal(await m.epoch(), epoch, String(origin));
+  }
 });

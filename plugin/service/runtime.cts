@@ -12,7 +12,7 @@ const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { libraryIdFor, libraryNameFromPath, libraryPathKey, normalizeSharedLibraries } = require("./libraryAccess.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
-const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
 const { LEGACY_HTTPS_FIELDS, LEGACY_HTTPS_HOLD, isLegacyHttpsNotice, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsValue } = require("./legacyHttps.cjs");
 
@@ -890,7 +890,7 @@ function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0",
 function namesTailscaleHost(externalUrl: string) {
   if (!externalUrlIsSet(externalUrl)) return false;
   try {
-    return /\.ts\.net$/i.test(normalizeExternalUrl(externalUrl).authority.host as string);
+    return isTailscaleHost(normalizeExternalUrl(externalUrl).authority.host as string);
   } catch {
     return false;
   }
@@ -903,6 +903,21 @@ function externalOrigin(externalUrl: string) {
     return normalizeExternalUrl(externalUrl).origin as string;
   } catch {
     return "";
+  }
+}
+
+/**
+ * A saved or typed Tailscale address as the manager reads it (review s6d-3 findings 1 and 2): the
+ * canonical origin ("" when unset or invalid), whether it names a Tailscale host, and its HTTPS port
+ * (null when unset or invalid). The panel compares and shows only these, never its own parse.
+ */
+function describeExternalUrl(value: unknown): { origin: string; tailscaleName: boolean; servePort: number | null } {
+  if (!externalUrlIsSet(value)) return { origin: "", tailscaleName: false, servePort: null };
+  try {
+    const { origin, authority } = normalizeExternalUrl(value);
+    return { origin, tailscaleName: isTailscaleHost(authority.host), servePort: authority.port ?? 443 };
+  } catch {
+    return { origin: "", tailscaleName: false, servePort: null };
   }
 }
 
@@ -945,6 +960,7 @@ function createServerManager({
     const loadedSettings = settings || await settingsStore.load();
     const lanAddresses = lanAddressProvider();
     const served = (viewer && builtFrom.get(viewer)) || loadedSettings;
+    const configured = describeExternalUrl(loadedSettings.externalUrl);
     const status = viewer ? viewer.status() : {
       state: stateOverride,
       host: loadedSettings.host,
@@ -970,6 +986,11 @@ function createServerManager({
       // The external origin the running viewer serves ("" for none), null while none runs. The saved
       // address is the configured mode; only this origin is a route (review s6d-1 finding 5).
       activeOrigin: viewer ? activeOriginOf(served) : null,
+      // The saved address, canonical (review s6d-3): the panel compares it with activeOrigin, and
+      // shows the address field and copy commands from it.
+      configuredOrigin: configured.origin,
+      configuredTailscaleName: configured.tailscaleName,
+      configuredServePort: configured.servePort,
       // B2 before S7, B1 and the hold from S7 (design §5, §7.5); the banner itself is S6's.
       legacyHttps: legacyHttpsStatus(loadedSettings.legacyHttps, legacyHttpsHold, loadedSettings.legacyHttpsNoticeDismissed),
       // Sent back with a save from the form showing these settings (see SettingsStore.save).
@@ -1079,7 +1100,12 @@ function createServerManager({
       const block = startBlockFor(settings, legacyHttpsHold);
       if (block) return { block, settings };
       if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
-      const read: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
+      const answered: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
+      // A name only reaches the settings as a canonical Tailscale origin; anything else is a failed
+      // read: no patch, the address and the epoch as they are, the local fallback (review s6d-3 finding 3).
+      const read: TailscaleNameRead = answered.kind === "name" && !(typeof answered.origin === "string" && describeExternalUrl(answered.origin).origin === answered.origin && namesTailscaleHost(answered.origin) && describeExternalUrl(answered.origin).servePort === 443)
+        ? { kind: "unusable", reason: "unconfirmed" }
+        : answered;
       const readFor = settings.externalUrl;
       let observed: PluginSettings | null = null;
       let blockedNow: StartBlock | null = null;
@@ -1287,6 +1313,10 @@ function createServerManager({
       });
     },
 
+    // A typed address as the manager reads it, so the panel compares drafts in the same canonical
+    // form as the saved and running origins (review s6d-3). Pure: reads and writes nothing.
+    describeAddress: describeExternalUrl,
+
     // The challenge for one connection check (design §8.2), bound to the viewer running now: it
     // counts only while that same viewer is the running one. Not queued, and it changes nothing
     // the queue orders; a stop, a save or a new viewer discards it.
@@ -1478,6 +1508,7 @@ module.exports = {
   SettingsValidationError,
   buildAccessUrl,
   createServerManager,
+  describeExternalUrl,
   createSettingsStore,
   changedSettingFields,
   defaultSettingsPath,
