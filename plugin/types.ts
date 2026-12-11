@@ -92,6 +92,8 @@ export interface PluginStatus {
   legacyHttps?: { value: string; held: boolean; notice: "removal_warning" | "removed" | null };
   /** Which saved settings file `settings` came from; a save sends it back (see saveSettings). */
   settingsRevision?: string;
+  /** S6d: the running server started without its Tailscale address, and why; null otherwise. */
+  tailscaleName?: { kind: string; reason?: string } | null;
   state?: ServerState | string;
   url?: string;
 }

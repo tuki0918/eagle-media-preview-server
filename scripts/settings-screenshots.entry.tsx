@@ -82,7 +82,7 @@ createRoot(root).render(
         firstRun={false}
         tailscaleOn
         mode={{ checked: true, disabled: false, onChange: noop }}
-        autoFilled={false}
+        showAddress={false}
         address={{ value: origin, saved: origin, disabled: false, running: false, suggestion: "", onChange: noop, onSave: noop, onUseSuggestion: noop }}
         deviceAddresses={{ checked: false, disabled: false, onChange: noop }}
         onButton={noop}

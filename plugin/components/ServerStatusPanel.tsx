@@ -47,11 +47,9 @@ interface ServerStatusPanelProps {
   endpointAction?: { label: string; disabled?: boolean; onClick: () => void } | null;
   /** The last Check connection result. */
   endpointNote?: { text: string; isError: boolean } | null;
-  /** Tailscale mode is on: Same network says it isn't needed. The switch is in Settings, Tailscale. */
-  tailscaleOn?: boolean;
   /**
-   * The forwarding line with its one action button (S6c 2), so forwarding can be turned on or off
-   * here, also while the server runs. Null hides it (the copy path, or nothing to say).
+   * The one warning line (S6d 1): shown only when the user must act; null in normal states. Its
+   * buttons are in Settings, Tailscale; `button` is for callers that keep one here.
    */
   forwarding?: { text: string; style: "normal" | "warning" | "error"; button: { label: string; disabled: boolean; onClick: () => void } | null } | null;
   /** B1 or B2 (§7.5), above everything else. */
@@ -90,7 +88,6 @@ export function ServerStatusPanel({
   endpoint,
   endpointAction,
   endpointNote,
-  tailscaleOn = false,
   forwarding = null,
   banner,
   showBuiltInHttps = true,
@@ -163,8 +160,8 @@ export function ServerStatusPanel({
               checked={publicNetwork}
               disabled={formDisabled}
               icon={<GlobeIcon />}
-              title="Same network"
-              description={tailscaleOn ? "Not needed for Tailscale." : "Devices on this Wi-Fi without Tailscale. Not encrypted."}
+              title="Public Network"
+              description="Allow access from other devices on the network."
               onChange={onPublicNetworkChange}
             />
             {showBuiltInHttps ? <OptionRow

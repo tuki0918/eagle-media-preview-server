@@ -154,7 +154,18 @@ interface LibraryCandidate extends SharedLibrary {
 
 type AccessLog = ReturnType<typeof createAccessLog>;
 
+/** S6d: what a start read about this Mac's Tailscale name (tailscaleForwarding's NameRead). */
+type TailscaleNameRead =
+  | { kind: "name"; dnsName: string; origin: string }
+  | { kind: "unusable"; reason: string }
+  | { kind: "copy"; reason: string };
+
 interface ServerManagerOptions {
+  /**
+   * S6d: reads this Mac's Tailscale name at each start (read-only, the plugin's verified access).
+   * The plugin window passes it; the standalone panel and the CLI don't, and use the saved address.
+   */
+  tailscaleName?: () => Promise<TailscaleNameRead>;
   accessLog?: AccessLog;
   librarySwitcher?: { switchLibrary(libraryPath: string): Promise<unknown> };
   lanAddressProvider?: () => LanAddress[];
@@ -876,6 +887,16 @@ function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0",
 }
 
 // An invalid address isn't remote mode (the start check refuses it), so the direct URL is shown.
+/** A saved address whose host is a Tailscale name (`*.ts.net`): S6d derives it at each start. */
+function namesTailscaleHost(externalUrl: string) {
+  if (!externalUrlIsSet(externalUrl)) return false;
+  try {
+    return /\.ts\.net$/i.test(normalizeExternalUrl(externalUrl).authority.host as string);
+  } catch {
+    return false;
+  }
+}
+
 function externalOrigin(externalUrl: string) {
   if (!externalUrlIsSet(externalUrl)) return "";
   try {
@@ -903,8 +924,11 @@ function createServerManager({
   lanAddressProvider = getLanAddresses,
   defaultEagleUserDataPath = defaultEagleUserDataDir,
   legacyHttpsHold = LEGACY_HTTPS_HOLD,
+  tailscaleName,
 }: ServerManagerOptions = {}) {
   let viewer: ManagedViewer | null = null;
+  // What each viewer's start read about this Mac's Tailscale name (S6d), for the panel's reason line.
+  const nameReads = new WeakMap<ManagedViewer, TailscaleNameRead>();
   // The settings each viewer was built from. Its Endpoint (§4.5) is what it serves, whatever has
   // been saved since: a saved address takes effect only when a new viewer replaces it.
   const builtFrom = new WeakMap<ManagedViewer, PluginSettings>();
@@ -936,6 +960,8 @@ function createServerManager({
       }),
       lastError: status.lastError || lastError,
       startBlock: viewer ? null : blocked,
+      // S6d: the running viewer started without the Tailscale address, and why (null otherwise).
+      tailscaleName: viewer ? nameReads.get(viewer) ?? null : null,
       // B2 before S7, B1 and the hold from S7 (design §5, §7.5); the banner itself is S6's.
       legacyHttps: legacyHttpsStatus(loadedSettings.legacyHttps, legacyHttpsHold, loadedSettings.legacyHttpsNoticeDismissed),
       // Sent back with a save from the form showing these settings (see SettingsStore.save).
@@ -1025,22 +1051,51 @@ function createServerManager({
     });
   }
 
+  /**
+   * S6d: on the verified path the external origin is this Mac's Tailscale name, read at each start.
+   * A new name is saved first (a URL change: the store writes a new session epoch, S3); an unusable
+   * read starts the viewer without the external route; a path that can't read the name keeps the
+   * saved address. Only a saved address that names a Tailscale host is derived.
+   */
+  async function withTailscaleOrigin(settings: PluginSettings): Promise<{ settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
+    if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
+    const read: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
+    if (read.kind === "unusable") return { settings, served: { ...settings, externalUrl: "" }, read };
+    if (read.kind !== "name" || externalOrigin(settings.externalUrl) === read.origin) return { settings, served: settings, read };
+    const saved = await settingsStore.save(() => ({ externalUrl: read.origin }), { legacyHttpsHold });
+    logSystemEvent("settings_changed", { fields: ["externalUrl"] });
+    return { settings: saved, served: saved, read };
+  }
+
   async function startNow() {
-    const settings = await settingsStore.load();
-    await noteIgnoredForwardedFor(settings);
-    if (viewer?.status().state === "running") return snapshot(settings);
+    const loaded = await settingsStore.load();
+    await noteIgnoredForwardedFor(loaded);
+    if (viewer?.status().state === "running") return snapshot(loaded);
     // A viewer that failed to start was built from older settings; it is never started again.
     await discardViewer();
+    let settings = loaded;
+    let served = loaded;
+    let nameRead: TailscaleNameRead | null = null;
+    try {
+      ({ settings, served, read: nameRead } = await withTailscaleOrigin(loaded));
+    } catch (error) {
+      blocked = null;
+      stateOverride = "error";
+      lastError = errorMessage(error);
+      logSystemEvent("server_start_failed", { path: lastError });
+      return snapshot(loaded);
+    }
     // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
     // read, before anything is created, and the viewer is built from those same settings.
-    const block = startBlockFor(settings, legacyHttpsHold);
+    const block = startBlockFor(served, legacyHttpsHold);
     if (block) return refuse(block, settings);
     // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
     // doesn't hold up the start.
     await settingsStore.ensureEpoch?.().catch(() => {});
     let attempt: ManagedViewer | null = null;
     try {
-      attempt = await createViewer(settings);
+      attempt = await createViewer(served);
+      if (nameRead?.kind === "unusable") nameReads.set(attempt, nameRead);
       // Library switches reported while it starts reach it too (see libraryChanged).
       starting = attempt;
       await attempt.start();

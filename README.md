@@ -38,7 +38,7 @@ Optional:
 - Auto start: start the server automatically when Eagle launches.
 - Password protection: require a username and password to access the viewer.
 - Tailscale: encrypted access from your own devices, at home or away. See [Opening your library on your other devices](docs/remote-access.md).
-- Same network: allow access from devices on the same Wi-Fi, without encryption.
+- Public Network: allow access from other devices on the network, without encryption.
 - Built-in HTTPS (being removed in the next version): use TLS when certificate paths are set.
 - Multiple users with Viewer, Editor, Editor + Upload, and Admin roles.
 - Library protection: share only the Eagle libraries you select.
@@ -110,7 +110,7 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Same network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, the line under the URL shows whether this Mac's Tailscale forwards to the server, with **Turn on forwarding** or **Turn off forwarding**, and **Check connection** tests the address from this Mac. See [Opening your library on your other devices](docs/remote-access.md).
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when forwarding is still on while the server is stopped; forwarding and **Check connection** are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
@@ -118,23 +118,23 @@ Settings are locked while the server is running. Stop the server to edit them. F
 
 #### Connection
 
-Port, the network name for Same network, Sign out all devices, and the built-in HTTPS certificate paths.
+Port, Hostname, Sign out all devices, and the built-in HTTPS certificate paths.
 
 ![](docs/server_panel_general.png)
 
-**Advanced → Sign out all devices** ends every viewer session.
+**Sign out all devices** ends every viewer session.
 
-Set **Same network → Network name** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → Connection**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
+Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → Connection**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
 
-The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Same network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
+The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Public Network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
 
 #### Tailscale
 
-Tailscale mode and its status, the HTTPS address, forwarding, and device addresses.
+Tailscale mode and its status, forwarding, Check connection, and device addresses.
 
 ![](docs/server_panel_tailscale.png)
 
-Turn on **Tailscale** here. With **HTTPS address** empty, the panel fills in this Mac's Tailscale address, such as `https://studio-mac.tail1234.ts.net`, and says so; you can change it. **Tailscale** and **Same network** are exclusive. **Advanced → Device addresses** shows each Tailscale device's own address in Activity.
+Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. **Tailscale** and **Public Network** are exclusive. **Device addresses** shows each Tailscale device's own address in Activity.
 
 #### Access
 
@@ -142,7 +142,7 @@ Users and sign-in session settings.
 
 ![](docs/server_panel_access.png)
 
-Use this tab to choose which users can sign in to the viewer. To let other devices open the viewer, turn on **Tailscale** in Settings or **Same network** in Server Status. User roles define the available actions:
+Use this tab to choose which users can sign in to the viewer. To let other devices open the viewer, turn on **Tailscale** in Settings or **Public Network** in Server Status. User roles define the available actions:
 
 - Viewer: browse and preview media
 - Editor: edit rating, tags, categories, notes (annotation), and source URL from the preview panel

@@ -3,7 +3,7 @@
 This guide covers the two ways to reach the viewer from another device:
 
 - **Tailscale**: encrypted access from your own devices, at home or away. Tailscale is a separate app that connects your devices in a private network (a "tailnet"). Tailscale Serve, one of its features, gives this Mac an `https://` address that only your tailnet can open and passes those requests to the viewer.
-- **Same network**: devices on the same Wi-Fi, without Tailscale. This is plain HTTP and is not encrypted.
+- **Public Network**: other devices on the same network, without Tailscale. This is plain HTTP and is not encrypted.
 
 The two are exclusive: turn on one or the other.
 
@@ -21,7 +21,7 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
 From Tailscale's [pricing](https://tailscale.com/pricing), [free plans](https://tailscale.com/docs/account/manage-plans/free-plans-discounts), [Terms of Service](https://tailscale.com/terms) (updated 2026-08-25) and [Acceptable Use Policy](https://tailscale.com/tailscale-aup) (updated 2025-06-30):
 
 - Tailscale's free Personal plan is for personal, non-commercial use. It allows up to 6 users and any number of your own devices. Tailscale lists no data limit.
-- Using this for work? Tailscale's free plan isn't meant for business use. Use **Same network** on your office network, as in the business example in the README, or a paid Tailscale plan.
+- Using this for work? Tailscale's free plan isn't meant for business use. Use **Public Network** on your office network, as in the business example in the README, or a paid Tailscale plan.
 - Tailscale can suspend or close an account, with or without notice, for what its Acceptable Use Policy forbids. That includes illegal content, sharing material that infringes other people's rights, malware, phishing, and putting an undue load on Tailscale's service. Tailscale describes no appeal process.
 - Tailscale says it doesn't monitor, and can't monitor, what you send. Your photos and videos are encrypted between your own devices.
 - Viewing your own library on your own devices is what this feature is for.
@@ -35,13 +35,27 @@ Read the linked pages for the full terms. They can change.
 2. Make Tailscale forward to the server, with the switch or with the command below.
 3. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
-When the plugin can read Tailscale (the switch below is offered) and the **HTTPS address** is empty, turning on Tailscale fills it in with this Mac's Tailscale address, such as `https://studio-mac.tail1234.ts.net`, saves it and says so. You can change it in the same field. If the saved address isn't this Mac's, the field offers **Use this address**.
+### The address
+
+When the plugin can read Tailscale (on macOS with the Tailscale app from Tailscale's website), there is no address to type. Each time the server starts, the plugin reads this Mac's name from Tailscale and uses `https://<name>`, such as `https://studio-mac.tail1234.ts.net`, on port 443. The Endpoint and the QR code show it while the server runs.
+
+If the name can't be used when the server starts, the server starts without the Tailscale address: this Mac and, with **Public Network** on, other devices on your network still work. **Server Status** and **Settings → Tailscale** say why, with what to do:
+
+- Tailscale isn't connected or isn't signed in: open Tailscale and connect, then restart the server.
+- HTTPS Certificates are off: turn them on in the admin console, then restart the server.
+- The plugin couldn't read Tailscale: open Tailscale and check that it's running, then restart the server.
+
+The address is fixed while the server runs. If this Mac's name in Tailscale changes, the next start uses the new name, and every device signs in again, as after any address change.
+
+With the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or with more than one Tailscale account on this Mac, the plugin can't read the name, and **Settings → Tailscale** has an **HTTPS address** field instead (see "With the command" below). A saved address that isn't a Tailscale name, such as one for your own reverse proxy, also keeps its field.
 
 ### With the switch
 
-On macOS, with the Tailscale app downloaded from Tailscale's website, **Turn on forwarding** appears in **Settings → Tailscale** and in **Server Status**, under the address. You don't need to stop the server or open Settings to use it. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The line then shows "Forwarding: on" with **Turn off forwarding**.
+On macOS, with the Tailscale app downloaded from Tailscale's website, **Turn on forwarding** appears in **Settings → Tailscale**. You don't need to stop the server to use it. **Check connection** is there too. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The line then shows "Forwarding: on" with **Turn off forwarding**.
 
-Forwarding changes only when you click one of these buttons. Starting or stopping the server, saving settings and turning Tailscale mode on or off don't change it.
+Forwarding changes only when you click one of these buttons. Starting or stopping the server, saving settings, reading this Mac's name, and turning Tailscale mode on or off don't change it.
+
+**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, forwarding the plugin can't confirm is off, a forwarding left at another address, or Tailscale's name not usable. The buttons for it are in **Settings → Tailscale**.
 
 If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
 

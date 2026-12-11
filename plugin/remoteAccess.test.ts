@@ -78,11 +78,11 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
   const origin = `https://${DNS}`;
   const rows: Array<[Parameters<typeof endpointState>[0], ReturnType<typeof endpointState>]> = [
     [{ state: "stopped", route: "local", url: "http://localhost:41532", externalOrigin: "", blocked: null }, { value: "", muted: false, routeLine: "", caption: "Available while running.", blocked: false }],
-    [{ state: "stopped", route: "tailscale", url: origin, externalOrigin: origin, blocked: null }, { value: origin, muted: true, routeLine: "Via Tailscale, encrypted", caption: "Available while running.", blocked: false }],
+    [{ state: "stopped", route: "tailscale", url: origin, externalOrigin: origin, blocked: null }, { value: origin, muted: true, routeLine: "", caption: "Available while running.", blocked: false }],
     [{ state: "stopped", route: "tailscale", url: origin, externalOrigin: origin, blocked: "Add a user with a password to use Tailscale." }, { value: "", muted: false, routeLine: "Add a user with a password to use Tailscale.", caption: "", blocked: true }],
     [{ state: "running", route: "local", url: "http://localhost:41532", externalOrigin: "", blocked: null }, { value: "http://localhost:41532", muted: false, routeLine: "This computer only", caption: "Opens only on this computer.", blocked: false }],
-    [{ state: "running", route: "tailscale", url: origin, externalOrigin: origin, blocked: null }, { value: origin, muted: false, routeLine: "Via Tailscale, encrypted", caption: "Open on a device with Tailscale turned on.", blocked: false }],
-    [{ state: "running", route: "lan", url: "http://192.168.1.20:41532", externalOrigin: "", blocked: null }, { value: "http://192.168.1.20:41532", muted: false, routeLine: "Same network, not encrypted", caption: "Open on a device on this Wi-Fi.", blocked: false }],
+    [{ state: "running", route: "tailscale", url: origin, externalOrigin: origin, blocked: null }, { value: origin, muted: false, routeLine: "", caption: "Open on a device with Tailscale turned on.", blocked: false }],
+    [{ state: "running", route: "lan", url: "http://192.168.1.20:41532", externalOrigin: "", blocked: null }, { value: "http://192.168.1.20:41532", muted: false, routeLine: "Public network, not encrypted", caption: "Open on a device on this Wi-Fi.", blocked: false }],
     [{ state: "running", route: "https", url: "https://studio.local:41532", externalOrigin: "", blocked: null }, { value: "https://studio.local:41532", muted: false, routeLine: "Built-in HTTPS", caption: "Scan to open on your phone.", blocked: false }],
   ];
   for (const [input, expected] of rows) assert.deepEqual(endpointState(input), expected, JSON.stringify(input));
@@ -96,7 +96,7 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
   // Hammer S6b 11: an invalid address shows the §7.3 detail with the refusal.
   assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
   assert.equal(startBlockedMessage("remote_requires_loopback_bind").action?.label, "Fix automatically");
-  assert.equal(startBlockedMessage("remote_and_lan").message, "Tailscale and Same network can't be on together.");
+  assert.equal(startBlockedMessage("remote_and_lan").message, "Tailscale and Public Network can't be on together.");
 });
 
 test("copy command from the real ports: --set-path=/, no --bg, the keep-open text; D3 says Control-C and closing the window", () => {
@@ -134,7 +134,7 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
     assert.deepEqual([spec.id, spec.type, spec.message, spec.buttons], [id, type, message, buttons]);
   };
   expect(dialogs.d1(), "D1", "warning", "Add a user with a password first.", ["Open Access settings", "Cancel"]);
-  expect(dialogs.d2("same_network"), "D2", "question", "Turn off Same network?", ["Turn off and continue", "Cancel"]);
+  expect(dialogs.d2("same_network"), "D2", "question", "Turn off Public Network?", ["Turn off and continue", "Cancel"]);
   expect(dialogs.d2("tailscale"), "D2", "question", "Turn off Tailscale?", ["Turn off and continue", "Cancel"]);
   expect(dialogs.d4(), "D4", "warning", "Devices on this Wi-Fi connect without encryption.", ["Cancel", "Turn on"]);
   expect(dialogs.d5(), "D5", "warning", "Sign out everyone?", ["Cancel", "Sign out all"]);
@@ -143,8 +143,7 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
   assert.equal(dialogs.d7(origin).detail, `Tailscale will send ${origin} to this server. It stays on, also when the server stops or Eagle quits, until you turn it off here.`);
   expect(dialogs.d8(origin, 3000, 41532, true), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding", "Move forwarding to port 41532"]);
   expect(dialogs.d8(origin, 3000, 41532, false), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding"]);
-  expect(dialogs.d9(443, true), "D9", "info", "Port 443 is already used in Tailscale Serve.", ["Use port 8443", "Close"]);
-  expect(dialogs.d9(443, false), "D9", "info", "Port 443 is already used in Tailscale Serve.", ["Close"]);
+  expect(dialogs.d9(443), "D9", "info", "Port 443 is already used in Tailscale Serve.", ["Close"]);
   expect(dialogs.d11(41532, true), "D11", "warning", "Port 41532 on this Mac is used by another app.", ["Turn off forwarding", "Open Connection", "Close"]);
   expect(dialogs.d11(41532, false), "D11", "warning", "Port 41532 on this Mac is used by another app.", ["Open Connection", "Close"]);
   expect(dialogs.d12(origin, 41532), "D12", "question", "Turn off Tailscale forwarding too?", ["Turn off forwarding", "Keep"]);

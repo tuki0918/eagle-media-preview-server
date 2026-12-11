@@ -112,7 +112,11 @@ interface ForwardingLine {
 }
 
 type View =
-  | { available: false; reason: CopyReason; commands: CopyCommands }
+  /**
+   * `verified`: the plugin's verified access opened (S6d): this Mac reads its name from Tailscale,
+   * so the HTTPS address field is not shown and the reason is a next step, not the copy path.
+   */
+  | { available: false; reason: CopyReason; commands: CopyCommands; verified?: boolean }
   | {
     available: true;
     identity: { profileId: string; nodeId: string; dnsName: string };
@@ -383,6 +387,43 @@ function originOf(host: string, servePort: number) {
   return `https://${host}${servePort === 443 ? "" : `:${servePort}`}`;
 }
 
+/** This Mac's Tailscale name as a server start uses it (S6d, design note in impl-s6d.md). */
+type NameRead =
+  | { kind: "name"; dnsName: string; origin: string }
+  | { kind: "unusable"; reason: "not_connected" | "https_off" | "unconfirmed" | "account_changed" }
+  | { kind: "copy"; reason: CopyReason };
+
+/**
+ * Reads this Mac's DNS name with the plugin's verified access: `profiles/`, `profiles/current` and
+ * `status`, GETs only. A name is used only when it is the one account, Running, and in
+ * CertDomains; the origin is then https://<name> on 443. Paths that can't read it (access refused,
+ * more than one account) answer "copy": the saved address is used as it is.
+ */
+function createTailscaleNameReader({ access = {}, openAccess, platform = process.platform }: { access?: AccessOptions; openAccess?: () => Promise<LocalApi>; platform?: string } = {}) {
+  const open = openAccess ?? (() => openLocalApi({ platform, ...access }));
+  return async function readName(): Promise<NameRead> {
+    if (platform !== "darwin") return { kind: "copy", reason: "not_macos" };
+    let api: LocalApi;
+    try {
+      api = await open();
+    } catch (error) {
+      return { kind: "copy", reason: error instanceof TailscaleAccessError ? (error as InstanceType<typeof TailscaleAccessError>).reason : "unconfirmed" };
+    }
+    try {
+      const identity = await readIdentity(api);
+      if ("reason" in identity) {
+        const shown = identity.display ?? identity.reason;
+        if (shown === "multiple_accounts") return { kind: "copy", reason: "multiple_accounts" };
+        return { kind: "unusable", reason: shown === "not_connected" || shown === "account_changed" ? shown : "unconfirmed" };
+      }
+      if (!identity.httpsReady) return { kind: "unusable", reason: "https_off" };
+      return { kind: "name", dnsName: identity.dnsName, origin: originOf(identity.dnsName, 443) };
+    } catch {
+      return { kind: "unusable", reason: "unconfirmed" };
+    }
+  };
+}
+
 function createTailscaleForwarding({
   serverState,
   settled = (task) => task(serverState, async (inner) => inner(await serverState())),
@@ -477,7 +518,7 @@ function createTailscaleForwarding({
   }
 
   async function viewFrom(read: ConsistentRead, server: ServerState, build: AllowedBuild | null, override?: { externalUrl?: string }): Promise<View> {
-    if (!read.ok) return { available: false, reason: read.display ?? read.reason, commands: commandsFor(server) };
+    if (!read.ok) return { available: false, reason: read.display ?? read.reason, commands: commandsFor(server), verified: true };
     const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
     const permitted = permissions(address, scope);
@@ -542,7 +583,7 @@ function createTailscaleForwarding({
       const read = await consistentRead(api);
       return await viewFrom(read, await serverState(), api.build, override);
     } catch (error) {
-      return unavailable(refusalReason(error));
+      return { available: false, reason: refusalReason(error), commands: commandsFor(await currentServer()), verified: true };
     }
   }
 
@@ -766,9 +807,10 @@ module.exports = {
   commandsFor,
   copyCommands,
   createTailscaleForwarding,
+  createTailscaleNameReader,
   probePort,
   forwardingServerFromManager,
   sendCheckRequest,
 };
 
-export type { ActResult, CheckHandle, CheckOffer, CheckOutcome, CopyCommands, CopyReason, ForwardingLine, LineCode, Offer, ServerState, Settled, View };
+export type { ActResult, CheckHandle, CheckOffer, CheckOutcome, CopyCommands, CopyReason, ForwardingLine, LineCode, NameRead, Offer, ServerState, Settled, View };

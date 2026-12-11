@@ -182,7 +182,7 @@ test("finding 2: B2 resolution without a password user is refused before anythin
 
 test("finding 2: other changes go with the resolution in one request, also with a certificate that no longer loads", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
-  await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Network name"]')!, "studio-mac.local");
+  await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!, "studio-mac.local");
   await p.type(p.address(), TAILSCALE);
   await p.save();
   await p.waitFor(() => /Built-in HTTPS is off; the server uses the Tailscale address\./.test(p.text()), "success");
@@ -196,7 +196,7 @@ test("finding 2: a stale request (the file changed after the form loaded) saves 
   // Another writer: a different session length on disk.
   await writeFile(p.settingsPath, JSON.stringify({ ...await p.stored(), sessionDurationDays: 3 }, null, 2));
   const before = await readFile(p.settingsPath, "utf8");
-  const domain = p.container.querySelector<HTMLInputElement>('input[aria-label="Network name"]')!;
+  const domain = p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!;
   await p.type(domain, "studio-mac.local");
   await p.type(p.address(), TAILSCALE);
   await p.save();

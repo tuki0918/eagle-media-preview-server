@@ -52,20 +52,20 @@ Defaults and how to change them:
 
 | Setting | Default | Changed by |
 | --- | --- | --- |
-| Viewer server host | `127.0.0.1` | **Same network** toggle: on listens on `0.0.0.0`, off on `127.0.0.1`. **Tailscale** keeps `127.0.0.1` |
+| Viewer server host | `127.0.0.1` | **Public Network** toggle: on listens on `0.0.0.0`, off on `127.0.0.1`. **Tailscale** keeps `127.0.0.1` |
 | Viewer server port | `41532` | **Settings → Connection → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
 | Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → Connection** |
-| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle and the **HTTPS address**, filled in from this Mac's Tailscale name when the toggle turns on with it empty (see [docs/remote-access.md](remote-access.md)) |
-| Same network | disabled | **Same network** toggle |
+| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle. Where the plugin can read Tailscale, each server start reads this Mac's name and saves `https://<name>` (port 443) here, so the file records the address in use; elsewhere the **HTTPS address** field (see [docs/remote-access.md](remote-access.md)) |
+| Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
 | Device addresses (`trustForwardedFor`) | disabled | **Settings → Tailscale → Advanced → Device addresses** (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
 | Upload size limit per file | 2048 MB | Not in the panel; `uploadMaxSizeMB` in `settings.json` while the server is stopped |
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Same network, or Built-in HTTPS restarts the running server. The forwarding buttons (in Server Status and in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Public Network, or Built-in HTTPS restarts the running server. The forwarding buttons and Check connection (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
 
 ### Device addresses behind Tailscale
 
@@ -153,7 +153,7 @@ Build output is created under `dist`:
 - Show the current server state
 - Start and stop the server
 - Toggle auto-start
-- Toggle Tailscale or Same network access (exclusive), and Tailscale forwarding on this Mac
+- Toggle Tailscale or Public Network access (exclusive), and Tailscale forwarding on this Mac
 - Configure the port
 - Configure Password protection
 - Configure multiple users with Viewer, Editor, and Admin roles
@@ -178,13 +178,13 @@ Build output is created under `dist`:
   - Auto start
   - Password protection
   - Tailscale, with the forwarding line and **Check connection**
-  - Same network
+  - Public Network
   - Built-in HTTPS (being removed)
 - `Settings`
   - Collapsible settings panel
   - Port
   - Tailscale HTTPS address
-  - Network name (optional hostname for Same network access URLs, QR, and trusted same-origin writes)
+  - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
   - Device addresses and Sign out all devices
   - TLS certificate path
   - TLS key path
@@ -532,7 +532,7 @@ Main status fields:
 ### First-time setup
 
 1. Open the server management window in Eagle
-2. Turn on `Tailscale` (see [docs/remote-access.md](remote-access.md)) or `Same network`
+2. Turn on `Tailscale` (see [docs/remote-access.md](remote-access.md)) or `Public Network`
 3. Add Viewer, Editor, or Admin users and enable `Password protection` (required for Tailscale)
 4. Confirm the Port setting
 5. Start the server with the power toggle

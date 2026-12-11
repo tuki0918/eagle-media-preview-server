@@ -604,8 +604,8 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   try {
     pluginWindow.eval(bundle.outputFiles[0].text);
     const doc = dom.window.document;
-    await waitFor(() => doc.querySelector<HTMLInputElement>('[aria-label="Network name"]')?.disabled === false);
-    const domainInput = doc.querySelector('[aria-label="Network name"]');
+    await waitFor(() => doc.querySelector<HTMLInputElement>('[aria-label="Hostname"]')?.disabled === false);
+    const domainInput = doc.querySelector('[aria-label="Hostname"]');
     assert.ok(domainInput instanceof dom.window.HTMLInputElement);
     const valueSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
     valueSetter?.call(domainInput, "dummy.local");
@@ -934,7 +934,7 @@ test("plugin settings inputs are disabled while the server is running", async ()
   const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
   assert.ok(powerSwitch instanceof dom.window.HTMLInputElement);
   assert.equal(powerSwitch.disabled, false);
-  for (const label of ["Auto start", "Password protection", "Same network", "Built-in HTTPS (being removed)"]) {
+  for (const label of ["Auto start", "Password protection", "Public Network", "Built-in HTTPS (being removed)"]) {
     const checkbox = dom.window.document.querySelector(`input[type="checkbox"][aria-label="${label}"]`);
     assert.ok(checkbox instanceof dom.window.HTMLInputElement);
     assert.equal(checkbox.disabled, false);
@@ -1933,13 +1933,13 @@ test("plugin separates startup and restart alerts from settings save errors", as
     failRestart = true;
     // D4 before Same network turns on; the window.confirm fallback answers it here.
     Object.defineProperty(win, "confirm", { value: () => true, configurable: true });
-    doc.querySelector<HTMLInputElement>('input[aria-label="Same network"]')!.click();
+    doc.querySelector<HTMLInputElement>('input[aria-label="Public Network"]')!.click();
     const alerts = () => Array.from(doc.querySelectorAll('[role="alert"]')).map((element) => element.textContent || "").join("\n");
     await waitFor(() => alerts().includes("Port 41532 is already in use"));
     assert.doesNotMatch(footer(), /EADDRINUSE|Port 41532/);
 
     failRestart = false;
-    const network = () => doc.querySelector<HTMLInputElement>('input[aria-label="Same network"]')!;
+    const network = () => doc.querySelector<HTMLInputElement>('input[aria-label="Public Network"]')!;
     network().click();
     await waitFor(() => network().checked && !network().disabled);
     network().click();

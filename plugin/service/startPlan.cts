@@ -44,12 +44,12 @@ const FIXES: Record<StartBlockCode, string> = {
   remote_url_invalid: "Correct the Tailscale address (https://<name>.ts.net), or clear it.",
   remote_requires_loopback_bind: "With a Tailscale address, the server must listen on 127.0.0.1 only.",
   remote_with_builtin_https: "Turn off built-in HTTPS: Tailscale provides HTTPS.",
-  remote_and_lan: "Use either Tailscale or Same network, not both. Turn one of them off.",
+  remote_and_lan: "Use either Tailscale or Public Network, not both. Turn one of them off.",
   legacy_https_unresolved: "Built-in HTTPS was removed. Set up Tailscale, or use this server without encryption.",
   legacy_https_invalid: "\"httpsEnabled\" is neither true nor false, and built-in HTTPS was removed. Set up Tailscale, or use this server without encryption.",
 };
 
-// "Same network" is the switch that makes the server listen on every address.
+// "Public Network" is the switch that makes the server listen on every address.
 const SAME_NETWORK_HOST = "0.0.0.0";
 
 function planServer({ externalUrl, host, httpsEnabled, hasUsers, legacyHttps, legacyHttpsHold = LEGACY_HTTPS_HOLD }: {

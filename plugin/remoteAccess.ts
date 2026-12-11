@@ -32,8 +32,8 @@ export function stoppedCheck(servePort: number) {
 export const dialogs = {
   d1: () => dialog("D1", "warning", "Add a user with a password first.", "Anyone who can open this address could see your library.", [["Open Access settings", "access"], ["Cancel", "cancel"]]),
   d2: (turnOff: "same_network" | "tailscale") => dialog("D2", "question",
-    turnOff === "same_network" ? "Turn off Same network?" : "Turn off Tailscale?",
-    "Tailscale and Same network can't be on together.", [["Turn off and continue", "continue"], ["Cancel", "cancel"]]),
+    turnOff === "same_network" ? "Turn off Public Network?" : "Turn off Tailscale?",
+    "Tailscale and Public Network can't be on together.", [["Turn off and continue", "continue"], ["Cancel", "cancel"]]),
   d3: (servePort: number, windowName = "Terminal window") => dialog("D3", "info", "Also stop Tailscale forwarding?",
     `Press Control-C in the ${windowName} running tailscale serve, then ${stoppedCheck(servePort)}. Closing the window also stops it, but you can't see the result.`, [["Done", "done"]]),
   d4: () => dialog("D4", "warning", "Devices on this Wi-Fi connect without encryption.", "Passwords and photos can be read by others on the network. For encryption, use Tailscale.", [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
@@ -45,9 +45,9 @@ export const dialogs = {
   d8: (origin: string, targetPort: number, port: number, canMove: boolean) => dialog("D8", "question", `Change the forwarding to port ${targetPort}?`,
     `Tailscale forwards ${origin} to port ${targetPort} on this Mac. The plugin can't tell whether you set this up for this server or for another app. If another app uses it, that app loses this address.`,
     [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move forwarding to port ${port}`, "move"] as [string, "move"]] : [])]),
-  d9: (servePort: number, offer8443: boolean) => dialog("D9", "info", `Port ${servePort} is already used in Tailscale Serve.`,
-    "Nothing was changed. Choose another port for the address, or free the port yourself.",
-    [...(offer8443 ? [["Use port 8443", "use_8443"] as [string, "use_8443"]] : []), ["Close", "close"]]),
+  // S6d: this Mac's address is on port 443, read from Tailscale; there is no other port to choose.
+  d9: (servePort: number) => dialog("D9", "info", `Port ${servePort} is already used in Tailscale Serve.`,
+    "Nothing was changed. Free the port in Tailscale, then try again.", [["Close", "close"]]),
   d11: (port: number, forwardingOn: boolean) => dialog("D11", "warning", `Port ${port} on this Mac is used by another app.`,
     forwardingOn
       ? "Choose another port in Connection. Tailscale forwards to this port, so devices allowed to reach this Mac can reach that app. Turn off forwarding?"
@@ -125,7 +125,17 @@ export function unavailableText(reason: CopyReason) {
 export const NOT_CONNECTED_LINE = "Tailscale is installed but not connected. Open Tailscale and connect.";
 
 /** The one line after Tailscale mode filled in the empty address from this Mac's name (S6c 4). */
-export const AUTO_FILLED_LINE = "The address was filled in from Tailscale.";
+/**
+ * S6d: why Tailscale's name can't be used, with the next step. `started`: the running server started
+ * without its Tailscale address, so the step ends with a restart.
+ */
+export function tailscaleProblemLine(reason: string, started: boolean) {
+  const step = {
+    not_connected: "Tailscale isn't connected. Open Tailscale and connect",
+    https_off: "HTTPS Certificates are off in Tailscale. Turn them on in the admin console",
+  }[reason] ?? "The plugin couldn't read Tailscale. Open Tailscale and check that it's running";
+  return started ? `The server started without its Tailscale address. ${step}, then restart the server.` : `${step}.`;
+}
 
 /** Check connection while the server is stopped: nothing is sent (S6c 6). */
 export const CHECK_STOPPED = "The server is stopped. Start it, then check.";
@@ -270,7 +280,8 @@ export type Route = "tailscale" | "lan" | "local" | "https";
 
 /** §7.6: the Endpoint field, route line and QR caption. */
 export function endpointState({ state, route, url, externalOrigin, blocked }: { state: "running" | "stopped" | "error"; route: Route; url: string; externalOrigin: string; blocked: string | null }) {
-  const routeLine = { tailscale: "Via Tailscale, encrypted", lan: "Same network, not encrypted", local: "This computer only", https: "Built-in HTTPS" }[route];
+  // S6d: no Tailscale route line in Server Status; the Tailscale tab says what isn't working.
+  const routeLine = { tailscale: "", lan: "Public network, not encrypted", local: "This computer only", https: "Built-in HTTPS" }[route];
   if (blocked) return { value: "", muted: false, routeLine: blocked, caption: "", blocked: true };
   if (state !== "running") {
     if (route === "tailscale") return { value: externalOrigin, muted: true, routeLine, caption: "Available while running.", blocked: false };
@@ -332,7 +343,7 @@ export function startBlockedMessage(code: string, externalUrl = ""): { message: 
     case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
     case "remote_with_builtin_https": return { message: "Turn off built-in HTTPS to use Tailscale.", action: { label: "Open Connection", kind: "connection" } };
-    case "remote_and_lan": return { message: "Tailscale and Same network can't be on together.", action: { label: "Turn off Same network", kind: "same_network_off" } };
+    case "remote_and_lan": return { message: "Tailscale and Public Network can't be on together.", action: { label: "Turn off Public Network", kind: "same_network_off" } };
     default: return { message: banners.b1.message, action: null };
   }
 }
@@ -342,12 +353,12 @@ export function allTexts(): string[] {
   const texts: string[] = [];
   const add = (spec: DialogSpec) => texts.push(spec.message, spec.detail, ...spec.buttons);
   add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d5()); add(dialogs.d6());
-  add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d9(443, true)); add(dialogs.d11(41532, true));
+  add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d9(443)); add(dialogs.d11(41532, true));
   add(dialogs.d12("https://a.ts.net", 41532)); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net"));
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(NOT_CONNECTED_LINE, AUTO_FILLED_LINE, CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  texts.push(NOT_CONNECTED_LINE, tailscaleProblemLine("not_connected", true), tailscaleProblemLine("https_off", false), tailscaleProblemLine("unconfirmed", true), CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
   texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

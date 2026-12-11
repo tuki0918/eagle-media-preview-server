@@ -189,23 +189,21 @@ export function SettingsForm({
           </SettingRow>
           {tailscaleSection ? <SectionTitle>Tailscale</SectionTitle> : null}
           {tailscaleSection}
-          <SectionTitle>Same network</SectionTitle>
-          <SettingRow label="Network name (optional)" help="For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.">
+          <SettingRow label="Hostname" help="Optional. Used for the endpoint URL and QR code.">
             <input
               className={`${settingInputClassName} w-full`}
               type="text"
-              aria-label="Network name"
+              aria-label="Hostname"
               autoCapitalize="none"
               autoComplete="off"
               spellCheck={false}
               disabled={networkNameDisabled}
               // Empty while disabled: a grey example reads like a saved value (Jelly S6b-3 2).
-              placeholder={networkNameDisabled ? undefined : "studio-mac.local"}
+              placeholder={networkNameDisabled ? undefined : "hostname.local"}
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
             />
           </SettingRow>
-          {onTrustForwardedForChange || onSignOutAll ? <SectionTitle>Advanced</SectionTitle> : null}
           {onTrustForwardedForChange ? (
             <SettingRow label="Device addresses" help="Only for Tailscale. When off, Tailscale devices appear as this computer and can't be blocked one by one.">
               <label className="inline-flex items-center gap-2 text-[12px] text-[#171717] has-[:disabled]:opacity-60">
@@ -215,8 +213,8 @@ export function SettingsForm({
             </SettingRow>
           ) : null}
           {onSignOutAll ? (
-            <SettingRow label="Sign out" help="Every device signs in again.">
-              <button className={`inline-flex h-8 items-center rounded-full px-3 text-[12px] font-medium ${authActionButtonClassName}`} type="button" disabled={busy} onClick={onSignOutAll}>Sign out all devices</button>
+            <SettingRow label="Sessions" help="Every device signs in again.">
+              <button className={`inline-flex h-8 w-fit items-center justify-self-start rounded-full px-3 text-[12px] font-medium ${authActionButtonClassName}`} type="button" disabled={busy} onClick={onSignOutAll}>Sign out all devices</button>
             </SettingRow>
           ) : null}
           {showBuiltInHttps ? (

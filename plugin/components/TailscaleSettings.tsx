@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ADMIN_DNS_URL, alsoForwardedLines, AUTO_FILLED_LINE, CONNECTION_HELP, copyPathHelp, forwardingLine, httpsAddressError, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton, type LineText } from "../remoteAccess";
+import { ADMIN_DNS_URL, alsoForwardedLines, CONNECTION_HELP, copyPathHelp, forwardingLine, httpsAddressError, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton, type LineText } from "../remoteAccess";
 import type { View } from "../service/tailscaleForwarding.cjs";
 import { LockIcon } from "./Icons";
 import { ToggleSwitch } from "./ServerStatusPanel";
@@ -29,25 +29,29 @@ export function shownAlsoForwarded(view: View | null, { port, tailscaleOn, copyP
   return copyPath ? [] : tailscaleOn ? also : also.filter((entry) => entry.button);
 }
 
+// Forwarding the user must act on (S6d 1): on while stopped, another app on the port, another port.
+const MUST_ACT = new Set(["on_stopped", "on_listener", "other_port"]);
+// Settings the plugin can't turn off or confirm off: a warning once the server is stopped.
+const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foreground", "other_settings"]);
+
 /**
- * Server Status's one forwarding line with its one action (S6c 2). Beyond the main line it says
- * when a forwarding can outlive the server: another mapping still forwarded (Also forwarded), or
- * Tailscale mode on where the plugin can't see Tailscale's settings (the copy path's warning).
- * The commands are only in Settings, Tailscale, so the line says where they are (Hammer S6c 1, 5).
+ * Server Status's one warning line (S6d 1), or null in every normal state. It is shown only when the
+ * user must act: forwarding on while the server is stopped, another app on the forwarded port, a
+ * forwarding to another port, settings the plugin can't confirm off (also the copy path's warning
+ * while stopped), an Also forwarded mapping. Its buttons are in Settings, Tailscale, and it says so.
  */
-export function statusForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean }): { text: string; style: LineText["style"]; button: ForwardingButton | null } | null {
-  if (copyPath) return tailscaleOn ? { text: forwardingLine(null, port).text, style: "normal", button: null } : null;
-  const main = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
+export function statusForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath, running }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: LineText["style"] } | null {
+  const where = (text: string) => /Settings, Tailscale/.test(text) ? text : `${text} See Settings, Tailscale.`;
+  if (copyPath) return tailscaleOn && !running ? { text: forwardingLine(null, port).text, style: "warning" } : null;
+  const code = view?.available ? view.forwarding.code : null;
+  const shown = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
+  const main = shown && code && (MUST_ACT.has(code) || (!running && NOT_CONFIRMED_OFF.has(code))) ? shown : null;
   const also = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
   if (!main && !also.length) return null;
   const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
   const mainText = main ? main.text.replace("Use the commands below.", "Use the commands in Settings, Tailscale.") : null;
   const text = [mainText, ...also.map((entry) => entry.text)].filter((part): part is string => Boolean(part)).map(sentence).join(" ");
-  return {
-    text: main && !also.length ? mainText! : text,
-    style: main?.style ?? "normal",
-    button: main?.buttons[0] ?? also.find((entry) => entry.button)?.button ?? null,
-  };
+  return { text: where(text), style: main?.style === "error" ? "error" : "warning" };
 }
 
 export interface AddressField {
@@ -68,7 +72,7 @@ export interface AddressField {
  * and one Guide link. The forwarding buttons and the copy path's address stay usable while the
  * server runs; nothing here writes Tailscale settings except a forwarding button's own click.
  */
-export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, autoFilled, address, deviceAddresses, onButton, onCopyCommand, onOpenLink }: {
+export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, showAddress, problem = null, check = null, checkNote = null, address, deviceAddresses, onButton, onCopyCommand, onOpenLink }: {
   view: View | null;
   port: number;
   servePort: number;
@@ -85,8 +89,13 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
   tailscaleOn: boolean;
   windows?: boolean;
   mode: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
-  /** The address was filled in from Tailscale when the mode was turned on (S6c 4). */
-  autoFilled: boolean;
+  /** The HTTPS address field: only where the name can't be read from Tailscale, or a manual address (S6d 3). */
+  showAddress: boolean;
+  /** Why Tailscale's name isn't used, with the next step (S6d 3). */
+  problem?: string | null;
+  /** Check connection (§8.2), here since S6d 1. */
+  check?: { disabled: boolean; onClick: () => void } | null;
+  checkNote?: { text: string; isError: boolean } | null;
   address: AddressField;
   deviceAddresses: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
   onButton: (button: ForwardingButton) => void;
@@ -105,7 +114,7 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
   // The first run on the copy path: the command, then the field, then what to do with it (as the
   // standalone panel, Jelly S6b-3 1).
   const fieldInBlock = copyPath && commandsShown && firstRun;
-  const field = <AddressInput address={address} copyPath={copyPath} tailscaleOn={tailscaleOn} help={!fieldInBlock && !notConnected} autoFilled={autoFilled} />;
+  const field = showAddress ? <AddressInput address={address} copyPath={copyPath} tailscaleOn={tailscaleOn} help={!fieldInBlock && !notConnected} /> : null;
   return (
     <div className="grid min-w-0" data-testid="tailscaleTab">
       <div className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5">
@@ -117,6 +126,7 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
         <ToggleSwitch checked={mode.checked} disabled={mode.disabled} label="Tailscale" onChange={mode.onChange} />
         <span className={`col-span-2 col-start-2 mt-1.5 text-[11.5px] ${notConnected ? "text-[#8a5a00]" : "text-[#5f6670]"}`} role={notConnected ? "status" : undefined} data-testid="tailscaleStatus">{status}</span>
       </div>
+      {problem ? <span className={`${sectionClassName} text-[11.5px] text-[#8a5a00]`} role="status" data-testid="tailscaleProblem">{problem}</span> : null}
       {fieldInBlock ? null : field}
       {tailscaleOn && view?.available && !view.httpsReady ? (
         <div className={`${sectionClassName} flex flex-wrap items-center`} data-testid="httpsOff">
@@ -140,6 +150,12 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
           ))}
         </div>
       ) : null}
+      {check || checkNote ? (
+        <div className={`${sectionClassName} flex flex-wrap items-center`}>
+          {check ? <button className={`${buttonClassName} justify-self-start`} type="button" disabled={check.disabled} onClick={check.onClick}>Check connection</button> : null}
+          {checkNote ? <span className={`text-[11.5px] leading-snug ${checkNote.isError ? "text-[#b42318]" : "text-[#16803a]"}`} role="status" data-testid="checkResult">{checkNote.text}</span> : null}
+        </div>
+      ) : null}
       {copyPath && tailscaleOn ? (
         // The panel can't see Tailscale, so it can't show whether a forwarding outlives the server.
         <span className={`${sectionClassName} break-words text-[11.5px] text-[#3a3f47]`} data-testid="forwardingLine" data-style="normal">{forwardingLine(null, port).text}</span>
@@ -150,7 +166,6 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
         </div>
       ) : null}
       <div className={sectionClassName}>
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#7a7f88]">Advanced</span>
         <span className="text-[12px] font-medium text-[#171717]">Device addresses</span>
         <label className="inline-flex items-center gap-2 text-[12px] text-[#171717] has-[:disabled]:opacity-60">
           <input type="checkbox" aria-label="Show each device's own address in Activity" disabled={deviceAddresses.disabled} checked={deviceAddresses.checked} onChange={(event) => deviceAddresses.onChange(event.currentTarget.checked)} />
@@ -166,7 +181,7 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
 }
 
 /** Settings → Tailscale → HTTPS address (§7.2, §7.3). */
-function AddressInput({ address, copyPath, tailscaleOn, help, autoFilled }: { address: AddressField; copyPath: boolean; tailscaleOn: boolean; help: boolean; autoFilled: boolean }) {
+function AddressInput({ address, copyPath, tailscaleOn, help }: { address: AddressField; copyPath: boolean; tailscaleOn: boolean; help: boolean }) {
   const { value, saved, disabled, running, suggestion, onChange, onSave, onUseSuggestion } = address;
   const error = httpsAddressError(value, tailscaleOn);
   // The copy path saves the printed address here, also while the server runs and the form is locked.
@@ -191,7 +206,6 @@ function AddressInput({ address, copyPath, tailscaleOn, help, autoFilled }: { ad
         {saveHere ? <button className={buttonClassName} type="button" disabled={disabled} onClick={onSave}>Save address</button> : null}
       </div>
       {error ? <span className="text-[11px] text-[#b42318]" role="status">{error}</span> : null}
-      {autoFilled ? <span className="text-[11px] leading-snug text-[#16803a]" role="status" data-testid="autoFilled">{AUTO_FILLED_LINE}</span> : null}
       {suggestion ? (
         <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#5f6670]">
           {suggestion}
