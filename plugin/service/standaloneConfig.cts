@@ -135,7 +135,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
     : cli.settingsPath ? expandPath(cli.settingsPath) : defaultSettingsPath();
   const configPath = cli.configPath ? expandPath(cli.configPath) : defaultConfigPath();
   const settings = proposed ?? normalizeSettings(withLoadableCustomDomain(
-    (await readJsonFile(settingsPath, { optional: !cli.settingsPath })) ?? {},
+    (await readJsonFile(settingsPath, { optional: !cli.settingsPath || Boolean(cli.panel) })) ?? {},
   ));
   const base: Record<string, unknown> = {};
   for (const field of SERVER_FIELDS) base[field] = settings[field];

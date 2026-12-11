@@ -31,6 +31,8 @@ interface ServeOptions {
   libraries: string[];
   panel: boolean;
   panelPort?: number;
+  /** With --panel: the panel's own folder; its settings file is settings.json there (design §4.4). */
+  panelStateDir: string;
   port: string;
   settingsPath: string;
 }
@@ -86,6 +88,7 @@ A server whose port is taken (by the plugin, say) is skipped; the others run.
 Options:
   --panel                   Start the local management panel and print its URL
   --panel-port <number>     With --panel: the management port (default: ${DEFAULT_PANEL_PORT}; 0 for any free one)
+  --panel-state-dir <dir>   With --panel: keep the panel's settings.json and access log in this folder
   --library <path>          Serve this library; repeat for more. Replaces standalone.json's servers
   --port <number>           With --library: the port (default: settings.json's; 0 for any free one)
   --host <address>          With --library: the address to listen on (default: settings.json's)
@@ -103,7 +106,7 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
   const command = argv[0] === "logs" ? "logs" : "serve";
   const args = command === "logs" ? argv.slice(1) : argv;
   const common = { accessLogPath: "", configPath: "", follow: false, help: false, settingsPath: "" };
-  const serve: ServeOptions = { ...common, command: "serve", allowAnonymousLan: false, allowUnknownFormat: false, externalUrl: "", host: "", libraries: [], panel: false, port: "" };
+  const serve: ServeOptions = { ...common, command: "serve", allowAnonymousLan: false, allowUnknownFormat: false, externalUrl: "", host: "", libraries: [], panel: false, panelStateDir: "", port: "" };
   const logs: LogsOptions = { ...common, command: "logs", lines: 50 };
   const target = command === "logs" ? logs : serve;
   const flags = new Set<string>();
@@ -133,7 +136,8 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
       const port = value();
       if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("--panel-port must be an integer from 0-65535");
       serve.panelPort = Number(port);
-    } else if (command === "serve" && flag === "--port") serve.port = value();
+    } else if (command === "serve" && flag === "--panel-state-dir") serve.panelStateDir = value();
+    else if (command === "serve" && flag === "--port") serve.port = value();
     else if (command === "serve" && flag === "--host") serve.host = value();
     else if (command === "serve" && flag === "--external-url") serve.externalUrl = value();
     else if (command === "serve" && flag === "--allow-anonymous-lan") serve.allowAnonymousLan = true;
@@ -142,8 +146,14 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
   }
   if (command === "serve" && !serve.help) {
     if (!serve.panel && serve.panelPort !== undefined) throw new Error("--panel-port requires --panel.");
-    if (serve.panel && [...flags].some((flag) => flag !== "--panel" && flag !== "--panel-port")) {
-      throw new Error("--panel can only be combined with --panel-port. Configure libraries and settings in the panel.");
+    if (!serve.panel && flags.has("--panel-state-dir")) throw new Error("--panel-state-dir requires --panel.");
+    // The panel's settings file (design §4.4): --panel-state-dir, --settings, or the default.
+    const panelFlags = new Set(["--panel", "--panel-port", "--panel-state-dir", "--settings"]);
+    if (serve.panel && [...flags].some((flag) => !panelFlags.has(flag))) {
+      throw new Error("--panel can only be combined with --panel-port, --panel-state-dir or --settings. Configure libraries in the panel.");
+    }
+    if (flags.has("--panel-state-dir") && flags.has("--settings")) {
+      throw new Error("Use either --panel-state-dir or --settings to choose the panel's settings file, not both.");
     }
   }
   return target;
@@ -186,6 +196,11 @@ async function runStandalone(argv: string[], {
   }
 
   const { allowUnknownFormat, panel: panelMode } = options;
+  // --panel-state-dir on the command line, or the folder a caller passes in (tests, embedding).
+  if (panelMode && panelStateDir && options.settingsPath) {
+    throw new Error("Use either --panel-state-dir or --settings to choose the panel's settings file, not both.");
+  }
+  panelStateDir = options.panelStateDir ? expandPath(options.panelStateDir) : panelStateDir;
   const overrides = {
     allowAnonymousLan: options.allowAnonymousLan,
     configPath: options.configPath,

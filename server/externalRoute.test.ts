@@ -273,8 +273,10 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   const frontendPort = await startFrontend(() => backendPort, { forwardedFor: "203.0.113.7" });
   const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
   const entries: Array<Record<string, unknown>> = [];
+  const { epochFile } = await epochStore(join(await settingsDir(), "settings.json"));
   const viewer = await startViewer({
     eagleClient,
+    sessionEpochFile: epochFile,
     externalUrl: `${externalOrigin}/`,
     trustForwardedFor: true,
     sharedLibraries: [libraryPath],
@@ -374,7 +376,8 @@ tlsTest("through a TLS frontend: a standalone (read-only) server refuses writes 
   let backendPort = 0;
   const frontendPort = await startFrontend(() => backendPort);
   const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
-  const viewer = await startViewer({ backends: [createFsBackend({ libraryPath, name: "Photos" })], externalUrl: externalOrigin });
+  const { epochFile } = await epochStore(join(dir, "settings.json"));
+  const viewer = await startViewer({ backends: [createFsBackend({ libraryPath, name: "Photos" })], externalUrl: externalOrigin, sessionEpochFile: epochFile });
   backendPort = viewer.status().port;
   const { send } = await browser();
   await signIn(send, externalOrigin, "admin");
@@ -388,6 +391,80 @@ tlsTest("through a TLS frontend: a standalone (read-only) server refuses writes 
   assert.equal(write.json().code, "read_only");
   const status = (await send(`${externalOrigin}/api/auth/status`)).json();
   assert.deepEqual(status.permissions, { read: true, upload: false, writeMetadata: false, writeRating: false });
+});
+
+tlsTest("external sign-in fails closed without a file-backed epoch: no file, a missing file, a corrupt file", async () => {
+  const dir = await settingsDir();
+  const { epochFile } = await epochStore(join(dir, "settings.json"));
+  let backendPort = 0;
+  const frontendPort = await startFrontend(() => backendPort);
+  const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
+  const cookieName = externalSessionCookieName(externalOrigin);
+  const refusedExternally = async (label: string) => {
+    const { jar, send } = await browser();
+    const login = await send(`${externalOrigin}/api/auth/login`, { method: "POST", headers: { Origin: externalOrigin }, body: { username: "admin", password: PASSWORD } });
+    assert.equal(login.status, 503, label);
+    assert.deepEqual(login.json(), { error: UNREADABLE }, label);
+    assert.equal(login.headers["set-cookie"], undefined, label);
+    assert.equal(jar.getCookiesSync(externalOrigin).length, 0, label);
+  };
+
+  // No epoch file given (a factory or store without one): external refuses, direct keeps its
+  // fixed in-memory value.
+  let viewer = await startViewer({ externalUrl: externalOrigin });
+  backendPort = viewer.status().port;
+  await refusedExternally("no file");
+  const forged = forgeToken({ a: externalOrigin, e: Date.now() + 60_000, g: "unfiled", r: "admin", u: "admin", v: tokenPayload(await directSignIn(`http://127.0.0.1:${backendPort}`)).v });
+  const external = await browser();
+  assert.equal((await external.send(`${externalOrigin}/api/auth/status`, { headers: { Cookie: `${cookieName}=${forged}` } })).json().authenticated, false);
+  await viewer.stop();
+
+  // A file that is missing, then corrupt.
+  viewer = await startViewer({ externalUrl: externalOrigin, sessionEpochFile: epochFile });
+  backendPort = viewer.status().port;
+  const good = await readFile(epochFile, "utf8");
+  await rm(epochFile);
+  viewer.refreshSessionEpoch();
+  await refusedExternally("missing file");
+  await writeFile(epochFile, "corrupt");
+  viewer.refreshSessionEpoch();
+  await refusedExternally("corrupt file");
+  await writeFile(epochFile, good);
+  viewer.refreshSessionEpoch();
+  // With the file readable again, external sessions are signed under its value.
+  const { jar, send } = await browser();
+  await signIn(send, externalOrigin, "admin");
+  const signed = tokenPayload(jar.getCookiesSync(externalOrigin)[0].value);
+  assert.deepEqual([signed.a, signed.g], [externalOrigin, good]);
+});
+
+tlsTest("the running viewer's Endpoint stays until that viewer is replaced, whatever is saved meanwhile", async () => {
+  const dir = await settingsDir();
+  const filePath = join(dir, "settings.json");
+  const port = await freePort();
+  const a = "https://a.emps-test.ts.net";
+  const b = "https://b.emps-test.ts.net";
+  await writeSettings(filePath, { port, externalUrl: a });
+  const manager = await pluginManager(filePath);
+  assert.equal((await manager.start()).url, a);
+  // Another window (the panel's store) saves B to the same file.
+  const panelStore = createSettingsStore({ filePath });
+  await panelStore.update(() => ({ externalUrl: b }), async () => null);
+  const hostStatus = async (host: string) => (await direct(`http://127.0.0.1:${port}/api/auth/status`, { headers: { Host: host } })).status;
+  const status = await manager.status();
+  assert.equal(status.state, "running");
+  assert.equal(status.settings.externalUrl, b, "the form shows what is saved");
+  assert.equal(status.url, a, "the Endpoint shows what the running viewer serves");
+  assert.equal(await hostStatus("a.emps-test.ts.net"), 200);
+  assert.equal(await hostStatus("b.emps-test.ts.net"), 421);
+  // Replaced: the new viewer serves B, and the Endpoint follows.
+  const restarted = await manager.restart();
+  assert.equal(restarted.url, b);
+  assert.equal(await hostStatus("b.emps-test.ts.net"), 200);
+  assert.equal(await hostStatus("a.emps-test.ts.net"), 421);
+  // Stopped: nothing runs, so the Endpoint is the saved one.
+  await panelStore.update(() => ({ externalUrl: a }), async () => null);
+  assert.equal((await manager.stop()).url, a);
 });
 
 test("the external route: only a loopback peer, only the configured authority, with https's default port", () => {
@@ -604,15 +681,6 @@ tlsTest("the settings path: A→B→A, clear→set, Sign out all devices; a rest
   assert.equal(await signedIn(third.send, a), true);
 });
 
-async function waitFor(check: () => Promise<boolean>, timeoutMs: number) {
-  const startedAt = Date.now();
-  for (;;) {
-    if (await check()) return Date.now() - startedAt;
-    if (Date.now() - startedAt > timeoutMs) return null;
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-}
-
 function writerProcess(filePath: string) {
   const child = fork(WRITER, [resolve(`${GENERATED}/runtime.cjs`), filePath], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   cleanups.push(() => {
@@ -640,6 +708,36 @@ function writerProcess(filePath: string) {
   };
 }
 
+// The standalone server in its own process, started through its command-line arguments.
+async function standaloneChild(argv: string[], panelAssets = "") {
+  const child = fork(resolve("server/fixtures/standaloneProcess.cjs"), [resolve(`${GENERATED}/standalone.cjs`), panelAssets, ...argv], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  cleanups.push(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolveExit) => child.once("exit", resolveExit));
+    child.send({ type: "stop" });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+    await exited;
+    clearTimeout(timer);
+  });
+  const ready = await new Promise<{ type: string; panelUrl?: string; error?: string }>((resolveReady) => child.once("message", resolveReady as never));
+  assert.equal(ready.type, "ready", ready.error);
+  return { child, panelUrl: ready.panelUrl || "" };
+}
+
+// How long after `since` the old token was first refused; fails past the 3 s the design allows.
+async function refusedWithin(stillAccepted: () => Promise<boolean>, since: number, label: string) {
+  for (;;) {
+    const accepted = await stillAccepted();
+    const elapsed = Date.now() - since;
+    if (!accepted) {
+      assert.ok(elapsed <= 3000, `${label}: refused only after ${elapsed} ms`);
+      return elapsed;
+    }
+    assert.ok(elapsed <= 3000, `${label}: still accepted after ${elapsed} ms`);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+}
+
 tlsTest("epoch: a change saved in another process reaches a running viewer within 3 s, both ways", async () => {
   const dir = await settingsDir();
   const filePath = join(dir, "settings.json");
@@ -649,29 +747,43 @@ tlsTest("epoch: a change saved in another process reaches a running viewer withi
   const manager = await pluginManager(filePath);
   assert.equal((await manager.start()).state, "running");
   const pluginOrigin = `http://127.0.0.1:${pluginPort}`;
-
-  // The panel process (a separate process with the real store) saves a new address.
   const token = await directSignIn(pluginOrigin);
-  const panel = writerProcess(filePath);
-  await panel.ready;
-  assert.equal((await panel.request({ type: "save", input: { externalUrl: "https://panel.emps-test.ts.net" } })).ok, true);
-  const refusedAfter = await waitFor(async () => !(await directSignedIn(pluginOrigin, `viewer_session_http=${token}`)), 3000);
-  assert.notEqual(refusedAfter, null, "the plugin's viewer still accepts the old token after 3 s");
 
-  // The reverse: the plugin saves, and a standalone server on the same settings file refuses.
+  // The panel in its own process, on the plugin's settings file (--settings), saves a new address
+  // through its real settings form POST (the store's update under the lock).
+  const assets = join(dir, "panel-assets");
+  await mkdir(assets);
+  await writeFile(join(assets, "index.html"), "<title>panel</title>");
+  await writeFile(join(assets, "app.js"), "");
+  const panel = await standaloneChild(["--panel", "--panel-port", "0", "--settings", filePath], assets);
+  const panelUrl = new URL(panel.panelUrl);
+  const authorization = { Authorization: `Bearer ${panelUrl.hash.slice(1)}` };
+  const form = await (await globalThis.fetch(`${panelUrl.origin}/api/settings`, { headers: authorization })).json();
+  const epochBefore = await readFile(`${filePath}.epoch`, "utf8");
+  const posted = await globalThis.fetch(`${panelUrl.origin}/api/settings`, {
+    method: "POST",
+    headers: { ...authorization, Origin: panelUrl.origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: form.revision, settings: { externalUrl: "https://panel.emps-test.ts.net" } }),
+  });
+  const savedAt = Date.now();
+  assert.equal(posted.status, 200, await posted.clone().text());
+  assert.notEqual(await readFile(`${filePath}.epoch`, "utf8"), epochBefore);
+  await refusedWithin(() => directSignedIn(pluginOrigin, `viewer_session_http=${token}`), savedAt, "the plugin's viewer");
+
+  // The reverse: the plugin saves, and a standalone viewer in its own process on the same settings
+  // file refuses.
   const library = join(dir, "Photos.library");
   await mkdir(join(library, "images"), { recursive: true });
   await writeFile(join(library, "metadata.json"), JSON.stringify({ folders: [], smartFolders: [], tagsGroups: [], applicationVersion: "4.0.0" }));
   await writeFile(join(library, "mtime.json"), JSON.stringify({ all: 0 }));
-  const standalone = await runStandalone(["--settings", filePath, "--library", library, "--port", String(standalonePort), "--access-log", join(dir, "standalone.jsonl")], { log: () => {}, lanAddresses: [] });
-  cleanups.push(() => standalone.stop());
+  await standaloneChild(["--settings", filePath, "--library", library, "--port", String(standalonePort), "--access-log", join(dir, "standalone.jsonl")]);
   const standaloneOrigin = `http://127.0.0.1:${standalonePort}`;
   const standaloneToken = await directSignIn(standaloneOrigin);
   assert.equal(await directSignedIn(standaloneOrigin, `viewer_session_http=${standaloneToken}`), true);
   const saved = await manager.saveSettings({ externalUrl: "", revision: await revisionOf(manager) });
+  const pluginSavedAt = Date.now();
   assert.equal(saved.state, "running");
-  const standaloneRefusedAfter = await waitFor(async () => !(await directSignedIn(standaloneOrigin, `viewer_session_http=${standaloneToken}`)), 3000);
-  assert.notEqual(standaloneRefusedAfter, null, "the standalone viewer still accepts the old token after 3 s");
+  await refusedWithin(() => directSignedIn(standaloneOrigin, `viewer_session_http=${standaloneToken}`), pluginSavedAt, "the standalone viewer");
 });
 
 tlsTest("epoch: unreadable or corrupt refuses every token and every sign-in; a valid value is read again", async () => {
@@ -722,15 +834,26 @@ tlsTest("epoch: missing while several viewers run refuses everything until a new
   for (let index = 0; index < 3; index += 1) viewers.push(await startViewer({ sessionEpochFile: epochFile }));
   const origins = viewers.map((viewer) => `http://127.0.0.1:${viewer.status().port}`);
   const refreshAll = () => viewers.forEach((viewer) => viewer.refreshSessionEpoch());
-  // Each viewer signs someone in under a different epoch, so between them they have seen three.
+  // The first viewer signs in and checks a session under each of three epochs in turn: each is
+  // accepted under its own value and refused under the next. The others check each one too.
   const tokens: string[] = [];
-  for (const origin of origins) {
-    tokens.push(await directSignIn(origin));
-    await store.rotateEpoch();
-    refreshAll();
+  const values: string[] = [];
+  for (let generation = 0; generation < 3; generation += 1) {
+    if (generation) {
+      await store.rotateEpoch();
+      refreshAll();
+    }
+    values.push(await readFile(epochFile, "utf8"));
+    const token = await directSignIn(origins[0]);
+    assert.equal(tokenPayload(token).g, values[generation]);
+    for (const origin of origins) {
+      assert.equal(await directSignedIn(origin, `viewer_session_http=${token}`), true, `generation ${generation}`);
+      for (const earlier of tokens) assert.equal(await directSignedIn(origin, `viewer_session_http=${earlier}`), false);
+    }
+    tokens.push(token);
   }
-  const current = await directSignIn(origins[0]);
-  for (const origin of origins) assert.equal(await directSignedIn(origin, `viewer_session_http=${current}`), true);
+  assert.equal(new Set(values).size, 3);
+  const current = tokens.pop()!;
 
   await rm(epochFile);
   refreshAll();
@@ -746,6 +869,7 @@ tlsTest("epoch: missing while several viewers run refuses everything until a new
   await store.ensureEpoch();
   refreshAll();
   for (const origin of origins) {
+    // Every earlier session, from each of the three values the first viewer saw, stays refused.
     for (const token of [...tokens, current]) assert.equal(await directSignedIn(origin, `viewer_session_http=${token}`), false);
     const fresh = await directSignIn(origin);
     for (const other of origins) assert.equal(await directSignedIn(other, `viewer_session_http=${fresh}`), true);
@@ -795,7 +919,8 @@ tlsTest("epoch: per settings file; an older version's save keeps it; restoring a
 test("epoch: every write is a value never seen before, including after a writer paused or killed under the lock", async () => {
   const dir = await settingsDir();
   const filePath = join(dir, "settings.json");
-  const { store, epochFile } = await epochStore(filePath);
+  const port = await freePort();
+  const { store, epochFile } = await epochStore(filePath, { port });
   const seen = new Set<string>([await readFile(epochFile, "utf8")]);
   const note = async () => {
     const value = await readFile(epochFile, "utf8");
@@ -814,8 +939,29 @@ test("epoch: every write is a value never seen before, including after a writer 
   await note();
   if (process.platform === "linux") return;
 
-  // A writer paused before and after its rename while changing the address; the other side then
-  // saves again. And a writer killed while paused: the next save still gets a fresh value.
+  // The last completed save: what the application must load after a restart.
+  let completed: { externalUrl: string; sessionDurationDays: number } = await store.save({ sessionDurationDays: 2 });
+  // Restart through the plugin manager on this settings file: it loads the last completed general
+  // settings, signs sessions under the epoch on disk, and a second restart keeps both.
+  const restartThroughPlugin = async (label: string) => {
+    const epoch = await readFile(epochFile, "utf8");
+    const manager = await pluginManager(filePath);
+    for (const run of ["start", "restart"] as const) {
+      const snapshot = await manager[run]();
+      assert.equal(snapshot.state, "running", `${label} ${run}: ${snapshot.lastError}`);
+      assert.deepEqual([snapshot.settings.externalUrl, snapshot.settings.sessionDurationDays], [completed.externalUrl, completed.sessionDurationDays], `${label} ${run}`);
+      assert.equal(await readFile(epochFile, "utf8"), epoch, `${label} ${run}: the epoch changed`);
+    }
+    const origin = `http://127.0.0.1:${port}`;
+    const token = await directSignIn(origin);
+    assert.equal(tokenPayload(token).g, epoch, label);
+    await manager.restart();
+    assert.equal(await directSignedIn(origin, `viewer_session_http=${token}`), true, `${label}: a session ended on restart`);
+    await manager.stop();
+  };
+
+  // A writer paused before and after its rename while changing the address, then continued; the
+  // other side then saves again. Each is followed by a restart.
   for (const stage of ["before-rename", "after-rename"]) {
     const holder = writerProcess(filePath);
     await holder.ready;
@@ -825,34 +971,31 @@ test("epoch: every write is a value never seen before, including after a writer 
     // The epoch is written before the settings file, so it is new already.
     await note();
     holder.child.send({ type: "continue" });
-    assert.equal((await held).ok, true);
-    await store.save({ externalUrl: "" });
+    const reply = await held;
+    assert.equal(reply.ok, true);
+    completed = reply.settings as typeof completed;
+    assert.deepEqual([completed.externalUrl, completed.sessionDurationDays], [`https://${stage}.emps-test.ts.net`, 4]);
+    await restartThroughPlugin(`paused ${stage}`);
+    completed = await store.save({ externalUrl: "", sessionDurationDays: 3 });
     await note();
+    await restartThroughPlugin(`saved after paused ${stage}`);
   }
+  // A writer killed while paused: what survives is the last completed save and the epoch written
+  // under the lock; the next save still gets a fresh value.
   for (const stage of ["before-rename", "after-rename"]) {
     const holder = writerProcess(filePath);
     await holder.ready;
-    const before = await readFile(filePath, "utf8");
     const paused = holder.paused();
-    void holder.request({ type: "save", pause: stage, input: { externalUrl: "https://killed.emps-test.ts.net", sessionDurationDays: 6 } });
+    const input = { externalUrl: "https://killed.emps-test.ts.net", sessionDurationDays: 6 };
+    void holder.request({ type: "save", pause: stage, input });
     await paused;
     await note();
     holder.child.kill("SIGKILL");
     await new Promise((resolveExit) => holder.child.once("exit", resolveExit));
-    // What survives: the last completed settings, and the epoch written under the lock.
-    const after = JSON.parse(await readFile(filePath, "utf8"));
-    if (stage === "before-rename") assert.equal(await readFile(filePath, "utf8"), before);
-    else assert.equal(after.externalUrl, "https://killed.emps-test.ts.net");
-    const epochAfterKill = await readFile(epochFile, "utf8");
-    // A restart issues tokens under that epoch, and the next restart still accepts them.
-    const viewer = await startViewer({ sessionEpochFile: epochFile });
-    const origin = `http://127.0.0.1:${viewer.status().port}`;
-    const token = await directSignIn(origin);
-    await viewer.stop();
-    const restarted = await startViewer({ sessionEpochFile: epochFile });
-    assert.equal(await directSignedIn(`http://127.0.0.1:${restarted.status().port}`, `viewer_session_http=${token}`), true);
-    assert.equal(await readFile(epochFile, "utf8"), epochAfterKill);
-    await store.save({ externalUrl: `https://next-${stage}.emps-test.ts.net` });
+    // Before the rename the file still holds the previous save; after it, the killed writer's.
+    if (stage === "after-rename") completed = input;
+    await restartThroughPlugin(`killed ${stage}`);
+    completed = await store.save({ externalUrl: `https://next-${stage}.emps-test.ts.net`, sessionDurationDays: 5 });
     await note();
   }
 });
@@ -905,7 +1048,8 @@ test("the panel writes the address to its own settings file and that file's epoc
   const pluginSettings = join(dir, "plugin-settings.json");
   await epochStore(pluginSettings);
   const pluginEpoch = await readFile(`${pluginSettings}.epoch`, "utf8");
-  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: stateDir, panelStateDir: stateDir });
+  // The command-line entry: --panel-state-dir names the panel's folder (design §4.4).
+  const running = await runStandalone(["--panel", "--panel-port", "0", "--panel-state-dir", stateDir], { log: () => {}, panelAssets: stateDir });
   cleanups.push(() => running.stop());
   const url = new URL(running.panelUrl);
   const authorization = { Authorization: `Bearer ${url.hash.slice(1)}` };

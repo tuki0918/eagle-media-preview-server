@@ -63,6 +63,7 @@ test("parses the serve options and the logs command", () => {
     host: "",
     libraries: ["/a.library"],
     panel: false,
+    panelStateDir: "",
     port: "8080",
     settingsPath: "",
   });
@@ -72,6 +73,11 @@ test("parses the serve options and the logs command", () => {
   assert.equal(parseArgs(["--panel", "--panel-port", "0"]).panelPort, 0);
   assert.equal(parseArgs(["--panel-port=41080", "--panel"]).panelPort, 41080);
   assert.throws(() => parseArgs(["--panel-port", "41080"]), /--panel-port requires --panel/);
+  // The panel's settings file (design §4.4): --panel-state-dir, --settings, or the default.
+  assert.equal((parseArgs(["--panel", "--panel-state-dir", "/tmp/panel"]) as { panelStateDir: string }).panelStateDir, "/tmp/panel");
+  assert.equal(parseArgs(["--panel", "--settings", "/tmp/panel.json"]).settingsPath, "/tmp/panel.json");
+  assert.throws(() => parseArgs(["--panel-state-dir", "/tmp/panel"]), /--panel-state-dir requires --panel/);
+  assert.throws(() => parseArgs(["--panel", "--panel-state-dir", "/tmp/panel", "--settings", "/tmp/panel.json"]), /either --panel-state-dir or --settings/);
   for (const port of ["", "65536", "-1", "4.5"]) {
     assert.throws(() => parseArgs(["--panel", `--panel-port=${port}`]), /--panel-port must be an integer from 0-65535/);
   }
@@ -580,11 +586,13 @@ test("panel mode rejects viewer CLI options and can configure its first library"
   await writeFile(join(dir, "app.js"), "");
   const options = { log: () => {}, panelAssets: dir, panelStateDir: dir };
   for (const flags of [
-    ["--config", "standalone.json"], ["--library", library], ["--settings", "other.json"],
+    ["--config", "standalone.json"], ["--library", library],
     ["--access-log", "other.jsonl"], ["-f"], ["--port", "0"],
   ]) {
-    await assert.rejects(runStandalone(["--panel", ...flags], options), /--panel can only be combined with --panel-port/);
+    await assert.rejects(runStandalone(["--panel", ...flags], options), /--panel can only be combined with --panel-port, --panel-state-dir or --settings/);
   }
+  // A panel state folder given by the caller already names the settings file.
+  await assert.rejects(runStandalone(["--panel", "--settings", "other.json"], options), /either --panel-state-dir or --settings/);
   const running = await runStandalone(["--panel", "--panel-port", "0"], options);
   try {
     const url = new URL(running.panelUrl);

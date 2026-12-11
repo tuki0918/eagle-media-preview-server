@@ -818,6 +818,9 @@ function createServerManager({
   defaultEagleUserDataPath = defaultEagleUserDataDir,
 }: ServerManagerOptions = {}) {
   let viewer: ManagedViewer | null = null;
+  // The settings each viewer was built from. Its Endpoint (§4.5) is what it serves, whatever has
+  // been saved since: a saved address takes effect only when a new viewer replaces it.
+  const builtFrom = new WeakMap<ManagedViewer, PluginSettings>();
   let stateOverride: ManagerState = "stopped";
   let lastError = "";
   let blocked: StartBlock | null = null;
@@ -825,6 +828,7 @@ function createServerManager({
   async function snapshot(settings: PluginSettings | null = null) {
     const loadedSettings = settings || await settingsStore.load();
     const lanAddresses = lanAddressProvider();
+    const served = (viewer && builtFrom.get(viewer)) || loadedSettings;
     const status = viewer ? viewer.status() : {
       state: stateOverride,
       host: loadedSettings.host,
@@ -836,11 +840,11 @@ function createServerManager({
       settings: loadedSettings,
       lanAddresses,
       url: buildAccessUrl({
-        customDomain: loadedSettings.customDomain,
-        externalUrl: loadedSettings.externalUrl,
-        host: loadedSettings.host,
-        httpsEnabled: loadedSettings.httpsEnabled,
-        port: status.port || loadedSettings.port,
+        customDomain: served.customDomain,
+        externalUrl: served.externalUrl,
+        host: served.host,
+        httpsEnabled: served.httpsEnabled,
+        port: status.port || served.port,
         lanAddresses,
       }),
       lastError: status.lastError || lastError,
@@ -1003,7 +1007,7 @@ function createServerManager({
 
   async function createViewer(settings: PluginSettings) {
     const sessionEpochFile = await settingsStore.epochFile?.();
-    return viewerServerFactory({
+    const created = viewerServerFactory({
       ...(sessionEpochFile ? { sessionEpochFile } : {}),
       customDomain: settings.customDomain,
       externalUrl: settings.externalUrl,
@@ -1024,6 +1028,8 @@ function createServerManager({
       uploadMaxBytes: settings.uploadMaxSizeMB * BYTES_PER_MB,
       uploadRequestTimeoutMs: settings.uploadTimeoutMinutes * 60 * 1000,
     });
+    builtFrom.set(created, settings);
+    return created;
   }
 
   return {

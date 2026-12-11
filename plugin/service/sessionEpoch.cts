@@ -15,7 +15,8 @@ type EpochState =
 const EPOCH_READ_INTERVAL_MS = 2000;
 /** 16 random bytes in base64url (settingsLock.cts newEpoch). */
 const EPOCH_PATTERN = /^[A-Za-z0-9_-]{22}$/;
-/** For a viewer given no settings file (tests, embedding): one fixed value for its whole life. */
+/** For a viewer given no settings file (tests, embedding): one fixed value for its whole life, on
+ * direct routes only. The viewer refuses external sessions without a file (viewerServer.cts). */
 const UNFILED_EPOCH = "unfiled";
 
 function readEpochFile(file: string): EpochState {

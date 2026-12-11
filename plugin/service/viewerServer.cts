@@ -423,6 +423,9 @@ function createViewerServer({
   // Valid here: the start check above refuses an invalid address.
   const external: { origin: string; authority: { host: string; port: number | null } } | null = externalUrlIsSet(externalUrl) ? normalizeExternalUrl(externalUrl) : null;
   const sessionEpoch = createSessionEpochReader({ file: sessionEpochFile });
+  // The external route signs and checks sessions only under a settings file's epoch, so Sign out
+  // all devices and an address change always reach them. A viewer given no file refuses them there.
+  const externalEpoch = sessionEpochFile ? sessionEpoch.current : (): EpochState => ({ status: "missing" });
   const resolvedSessionSecret = String(sessionSecret || "").trim() || randomBytes(32).toString("base64url");
   const authSessions = new Map<string, AuthSession>();
   const revokedAuthSessions = new Set<string>();
@@ -675,7 +678,7 @@ function createViewerServer({
         }
       };
       const sessionRoute = sessionRouteFor(route, { externalOrigin: external?.origin, listenerScheme });
-      const auth = { authSessions, clientAddress: requestAddress, epoch: sessionEpoch.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
+      const auth = { authSessions, clientAddress: requestAddress, epoch: route === "external" ? externalEpoch : sessionEpoch.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
       // A refused upload must not make this server read the rest of a large body before moving on.
       if (url.pathname === UPLOAD_PATH) res.setHeader("Connection", "close");
       // A write through the Tailscale address must come from a page on exactly that origin.
