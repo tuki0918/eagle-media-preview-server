@@ -52,7 +52,7 @@ const tailscaleView = {
 const root = document.getElementById("root")!;
 const tab = (new URLSearchParams(location.search).get("tab") || "connection") as SettingsTab;
 // A library only shows Online while the server runs, and a running server locks the settings. The
-// Tailscale tab shows the running, forwarding-on state, with Check connection (review s6d-2 finding 4).
+// Tailscale tab shows the running state with the switch on and its forwarding created (S6e).
 const serverRunning = tab === "libraries" || tab === "tailscale";
 
 createRoot(root).render(
@@ -76,7 +76,6 @@ createRoot(root).render(
         view={tailscaleView}
         port={41532}
         servePort={443}
-        endpointOrigin={origin}
         busy={false}
         copyPath={false}
         showCommands={false}
@@ -84,10 +83,8 @@ createRoot(root).render(
         tailscaleOn
         mode={{ checked: true, disabled: false, onChange: noop }}
         showAddress={false}
-        check={{ disabled: false, onClick: noop }}
         address={{ value: origin, saved: origin, disabled: serverRunning, running: serverRunning, suggestion: "", onChange: noop, onSave: noop, onUseSuggestion: noop }}
-        deviceAddresses={{ checked: false, disabled: serverRunning, onChange: noop }}
-        onButton={noop}
+        onLink={noop}
         onCopyCommand={noop}
         onOpenLink={noop}
       />
@@ -110,7 +107,6 @@ createRoot(root).render(
     onSessionDurationDaysChange={noop}
     onSettingsExpandedChange={noop}
     onSettingsTabChange={noop}
-    onSignOutAll={noop}
     onTogglePasswordVisible={noop}
     onUpdateAuthUser={noop}
     onUserPasswordDraftChange={noop}

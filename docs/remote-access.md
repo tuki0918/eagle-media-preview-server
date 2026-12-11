@@ -31,8 +31,8 @@ Read the linked pages for the full terms. They can change.
 
 ## 3. Set up
 
-1. Open **Settings → Tailscale** and turn on **Tailscale**. The server starts and listens only on this Mac. The line under the switch shows whether Tailscale is installed and connected. If it says "Tailscale is installed but not connected.", open the Tailscale app and connect; the line updates within about 10 seconds.
-2. Make Tailscale forward to the server, with the switch or with the command below.
+1. Open **Settings → Tailscale**. The line under the switch shows whether Tailscale is installed and connected. If it says "Tailscale is installed but not connected.", open the Tailscale app and connect; the line updates within about 10 seconds.
+2. Turn on **Tailscale**. Where the plugin can read Tailscale, the switch also makes Tailscale forward this Mac's address to the server (see "With the switch" below); elsewhere the tab shows a command for that (see "With the command"). The server starts and listens only on this Mac.
 3. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
 ### The address
@@ -45,7 +45,7 @@ If the name can't be used when the server starts, the server starts without the 
 - HTTPS Certificates are off: turn them on in the admin console, then restart the server.
 - The plugin couldn't read Tailscale: open Tailscale and check that it's running, then restart the server.
 
-Until that restart, the server runs without the Tailscale address: the Endpoint and the QR code are this Mac's or your network's, and **Turn on forwarding** and **Check connection** aren't offered. **Turn off forwarding** still is.
+Until that restart, the server runs without the Tailscale address: the Endpoint and the QR code are this Mac's or your network's, and the plugin doesn't create a forwarding or check the connection. Turning **Tailscale** off still removes the forwarding.
 
 The address is fixed while the server runs. If another app or the command line saves a different address while the server is starting, the start uses that address and doesn't change it. If one changes, sets or clears the address while the server runs, **Server Status** and **Settings → Tailscale** say "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one."
 
@@ -55,15 +55,30 @@ With the App Store version of Tailscale, on Windows, with a Tailscale version th
 
 ### With the switch
 
-On macOS, with the Tailscale app downloaded from Tailscale's website, **Turn on forwarding** appears in **Settings → Tailscale**. You don't need to stop the server to use it. **Check connection** is there too. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The line then shows "Forwarding: on" with **Turn off forwarding**.
+On macOS, with the Tailscale app downloaded from Tailscale's website, the **Tailscale** switch in **Settings → Tailscale** also turns the forwarding on and off. You don't need to stop the server to use it.
 
-Forwarding changes only when you click one of these buttons. Starting or stopping the server, saving settings, reading this Mac's name, and turning Tailscale mode on or off don't change it.
+- **Turning it on** asks first: "Turn on Tailscale?". After **Turn on**, the plugin checks Tailscale's current settings, saves this Mac's address, and adds one forwarding from this Mac's `https://` address to the server. The switch turns on only once that forwarding is there. With **Cancel**, or if the forwarding can't be added, the switch stays off, and one line under it says why. If the forwarding to this server is already on, there is nothing to ask, and the switch just turns on.
+- **Turning it off** asks first: "Turn off Tailscale?". After **Turn off**, the plugin removes the forwarding, then turns Tailscale off. If the removal fails or can't be confirmed, the switch stays on, and one line under it says why.
 
-**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, Funnel, Services or Serve settings the plugin can't read, other forwarding the plugin can't confirm is off while the server is stopped, a forwarding left at another address, or Tailscale's name not usable. The buttons for it are in **Settings → Tailscale**.
+Right after the switch turns on, and each time the server starts, the plugin checks that this Mac reaches the server at its address. Nothing shows when it works. If it doesn't, one line under the switch says what went wrong.
 
-If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
+Tailscale's settings change only when you click the switch, or a link on one of the lines below. Starting or stopping the server, saving settings and reading this Mac's name don't change them.
 
-The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, from a macOS account that isn't an administrator, or with more than one Tailscale account. **Settings → Tailscale** then says why, and shows the command instead. When the plugin can't read Tailscale for another reason, for example Tailscale isn't running, the tab says what to do, and the command isn't needed.
+**Settings → Tailscale** shows one line, sometimes with a small link, for each state that needs your attention:
+
+- The switch is on, but the forwarding was removed elsewhere: **Turn on** adds it again, after the same question.
+- A forwarding to this server is still on while the switch is off: **Turn off** removes it.
+- The forwarding stays on while the server is stopped: turn **Tailscale** off to remove it.
+- Another app listens on the forwarded port: **Turn off** removes the forwarding.
+- Tailscale forwards this Mac's address to another port: **Change…** turns that forwarding off, or moves it to this server's port.
+- This Mac's address is also forwarded at another port: **Turn off** removes that one.
+- Funnel, Services, Serve settings the plugin can't read, or other settings on the port: the plugin doesn't change them. Change them with the `tailscale` command.
+
+**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, Funnel, Services or Serve settings the plugin can't read, other forwarding the plugin can't confirm is off while the server is stopped, a forwarding left on while Tailscale is off or left at another address, or Tailscale's name not usable. The links for it are in **Settings → Tailscale**.
+
+If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and the switch doesn't turn on until they are on.
+
+The switch doesn't change forwarding with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, from a macOS account that isn't an administrator, or with more than one Tailscale account. **Settings → Tailscale** then says why, and shows the command instead. When the plugin can't read Tailscale for another reason, for example Tailscale isn't running, the tab says what to do, and the command isn't needed.
 
 ### With the command
 
@@ -95,7 +110,7 @@ See [Tailscale's command-line reference](https://tailscale.com/docs/reference/ta
 
 ### Why the two differ
 
-The switch's forwarding stays on until you turn it off, and the panel always shows it. The command is a simpler stopgap: it runs only while its window is open, so it can't keep forwarding without you seeing it.
+The switch's forwarding stays on until you turn the switch off, and the panel always shows it. The command is a simpler stopgap: it runs only while its window is open, so it can't keep forwarding without you seeing it.
 
 ### Servers without a screen
 
@@ -105,11 +120,11 @@ To stop, stop the forwarding first, check with `tailscale serve status --json` t
 
 ### What stays on
 
-Forwarding stays on when you stop the server or quit Eagle, until you turn it off. While the server is stopped, if another app uses the same port, devices allowed to reach this Mac in your tailnet can reach that app. Those are your own devices, other members of your tailnet that your access rules allow, and people you shared this Mac with. Turn forwarding off when you won't use it for a while, and before you let another app use that port.
+Forwarding stays on when you stop the server or quit Eagle, until you turn it off. While the server is stopped, if another app uses the same port, devices allowed to reach this Mac in your tailnet can reach that app. Those are your own devices, other members of your tailnet that your access rules allow, and people you shared this Mac with. Turn **Tailscale** off when you won't use it for a while, and before you let another app use that port.
 
 ### How to turn forwarding off
 
-- In the panel: **Turn off forwarding** in **Settings → Tailscale**. It is there whether the server runs or not, and with Tailscale mode off. While forwarding is on and the server is stopped, **Server Status** shows one line that points there.
+- In the panel: turn off **Tailscale** in **Settings → Tailscale**, whether the server runs or not. A forwarding left on while the switch is off has its own **Turn off** link there. While forwarding is on and the server is stopped, **Server Status** shows one line that points there.
 - Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
@@ -149,8 +164,8 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - On iPhone, leave Tailscale's [VPN On Demand](https://tailscale.com/docs/features/client/ios-vpn-on-demand) on its default. A custom "Wi-Fi only" rule turns it off on mobile data.
 - If pages load but videos stall on one network only, try another network.
 - With the command: the Terminal window is still open.
-- The panel says "Something is listening on port <port>, and Tailscale is set to forward to it": turn forwarding off, or stop that app.
-- **Check connection** in **Settings → Tailscale** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs, it is there for this Mac's address: with forwarding on it checks the connection, and with forwarding off it says to turn forwarding on first. With the command, with an address of another device, or after a start without the Tailscale address, it isn't; click the Endpoint in **Server Status** to open the address in your browser instead (after a start without the address, restart the server first).
+- The panel says "Another app is listening on port <port>, and Tailscale forwards … to it": click **Turn off** on that line, or stop that app.
+- A line under the switch that starts with "Connection check failed" says what went wrong when this Mac tried the address. The check runs right after the switch turns on and each time the server starts. To check again, restart the server. With the command, with an address of another device, or after a start without the Tailscale address, there is no check; click the Endpoint in **Server Status** to open the address in your browser instead (after a start without the address, restart the server first).
 
 ## 7. Moving from built-in HTTPS
 
@@ -174,12 +189,14 @@ After you move:
 - viewer preferences start fresh;
 - everyone signs in again.
 
-## 8. Restoring settings from a backup
+## 8. A lost device, and restoring settings from a backup
 
-Sign-ins are tied to `~/.eagle-media-preview-server/settings.json.epoch`, beside the settings file. Restoring an old copy of that file brings back the sign-ins that were valid when it was copied. After restoring settings from a backup, use **Sign out all devices** in **Settings → Connection → Advanced**, so every device signs in again.
+To sign out a device you lost, change the password of each user who signed in on it, in **Settings → Access**. A new password signs out every device of that user; the other users stay signed in.
+
+Sign-ins are also tied to `~/.eagle-media-preview-server/settings.json.epoch`, beside the settings file. Restoring an old copy of that file brings back the sign-ins that were valid when it was copied. After restoring settings from a backup, change each user's password, so every device signs in again.
 
 ## 9. Device addresses
 
-**Device addresses** is in **Settings → Tailscale → Advanced**. With **Show each device's own address in Activity** off, every Tailscale device appears in Activity as this computer (`127.0.0.1`). They share one row, can't be blocked one by one, and share the sign-in lockout per user name. With it on, the server uses the device address that Tailscale Serve sends.
+With the Tailscale address on this Mac's Tailscale name, Activity shows each device's own Tailscale address. The server takes it from the one `X-Forwarded-For` line that Tailscale Serve sends, and only for requests that come in at that address. So each device has its own row, can be blocked on its own, and has its own sign-in lockout per user name. There is no setting for it.
 
-This works only with a front end that replaces the `X-Forwarded-For` header with the one address it saw, as Tailscale Serve does. A front end that adds its address to the header the device sent is not supported: everyone coming through it appears as this computer.
+With a saved address that isn't a Tailscale name, such as one for your own reverse proxy, every device appears as this computer (`127.0.0.1`) by default. They share one row, can't be blocked one by one, and share the sign-in lockout per user name. The panel has no switch for this; `trustForwardedFor` in the settings file turns it on (see the [plugin spec](EAGLE_PLUGIN_SPEC.md)). It works only with a front end that replaces the `X-Forwarded-For` header with the one address it saw, as Tailscale Serve does. A front end that adds its address to the header the device sent is not supported: everyone coming through it appears as this computer.

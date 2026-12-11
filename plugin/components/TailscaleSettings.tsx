@@ -1,33 +1,14 @@
 import { useState, type ReactNode } from "react";
-import { ADMIN_DNS_URL, alsoForwardedLines, CONNECTION_HELP, copyPathHelp, forwardingLine, httpsAddressError, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton, type LineText } from "../remoteAccess";
+import { ADMIN_DNS_URL, CONNECTION_HELP, COPY_PATH_FORWARDING_LINE, copyPathHelp, forwardingLines, httpsAddressError, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton, type TabLine } from "../remoteAccess";
 import type { View } from "../service/tailscaleForwarding.cjs";
 import { LockIcon } from "./Icons";
 import { ToggleSwitch } from "./ServerStatusPanel";
 
-const NOTHING_FORWARDED = new Set(["off", "null_config"]);
 const lineColors = { normal: "text-[#3a3f47]", warning: "text-[#8a5a00]", error: "text-[#b42318]" } as const;
 const buttonClassName = "h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
-const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2";
+const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-45";
 const sectionClassName = "grid min-w-0 gap-1.5 border-t border-[#efeff1] py-2.5";
 const smallTextClassName = "text-[11px] leading-snug text-[#5f6670]";
-
-/**
- * The forwarding line both places show (Settings, Tailscale and Server Status), or null when it is
- * hidden. With nothing forwarded the line only offers Turn on: hidden while Tailscale mode is off
- * (Jelly S6b-2 N2) and while HTTPS Certificates are off (N4). Every mapping, including one to
- * another port with Change… (D8), shows in every mode (decision 9; Hammer S6b-3 2).
- */
-export function shownForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean }): LineText | null {
-  if (copyPath || !view?.available) return null;
-  if (NOTHING_FORWARDED.has(view.forwarding.code) && (!tailscaleOn || !view.httpsReady)) return null;
-  return forwardingLine(view, port, endpointOrigin);
-}
-
-/** "Also forwarded" lines as both places show them: with Tailscale mode off, only those with Turn off. */
-export function shownAlsoForwarded(view: View | null, { port, tailscaleOn, copyPath }: { port: number; tailscaleOn: boolean; copyPath: boolean }) {
-  const also = alsoForwardedLines(view, port);
-  return copyPath ? [] : tailscaleOn ? also : also.filter((entry) => entry.button);
-}
 
 // Forwarding the user must act on (S6d 1): on while stopped, another app on the port, another port.
 const MUST_ACT = new Set(["on_stopped", "on_listener", "other_port"]);
@@ -38,24 +19,20 @@ const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foregr
 const CONFLICTS = new Set(["funnel", "services", "unknown_keys"]);
 
 /**
- * Server Status's one warning line (S6d 1), or null in every normal state. It is shown only when the
- * user must act: forwarding on while the server is stopped, another app on the forwarded port, a
+ * Server Status's one warning line (S6d 1), or null in every normal state: the tab's lines the user
+ * must act on (forwarding on while the server is stopped, another app on the forwarded port, a
  * forwarding to another port, Funnel, Services or Serve settings the plugin can't read, other
- * settings the plugin can't confirm off while stopped (also the copy path's warning while stopped),
- * an Also forwarded mapping. Its buttons are in Settings, Tailscale, and it says so.
+ * settings it can't confirm off while stopped, a forwarding left on with Tailscale off, an also
+ * forwarded address), and the copy path's warning while stopped. Their links are in Settings,
+ * Tailscale, and it says so.
  */
-export function statusForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath, running }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: LineText["style"] } | null {
-  const where = (text: string) => /Settings, Tailscale/.test(text) ? text : `${text} See Settings, Tailscale.`;
-  if (copyPath) return tailscaleOn && !running ? { text: forwardingLine(null, port).text, style: "warning" } : null;
-  const code = view?.available ? view.forwarding.code : null;
-  const shown = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
-  const main = shown && code && (MUST_ACT.has(code) || CONFLICTS.has(code) || (!running && NOT_CONFIRMED_OFF.has(code))) ? shown : null;
-  const also = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
-  if (!main && !also.length) return null;
+export function statusForwardingLine(view: View | null, { port, tailscaleOn, copyPath, running }: { port: number; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: TabLine["style"] } | null {
+  if (copyPath) return tailscaleOn && !running ? { text: COPY_PATH_FORWARDING_LINE, style: "warning" } : null;
+  const shown = forwardingLines(view, { port, tailscaleOn }).filter(({ code }) => code === "also" || MUST_ACT.has(code) || CONFLICTS.has(code)
+    || (!running && NOT_CONFIRMED_OFF.has(code)) || (!tailscaleOn && code === "on"));
+  if (!shown.length) return null;
   const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
-  const mainText = main ? main.text.replace("Use the commands below.", "Use the commands in Settings, Tailscale.") : null;
-  const text = [mainText, ...also.map((entry) => entry.text)].filter((part): part is string => Boolean(part)).map(sentence).join(" ");
-  return { text: where(text), style: main?.style === "error" ? "error" : "warning" };
+  return { text: `${shown.map((line) => sentence(line.text)).join(" ")} See Settings, Tailscale.`, style: shown.some((line) => line.style === "error") ? "error" : "warning" };
 }
 
 export interface AddressField {
@@ -71,18 +48,17 @@ export interface AddressField {
 }
 
 /**
- * Settings → Tailscale (S6c 1): the mode switch and status line, the HTTPS address, the HTTPS
- * Certificates step, the forwarding line with its buttons, the copy-path command, Device addresses
- * and one Guide link. The forwarding buttons and the copy path's address stay usable while the
- * server runs; nothing here writes Tailscale settings except a forwarding button's own click.
+ * Settings → Tailscale (S6e): one header row with the switch and the Guide link, the status line,
+ * one line for the last failure, the HTTPS address where it can't be read from Tailscale, the HTTPS
+ * Certificates step, one line per forwarding state the switch doesn't show, and the copy path's
+ * command. On the verified path the switch creates and removes the forwarding (decision 19.3);
+ * nothing else here writes Tailscale settings except a line's own link.
  */
-export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, showAddress, problem = null, check = null, checkNote = null, address, deviceAddresses, onButton, onCopyCommand, onOpenLink }: {
+export function TailscaleTab({ view, port, servePort, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, showAddress, problem = null, note = null, address, onLink, onCopyCommand, onOpenLink }: {
   view: View | null;
   port: number;
   servePort: number;
-  /** The address the Endpoint shows: a mapping there is named by its port only. */
-  endpointOrigin: string | null;
-  /** Disables the forwarding buttons (a command or a click in flight), not the settings lock. */
+  /** Disables the links (a command or a click in flight), not the settings lock. */
   busy: boolean;
   /** The copy path: no switch on this computer (§6 "copy"). */
   copyPath: boolean;
@@ -97,38 +73,41 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
   showAddress: boolean;
   /** Why Tailscale's name isn't used, with the next step (S6d 3). */
   problem?: string | null;
-  /** Check connection (§8.2), here since S6d 1. */
-  check?: { disabled: boolean; onClick: () => void } | null;
-  checkNote?: { text: string; isError: boolean } | null;
+  /** Why the last switch or link click didn't do what it asked, or the connection check's failure (S6e). */
+  note?: string | null;
   address: AddressField;
-  deviceAddresses: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
-  onButton: (button: ForwardingButton) => void;
+  onLink: (button: ForwardingButton) => void;
   onCopyCommand: (command: string) => void;
   onOpenLink: (url: string) => void;
 }) {
   const status = statusLine(view);
   const notConnected = Boolean(view && !view.available && view.reason === "not_connected");
-  const line = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
-  const shownAlso = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
+  const lines = copyPath ? [] : forwardingLines(view, { port, tailscaleOn });
   // From the service when it loaded; otherwise built here from the same ports (§7.4).
   const appStoreCli = view && !view.available && view.reason === "app_store" ? view.commands.appStoreCli : null;
   const serve = view ? view.commands.serve : serveCommand(servePort, port);
   const command = serve ? withCli(serve, appStoreCli) : null;
-  const commandsShown = showCommands || Boolean(line?.commands);
   // The first run on the copy path: the command, then the field, then what to do with it (as the
   // standalone panel, Jelly S6b-3 1).
-  const fieldInBlock = copyPath && commandsShown && firstRun;
+  const fieldInBlock = copyPath && showCommands && firstRun;
   const field = showAddress ? <AddressInput address={address} copyPath={copyPath} tailscaleOn={tailscaleOn} help={!fieldInBlock && !notConnected} /> : null;
   return (
     <div className="grid min-w-0" data-testid="tailscaleTab">
       <div className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5">
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#f4f4f6] text-[#565c66] [&_svg]:h-3.5 [&_svg]:w-3.5" aria-hidden="true"><LockIcon /></span>
-        <span className="min-w-0">
-          <strong className="block text-[12.5px] font-semibold text-[#171717]">Tailscale</strong>
-          <small className="mt-0.5 block text-[11px] leading-tight text-[#7a808a]">Encrypted access from your devices.</small>
+        {/* One line: a subtitle that doesn't fit is dropped, not wrapped (decision 19.1). It is the
+            second item of a one-line wrapping box after an empty one, so it wraps out of view. */}
+        <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+          <strong className="shrink-0 text-[12.5px] font-semibold leading-4 text-[#171717]">Tailscale</strong>
+          <span className="flex h-4 min-w-0 flex-wrap overflow-hidden" data-testid="tailscaleSubtitle">
+            <span className="h-4 w-0" aria-hidden="true" />
+            <small className="text-[11px] leading-4 text-[#7a808a]">Encrypted access from your devices.</small>
+          </span>
+          <button className={`${linkClassName} shrink-0 leading-4`} type="button" onClick={() => onOpenLink(REMOTE_ACCESS_GUIDE_URL)}>Guide</button>
         </span>
         <ToggleSwitch checked={mode.checked} disabled={mode.disabled} label="Tailscale" onChange={mode.onChange} />
         <span className={`col-span-2 col-start-2 mt-1.5 text-[11.5px] ${notConnected ? "text-[#8a5a00]" : "text-[#5f6670]"}`} role={notConnected ? "status" : undefined} data-testid="tailscaleStatus">{status}</span>
+        {note ? <span className="col-span-2 col-start-2 mt-1 break-words text-[11.5px] leading-snug text-[#b42318]" role="status" data-testid="tailscaleNote">{note}</span> : null}
       </div>
       {problem ? <span className={`${sectionClassName} text-[11.5px] text-[#8a5a00]`} role="status" data-testid="tailscaleProblem">{problem}</span> : null}
       {fieldInBlock ? null : field}
@@ -138,48 +117,25 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
           <button className={`${buttonClassName} justify-self-start`} type="button" onClick={() => onOpenLink(ADMIN_DNS_URL)}>Open admin console</button>
         </div>
       ) : null}
-      {line || shownAlso.length ? (
-        <div className={sectionClassName} data-testid="forwardingLine" data-style={line?.style}>
-          {line ? <span className={`break-words text-[11.5px] ${lineColors[line.style]}`}>{line.text}</span> : null}
-          {line?.buttons.length ? (
-            <div className="flex flex-wrap gap-2">
-              {line.buttons.map((button) => <button key={button.label} className={buttonClassName} type="button" disabled={busy} onClick={() => onButton(button)}>{button.label}</button>)}
-            </div>
-          ) : null}
-          {shownAlso.map((entry) => (
-            <div key={entry.text} className="flex flex-wrap items-center gap-2" data-testid="alsoForwarded">
-              <span className="break-words text-[11.5px] text-[#3a3f47]">{entry.text}</span>
-              {entry.button ? <button className={buttonClassName} type="button" disabled={busy} onClick={() => onButton(entry.button!)}>{entry.button.label}</button> : null}
-            </div>
+      {lines.length ? (
+        <div className={sectionClassName}>
+          {lines.map((line) => (
+            <span key={`${line.code}|${line.text}`} className={`break-words text-[11.5px] leading-snug ${lineColors[line.style]}`} data-testid="forwardingLine" data-code={line.code} data-style={line.style}>
+              {line.text}
+              {line.link ? <>{" "}<button className={linkClassName} type="button" disabled={busy} onClick={() => onLink(line.link!)}>{line.link.label}</button></> : null}
+            </span>
           ))}
-        </div>
-      ) : null}
-      {check || checkNote ? (
-        <div className={`${sectionClassName} flex flex-wrap items-center`}>
-          {check ? <button className={`${buttonClassName} justify-self-start`} type="button" disabled={check.disabled} onClick={check.onClick}>Check connection</button> : null}
-          {checkNote ? <span className={`text-[11.5px] leading-snug ${checkNote.isError ? "text-[#b42318]" : "text-[#16803a]"}`} role="status" data-testid="checkResult">{checkNote.text}</span> : null}
         </div>
       ) : null}
       {copyPath && tailscaleOn ? (
         // The panel can't see Tailscale, so it can't show whether a forwarding outlives the server.
-        <span className={`${sectionClassName} break-words text-[11.5px] text-[#3a3f47]`} data-testid="forwardingLine" data-style="normal">{forwardingLine(null, port).text}</span>
+        <span className={`${sectionClassName} break-words text-[11.5px] text-[#3a3f47]`} data-testid="forwardingLine" data-style="normal">{COPY_PATH_FORWARDING_LINE}</span>
       ) : null}
-      {commandsShown ? (
+      {showCommands ? (
         <div className={sectionClassName}>
           <CopyCommandsBlock command={command} firstRun={firstRun} collapsed={copyPath && tailscaleOn} windows={windows} guide={false} afterCommand={fieldInBlock ? field : null} onCopy={onCopyCommand} />
         </div>
       ) : null}
-      <div className={sectionClassName}>
-        <span className="text-[12px] font-medium text-[#171717]">Device addresses</span>
-        <label className="inline-flex items-center gap-2 text-[12px] text-[#171717] has-[:disabled]:opacity-60">
-          <input type="checkbox" aria-label="Show each device's own address in Activity" disabled={deviceAddresses.disabled} checked={deviceAddresses.checked} onChange={(event) => deviceAddresses.onChange(event.currentTarget.checked)} />
-          Show each device's own address in Activity
-        </label>
-        <small className="text-[10.5px] leading-snug text-[#7a808a]">{CONNECTION_HELP.deviceAddresses}</small>
-      </div>
-      <div className="border-t border-[#efeff1] pt-2.5">
-        <button className={linkClassName} type="button" onClick={() => onOpenLink(REMOTE_ACCESS_GUIDE_URL)}>Guide</button>
-      </div>
     </div>
   );
 }

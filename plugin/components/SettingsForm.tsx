@@ -13,9 +13,6 @@ interface SettingsFormProps {
   tailscaleSection?: ReactNode;
   /** The plugin's own Tailscale tab (S6c 1), between Connection and Access. */
   tailscaleTab?: ReactNode;
-  /** Connection → Advanced (§7.2): Sign out all devices. */
-  onSignOutAll?: () => void;
-  onTrustForwardedForChange?: (checked: boolean) => void;
   /** Built-in HTTPS is held (design §5): the fields are shown read-only. */
   httpsHeld?: boolean;
   /** The Built-in HTTPS section, only while it is on, has saved paths or is held (Jelly S6b 5). */
@@ -100,8 +97,6 @@ export function SettingsForm({
   libraryOptions,
   tailscaleSection,
   tailscaleTab,
-  onSignOutAll,
-  onTrustForwardedForChange,
   httpsHeld = false,
   showBuiltInHttps = true,
   standalone = false,
@@ -175,20 +170,6 @@ export function SettingsForm({
 
         <div id="connectionSettingsPanel" role="tabpanel" aria-labelledby="connectionSettingsTab" hidden={settingsTab !== "connection"}>
           {generalNote}
-          <SettingRow label="Port" help={`The port on this computer. Default: ${DEFAULT_PORT}.`}>
-            <input
-              className={`${settingInputClassName} w-24`}
-              type="number"
-              min="1"
-              max="65535"
-              aria-label="Port"
-              disabled={settingsInputDisabled}
-              value={settings.port ?? DEFAULT_PORT}
-              onChange={(event) => onPortChange(event.currentTarget.value)}
-            />
-          </SettingRow>
-          {tailscaleSection ? <SectionTitle>Tailscale</SectionTitle> : null}
-          {tailscaleSection}
           <SettingRow label="Hostname" help="Optional. Used for the endpoint URL and QR code.">
             <input
               className={`${settingInputClassName} w-full`}
@@ -204,19 +185,20 @@ export function SettingsForm({
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
             />
           </SettingRow>
-          {onTrustForwardedForChange ? (
-            <SettingRow label="Device addresses" help="Only for Tailscale. When off, Tailscale devices appear as this computer and can't be blocked one by one.">
-              <label className="inline-flex items-center gap-2 text-[12px] text-[#171717] has-[:disabled]:opacity-60">
-                <input type="checkbox" aria-label="Show each device's own address in Activity" disabled={settingsInputDisabled} checked={Boolean(settings.trustForwardedFor)} onChange={(event) => onTrustForwardedForChange(event.currentTarget.checked)} />
-                Show each device's own address in Activity
-              </label>
-            </SettingRow>
-          ) : null}
-          {onSignOutAll ? (
-            <SettingRow label="Sessions" help="Every device signs in again.">
-              <button className={`inline-flex h-8 w-fit items-center justify-self-start rounded-full px-3 text-[12px] font-medium ${authActionButtonClassName}`} type="button" disabled={busy} onClick={onSignOutAll}>Sign out all devices</button>
-            </SettingRow>
-          ) : null}
+          <SettingRow label="Port" help={`The port on this computer. Default: ${DEFAULT_PORT}.`}>
+            <input
+              className={`${settingInputClassName} w-24`}
+              type="number"
+              min="1"
+              max="65535"
+              aria-label="Port"
+              disabled={settingsInputDisabled}
+              value={settings.port ?? DEFAULT_PORT}
+              onChange={(event) => onPortChange(event.currentTarget.value)}
+            />
+          </SettingRow>
+          {tailscaleSection ? <SectionTitle>Tailscale</SectionTitle> : null}
+          {tailscaleSection}
           {showBuiltInHttps ? (
             <>
           <SectionTitle>Built-in HTTPS (being removed)</SectionTitle>

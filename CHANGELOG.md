@@ -9,9 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in **Settings → Tailscale**; with the address empty, it fills in this Mac's Tailscale address. On macOS with the Tailscale app from Tailscale's website, **Turn on forwarding** (in Server Status and in Settings → Tailscale, also while the server runs) sets up Tailscale Serve for the server after you confirm, and **Check connection** tests the address from this Mac. Elsewhere, the panel shows the `tailscale serve` command to run in a Terminal window kept open while devices connect; the standalone CLI prints it for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
-- **Settings → Tailscale:** the Tailscale switch and its status, the HTTPS address, forwarding, the command, and **Advanced → Device addresses** (the `trustForwardedFor` setting).
-- **Settings → Connection → Advanced:** **Sign out all devices**.
+- **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in **Settings → Tailscale**; with the address empty, it fills in this Mac's Tailscale address. On macOS with the Tailscale app from Tailscale's website, the switch also sets up Tailscale Serve for the server after you confirm, and removes it when you turn it off, also while the server runs. The connection is checked from this Mac right after turning on and at each start, and only a failure is shown. Elsewhere, the panel shows the `tailscale serve` command to run in a Terminal window kept open while devices connect; the standalone CLI prints it for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
+- **Settings → Tailscale:** the Tailscale switch and its status, the HTTPS address where the name can't be read, one line for each forwarding state that needs attention, and the command.
+- Activity shows each Tailscale device's own address. For a Tailscale name this needs no setting.
 - Uploads through Tailscale show "Large files upload best on Wi-Fi.", and an upload that stops before the file was sent says so.
 
 - Editors and Admins can add, change, and clear an item's note (annotation) and source URL from the preview panel. URLs can be web links (`https://…`) or app links such as `eagle://item/…`; `javascript:`, `data:`, `file:`, and similar schemes are rejected. Saving an empty value clears the field. The list view shows the new value right away, and the access log records which fields were edited. `POST /api/items/:id/metadata` now accepts `annotation` and `url`.
@@ -21,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Public Network** is now **Same network**, and turns off when Tailscale is on. Its confirmation dialog now asks before the server listens without encryption.
 - The **General** and **Security** settings tabs are merged into **Connection**. **Hostname** is now **Same network → Network name**.
 - Confirmation dialogs are titled **Media Preview Server**.
-- **Breaking:** `trustForwardedFor` now applies only to the Tailscale route, and only to one `X-Forwarded-For` line holding one address. Tunnels and reverse proxies with their own host names are refused (`421`). A saved `trustForwardedFor: true` without a Tailscale address has no effect, and Activity says so once.
+- **Breaking:** `trustForwardedFor` now applies only to the Tailscale route (where a Tailscale name doesn't need it), and only to one `X-Forwarded-For` line holding one address. Tunnels and reverse proxies with their own host names are refused (`421`). A saved `trustForwardedFor: true` without a Tailscale address has no effect, and Activity says so once.
 - **Breaking:** everyone signs in again after this update. Sessions are tied to the address they signed in at. Update the plugin and the standalone CLI together.
 
 ### Deprecated

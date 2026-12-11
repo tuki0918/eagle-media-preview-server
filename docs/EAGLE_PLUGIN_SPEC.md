@@ -60,18 +60,18 @@ Defaults and how to change them:
 | Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle. Where the plugin can read Tailscale, each server start reads this Mac's name and saves `https://<name>` (port 443) here, so the file records the address in use; elsewhere the **HTTPS address** field (see [docs/remote-access.md](remote-access.md)) |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
-| Device addresses (`trustForwardedFor`) | disabled | **Settings → Tailscale → Advanced → Device addresses** (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
+| Device addresses (`trustForwardedFor`) | disabled | Not in the panel: always on for a Tailscale name; `trustForwardedFor` in `settings.json` for another address (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
 | Upload size limit per file | 2048 MB | Not in the panel; `uploadMaxSizeMB` in `settings.json` while the server is stopped |
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Public Network, or Built-in HTTPS restarts the running server. The forwarding buttons and Check connection (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Public Network, or Built-in HTTPS restarts the running server. The links on the forwarding lines (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
 
 ### Device addresses behind Tailscale
 
 The server identifies each visitor by the address of the connection it receives. Tailscale Serve runs on this computer and opens that connection itself, so everyone who comes in through it appears as this computer (`127.0.0.1`). In **Activity**, those visitors share one Devices row, cannot be blocked one by one, and share the sign-in lockout per user name. Devices on the same network are shown and blocked by their own address.
 
-**Device addresses** (`trustForwardedFor`) makes the server read the device's address from the `X-Forwarded-For` header that Tailscale Serve sets:
+For a Tailscale address (a `*.ts.net` name), the server reads the device's address from the `X-Forwarded-For` header that Tailscale Serve sets. For any other address, it does so only with `trustForwardedFor: true` in `settings.json`, which the panel doesn't show. In both cases:
 
 - only for requests on the Tailscale route: from this computer, for the configured Tailscale address (`externalUrl`);
 - only when the request has exactly one `X-Forwarded-For` line holding one IP address, without a port. Anything else falls back to this computer.
@@ -177,15 +177,14 @@ Build output is created under `dist`:
 - `Options`
   - Auto start
   - Password protection
-  - Tailscale, with the forwarding line and **Check connection**
+  - Tailscale: the switch turns the forwarding on and off, and the connection is checked at each start
   - Public Network
   - Built-in HTTPS (being removed)
 - `Settings`
   - Collapsible settings panel
+  - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
   - Port
   - Tailscale HTTPS address
-  - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
-  - Device addresses and Sign out all devices
   - TLS certificate path
   - TLS key path
   - Users
@@ -233,7 +232,7 @@ A `sharedLibraries` entry with `access: "selected"` can be opened only by the us
 
 `blockedAddresses` holds single addresses or CIDR ranges, managed from **Activity → Blocked addresses**; changes apply to the running server without a restart. Entries that overlap loopback (`127.0.0.0/8`, `::1`) are rejected.
 
-`trustForwardedFor` defaults to `false` and is shown as **Device addresses**; see [Device addresses behind Tailscale](#device-addresses-behind-tailscale). `externalUrl` holds the Tailscale address, `https://<name>.ts.net` with an optional port; see [docs/remote-access.md](remote-access.md).
+`trustForwardedFor` defaults to `false` and isn't shown in the panel. A Tailscale address doesn't need it; see [Device addresses behind Tailscale](#device-addresses-behind-tailscale). `externalUrl` holds the Tailscale address, `https://<name>.ts.net` with an optional port; see [docs/remote-access.md](remote-access.md).
 
 `uploadMaxSizeMB` (a whole number, default `2048`, which is 2 GB) and `uploadTimeoutMinutes` (default `60`, up to 1440) are not shown in the panel either. A value that can't be read falls back to its default, and a timeout above its maximum is lowered to the maximum. `uploadTimeoutMinutes` is the time allowed to receive any whole request, so raise it along with a larger size limit: the default covers 2 GB at about 0.6 MB/s.
 

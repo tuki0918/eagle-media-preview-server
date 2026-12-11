@@ -75,6 +75,13 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
     return { configuredOrigin: configured.origin, configuredTailscaleName: configured.tailscaleName, configuredServePort: configured.servePort, ...next };
   };
   const state: { status: Json } = { status: described(status) };
+  // Writes and checks go into the same list as saves and starts, so a test can see their order.
+  if (forwarding && !forwarding.recorded) {
+    const { act, checkConnection } = forwarding;
+    forwarding.act = async (chosen: Json) => { calls.push(["act", chosen.action]); return act(chosen); };
+    forwarding.checkConnection = async (target: Json) => { calls.push(["check", null]); return checkConnection(target); };
+    forwarding.recorded = true;
+  }
   const manager: Json = {
     describeAddress: describeExternalUrl,
     init: async () => state.status,
@@ -124,8 +131,18 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
   const text = () => doc.body.textContent || "";
   const button = (label: string) => Array.from(doc.querySelectorAll("button")).find((element) => element.textContent === label) as HTMLButtonElement | undefined;
   const toggle = (label: string) => doc.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)!;
+  const note = () => doc.querySelector('[data-testid="tailscaleNote"]')?.textContent ?? null;
+  const lines = () => Array.from(doc.querySelectorAll('[data-testid="forwardingLine"]')).map((element) => element.textContent);
+  const names = () => calls.map(([name]) => name).filter((name) => name !== "copy" && name !== "open");
   await waitFor(() => Boolean(toggle("Tailscale") && !toggle("Tailscale").disabled));
-  return { dom, doc, win, dialogs, calls, state, manager, text, button, toggle, close: () => dom.window.close() };
+  return { dom, doc, win, dialogs, calls, state, manager, text, button, toggle, note, lines, names, close: () => dom.window.close() };
+}
+
+/** A promise the test resolves itself, to look at the window while a write is in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 function fakeForwarding(initial: Json, { act = async (_offer: Json): Promise<Json> => ({ kind: "done", view: initial }), readOverride = async (_override: Json) => initial } = {}) {
@@ -149,8 +166,8 @@ function fakeForwarding(initial: Json, { act = async (_offer: Json): Promise<Jso
 const stoppedTailscale = (extra: Json = {}) => ({ state: "stopped", url: ORIGIN, port: 41532, settings: { host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: users, externalUrl: ORIGIN, ...extra } });
 const stoppedLocal = (extra: Json = {}) => ({ state: "stopped", url: "http://localhost:41532", port: 41532, settings: { host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: users, externalUrl: "", ...extra } });
 
-test("Server Status rows and the Settings tabs (S6c 1, 2; S6d 1, 2, 3); no shortcut hints and no middle dots anywhere in the window", async () => {
-  const p = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] })) });
+test("Server Status rows and the Settings tabs (S6c 1, 2; S6d 1, 2, 3; S6e); no shortcut hints and no middle dots anywhere in the window", async () => {
+  const p = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(view("on_stopped", { offers: [offer("turn_off")] })) });
   try {
     for (const label of ["Auto start", "Password protection", "Tailscale", "Public Network"]) assert.ok(p.toggle(label), label);
     // The Tailscale switch is in Settings, Tailscale; Server Status keeps three switches.
@@ -168,32 +185,36 @@ test("Server Status rows and the Settings tabs (S6c 1, 2; S6d 1, 2, 3); no short
     assert.doesNotMatch(p.text(), /Not needed for Tailscale|Same network|Network name|Advanced(?! Sort)/);
     assert.match(p.text(), /Allow access from other devices on the network\./);
     assert.match(p.text(), /Optional\. Used for the endpoint URL and QR code\./);
-    assert.match(p.text(), /Forwarding: off/);
-    assert.ok(p.button("Turn on forwarding"));
-    // S6d 1: a normal state shows no route line, no Check connection and no forwarding line in
-    // Server Status; Check connection and the forwarding buttons are in the Tailscale tab.
-    assert.equal(statusPanel.querySelector('[data-testid="routeLine"]'), null);
-    assert.equal(statusPanel.querySelector('[data-testid="statusForwarding"]'), null);
-    assert.equal(Array.from(statusPanel.querySelectorAll("button")).find((element) => /Check connection|Turn on forwarding|Turn off forwarding/.test(element.textContent || "")), undefined);
-    assert.ok(Array.from(p.doc.querySelector("#tailscaleSettingsPanel")!.querySelectorAll("button")).some((element) => element.textContent === "Check connection"));
-    // Stopped in Tailscale mode: the address grey and the caption (§7.6); no "Via Tailscale, encrypted"
-    // while this server's forwarding isn't on and running (Jelly S6b-2 N3).
+    const tab = p.doc.querySelector("#tailscaleSettingsPanel")!;
+    const connection = p.doc.querySelector("#connectionSettingsPanel")!;
+    // S6e 1: one header row, the icon, "Tailscale", the subtitle and Guide, then the switch; the
+    // status line under it; no Guide at the bottom.
+    const header = p.toggle("Tailscale").closest(".grid")!;
+    assert.match(header.textContent || "", /^TailscaleEncrypted access from your devices\.Guide/);
+    assert.equal(Array.from(tab.querySelectorAll("button")).filter((element) => element.textContent === "Guide").length, 1);
+    assert.ok(header.querySelector('[data-testid="tailscaleStatus"]'));
+    // S6e 3, 5: the switch is the forwarding; this state's one line has no link (the switch removes it).
+    assert.deepEqual(p.lines(), ["Forwarding stays on while the server is stopped. To remove it, turn Tailscale off."]);
+    assert.doesNotMatch(p.text(), /Forwarding: |Check connection|Turn on forwarding|Turn off forwarding/);
+    // S6e 7, 8: no Device addresses and no Sessions; Hostname, then Port.
+    assert.doesNotMatch(p.text(), /Device addresses|Show each device's own address|Sessions|Sign out all devices/);
+    const labels = Array.from(connection.querySelectorAll("input[aria-label]")).map((input) => input.getAttribute("aria-label"));
+    assert.deepEqual(labels.slice(0, 2), ["Hostname", "Port"]);
+    // Stopped in Tailscale mode: the address grey and the caption (§7.6); no route line.
     const endpoint = p.doc.querySelector<HTMLInputElement>("#accessUrl")!;
     assert.equal(endpoint.value, ORIGIN);
     assert.match(endpoint.className, /text-\[#9a9ea6\]/);
-    assert.doesNotMatch(p.doc.querySelector('[data-testid="routeLine"]')?.textContent || "", /Via Tailscale/);
+    assert.equal(statusPanel.querySelector('[data-testid="routeLine"]'), null);
     assert.equal(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Available while running.");
-    const tab = p.doc.querySelector("#tailscaleSettingsPanel")!;
-    const connection = p.doc.querySelector("#connectionSettingsPanel")!;
-    for (const selector of ['[aria-label="Show each device\'s own address in Activity"]', '[data-testid="tailscaleStatus"]', '[data-testid="forwardingLine"]']) {
+    // Server Status's one warning line points to the tab, with no button of its own.
+    assert.equal(statusPanel.querySelector('[data-testid="statusForwarding"]')?.textContent, "Forwarding stays on while the server is stopped. To remove it, turn Tailscale off. See Settings, Tailscale.");
+    assert.equal(Array.from(statusPanel.querySelectorAll("button")).find((element) => /Turn on|Turn off|Change/.test(element.textContent || "")), undefined);
+    for (const selector of ['[data-testid="tailscaleStatus"]', '[data-testid="forwardingLine"]']) {
       assert.ok(tab.querySelector(selector), selector);
       assert.equal(connection.querySelector(selector), null, selector);
     }
     // S6d 3: this Mac reads its name from Tailscale, so there is no HTTPS address field.
     assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
-    assert.ok(Array.from(tab.querySelectorAll("button")).some((element) => element.textContent === "Guide"));
-    assert.ok(connection.querySelector('[aria-label="Hostname"]'));
-    assert.ok(Array.from(connection.querySelectorAll("button")).some((element) => element.textContent === "Sign out all devices"));
     const all = p.doc.body.innerHTML;
     assert.doesNotMatch(p.text(), /⌘|Ctrl\+/);
     assert.doesNotMatch(all, /aria-label="[^"]*(⌘|Ctrl\+)/);
@@ -203,96 +224,154 @@ test("Server Status rows and the Settings tabs (S6c 1, 2; S6d 1, 2, 3); no short
   }
 });
 
-test("first Turn on forwarding: D7, then D14 for no Serve settings, then one act; D7 only the first time; every dialog has the plugin's title", async () => {
-  const forwarding = fakeForwarding(view("null_config", { targetPort: null, offers: [offer("turn_on", { confirm: "D14", bound: { state: "null_config" } })] }), {
-    act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }),
+test("S6e 3: turning Tailscale on asks D7, then D14 for no Serve settings; Cancel saves and sends nothing; Turn on saves this Mac's name, then one write, and only then the switch is on; every dialog has the plugin's title", async () => {
+  const created = deferred<Json>();
+  const forwarding = fakeForwarding(view("null_config", { targetPort: null, addressSet: false, offers: [offer("turn_on", { confirm: "D14", bound: { state: "null_config" } })] }), {
+    act: () => created.promise,
   });
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Cancel"] });
+  const p = await panel({ status: stoppedLocal(), forwarding, answers: ["Cancel", "Turn on", "Cancel", "Turn on", "Turn on"] });
   try {
-    await waitFor(() => Boolean(p.button("Turn on forwarding")));
-    p.button("Turn on forwarding")!.click();
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Tailscale").click();
     await waitFor(() => p.dialogs.length === 1);
-    assert.equal(p.dialogs[0].message, "Turn on Tailscale forwarding?");
-    assert.equal(forwarding.acts.length, 0, "Cancel in D7 sends nothing");
+    assert.equal(p.dialogs[0].message, "Turn on Tailscale?");
+    assert.equal(p.dialogs[0].detail, `Tailscale will forward ${ORIGIN} to this server. The forwarding stays on when the server stops, until you turn Tailscale off here.`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(p.names(), [], "Cancel in D7 saves and sends nothing");
+    assert.equal(p.toggle("Tailscale").checked, false);
 
-    p.dialogs.length = 0;
-    const answers = ["Turn on", "Cancel"];
-    p.win.eagle = { ...(p.win.eagle as Json), dialog: { showMessageBox: async (options: Json) => { p.dialogs.push(JSON.parse(JSON.stringify(options))); return { response: options.buttons.indexOf(answers.shift()) }; } } };
-    p.button("Turn on forwarding")!.click();
-    await waitFor(() => p.dialogs.length === 2);
-    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale forwarding?", "Tailscale returned no Serve settings for this account."]);
-    assert.equal(forwarding.acts.length, 0, "Cancel in D14 sends nothing");
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.dialogs.length === 3);
+    assert.deepEqual(p.dialogs.slice(1).map((entry) => entry.message), ["Turn on Tailscale?", "Tailscale has no Serve settings for this account."]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(p.names(), [], "Cancel in D14 saves and sends nothing");
+    assert.equal(p.toggle("Tailscale").checked, false);
 
-    p.dialogs.length = 0;
-    answers.push("Turn on");
-    p.button("Turn on forwarding")!.click();
-    await waitFor(() => forwarding.acts.length === 1);
-    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Tailscale returned no Serve settings for this account."], "D7 is not asked again");
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().includes("act"));
+    assert.deepEqual(p.dialogs.slice(3).map((entry) => entry.message), ["Turn on Tailscale?", "Tailscale has no Serve settings for this account."], "D14 once, before the save");
+    // The name is saved first (the write is bound to it), and the switch stays off until the write is done.
+    assert.deepEqual(p.names(), ["save", "act"]);
+    assert.equal((p.calls[0][1] as Json).externalUrl, ORIGIN);
+    assert.equal(p.toggle("Tailscale").checked, false);
+    assert.equal(p.toggle("Tailscale").disabled, true);
+    created.resolve({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) });
+    await waitFor(() => p.toggle("Tailscale").checked);
+    await waitFor(() => p.names().includes("start"));
+    assert.deepEqual(p.names().slice(0, 3), ["save", "act", "start"]);
+    assert.equal(forwarding.acts.length, 1);
     assert.equal(forwarding.acts[0].action, "turn_on");
-    await waitFor(() => p.text().includes("Forwarding: on, to port 41532"));
-    assert.ok(p.button("Turn off forwarding"));
+    assert.equal(p.note(), null);
     assert.ok([...p.dialogs].every((entry) => entry.title === "Media Preview Server"));
   } finally {
     p.close();
   }
 });
 
-test("Change… opens D8 with Turn off and Move for the port shown; D10 when Tailscale changed meanwhile, Try again is a new read", async () => {
+test("Change… opens D8 with Turn off and Move for the port shown; a write that finds Tailscale changed says so in one line, with no dialog and no second write", async () => {
   const turnOff = offer("turn_off", { confirm: "D8", bound: { state: "other_port", targetPort: 3000, viewerPort: null } });
   const move = offer("move", { confirm: "D8", bound: { state: "other_port", targetPort: 3000 } });
   const forwarding = fakeForwarding(view("other_port", { targetPort: 3000, offers: [turnOff, move] }), {
     act: async () => ({ kind: "not_changed", view: view("other_port", { targetPort: 3000, offers: [turnOff, move] }) }),
   });
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Move forwarding to port 41532", "Close"] });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Move to port 41532"] });
   try {
     await waitFor(() => Boolean(p.button("Change…")));
-    assert.match(p.text(), /Tailscale forwards https:\/\/studio-mac\.tail1234\.ts\.net to port 3000 on this Mac\. This server uses port 41532\./);
+    assert.deepEqual(p.lines(), [`Tailscale forwards ${ORIGIN} to port 3000, not to this server's port 41532. Change…`]);
     p.button("Change…")!.click();
-    await waitFor(() => p.dialogs.length === 2);
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.dialogs.length, 1);
     assert.equal(p.dialogs[0].message, "Change the forwarding to port 3000?");
-    assert.deepEqual(p.dialogs[0].buttons, ["Cancel", "Turn off forwarding", "Move forwarding to port 41532"]);
+    assert.deepEqual(p.dialogs[0].buttons, ["Cancel", "Turn off forwarding", "Move to port 41532"]);
     assert.equal(forwarding.acts.length, 1);
     assert.deepEqual(forwarding.acts[0], move);
-    assert.equal(p.dialogs[1].message, "Tailscale settings weren't changed.");
-    assert.equal(p.dialogs[1].detail, "Tailscale settings changed while the plugin was checking. Nothing was changed.");
-    assert.deepEqual(p.dialogs[1].buttons, ["Try again", "Close"]);
+    assert.equal(p.note(), "Tailscale's settings changed meanwhile. Nothing was changed.");
   } finally {
     p.close();
   }
 });
 
-test("D9: Turn on finds port P used in Serve; the address is fixed on 443 (S6d), so D9 only closes and nothing is saved", async () => {
-  const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] }), {
+test("S6e 3: turning on finds port 443 used in Serve (a stale offer): one write, nothing stays saved, the switch stays off, one line says why", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), {
     act: async () => ({ kind: "stale", reoffer: null, view: view("other_settings", { targetPort: null }) }),
   });
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn on", "Close"] });
+  const p = await panel({ status: stoppedLocal(), forwarding, answers: ["Turn on"] });
   try {
-    await waitFor(() => Boolean(p.button("Turn on forwarding")));
-    p.button("Turn on forwarding")!.click();
-    await waitFor(() => p.dialogs.length === 2);
-    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale forwarding?", "Port 443 is already used in Tailscale Serve."]);
-    assert.deepEqual(p.dialogs[1].buttons, ["Close"]);
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.note(), "Port 443 is already used in Tailscale Serve. Nothing was changed.");
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale?"]);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(forwarding.acts.length, 1, "no second write: the user presses Turn on again");
-    assert.equal(p.calls.filter(([name]) => name === "save").length, 0);
+    assert.equal(forwarding.acts.length, 1, "no second write: the user turns the switch on again");
+    // The name saved for the write, then cleared again; the server isn't started.
+    assert.deepEqual(p.names(), ["save", "act", "save"]);
+    assert.deepEqual(p.calls.filter(([name]) => name === "save").map(([, payload]) => (payload as Json).externalUrl), [ORIGIN, ""]);
+    assert.equal(p.toggle("Tailscale").checked, false);
   } finally {
     p.close();
   }
 });
 
-test("D12 on turning Tailscale mode off with forwarding on: Turn off acts first, then the mode is saved off", async () => {
+test("S6e 3: turning Tailscale off asks D12; Cancel keeps it on and sends nothing; Turn off removes the forwarding first, then saves off", async () => {
   const forwarding = fakeForwarding(view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } })] }), {
     act: async () => ({ kind: "done", view: view("off", { targetPort: null }) }),
   });
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off forwarding"] });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Cancel", "Turn off"] });
   try {
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     p.toggle("Tailscale").click();
-    await waitFor(() => p.calls.some(([name]) => name === "save"));
-    assert.equal(p.dialogs[0].message, "Turn off Tailscale forwarding too?");
-    assert.equal(p.dialogs[0].detail, `If you keep it, ${ORIGIN} keeps pointing at port 41532 on this Mac. The forwarding line keeps showing it.`);
+    await waitFor(() => p.dialogs.length === 1);
+    assert.equal(p.dialogs[0].message, "Turn off Tailscale?");
+    assert.equal(p.dialogs[0].detail, `Tailscale will stop forwarding ${ORIGIN} to this server.`);
+    assert.deepEqual(p.dialogs[0].buttons, ["Cancel", "Turn off"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(p.names(), []);
+    assert.equal(p.toggle("Tailscale").checked, true);
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().includes("save"));
+    assert.deepEqual(p.names(), ["act", "save"]);
     assert.equal(forwarding.acts[0].action, "turn_off");
     assert.equal((p.calls.find(([name]) => name === "save")![1] as Json).externalUrl, "");
+    await waitFor(() => !p.toggle("Tailscale").checked);
+    assert.equal(p.dialogs.length, 2, "no D3 on the verified path");
+  } finally {
+    p.close();
+  }
+});
+
+test("S6e 3: a removal that fails or can't be confirmed keeps Tailscale on, with one line that says why; nothing is saved", async () => {
+  for (const [kind, line] of [
+    ["failed", "Tailscale refused the change. Nothing was changed."],
+    ["no_answer", "Tailscale didn't answer, so the plugin can't tell whether the change was applied."],
+    ["stale", "Tailscale's settings changed meanwhile. Nothing was changed."],
+  ]) {
+    const on = view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } })] });
+    const forwarding = fakeForwarding(on, { act: async () => ({ kind, reoffer: null, view: on }) });
+    const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off"] });
+    try {
+      await waitFor(() => p.text().includes("Tailscale connected"));
+      p.toggle("Tailscale").click();
+      await waitFor(() => p.note() !== null);
+      assert.equal(p.note(), line, kind);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(p.names(), ["act"], kind);
+      assert.equal(p.toggle("Tailscale").checked, true, kind);
+    } finally {
+      p.close();
+    }
+  }
+  // Uncertain, but the read after it shows the forwarding gone: removed, so Tailscale turns off.
+  const forwarding = fakeForwarding(view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } })] }), {
+    act: async () => ({ kind: "no_answer", view: view("off", { targetPort: null }) }),
+  });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off"] });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().includes("save"));
+    assert.deepEqual(p.names(), ["act", "save"]);
+    assert.equal(p.note(), null);
   } finally {
     p.close();
   }
@@ -343,22 +422,23 @@ test("turning Tailscale on: D1 without users opens Access; D2 with Same network 
   } finally {
     noUsers.close();
   }
-  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [] }));
-  const p = await panel({ status: stoppedLocal({ host: "0.0.0.0" }), forwarding, answers: ["Turn off and continue"] });
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), { act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }) });
+  const p = await panel({ status: stoppedLocal({ host: "0.0.0.0" }), forwarding, answers: ["Turn off and continue", "Turn on"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     p.toggle("Tailscale").click();
     await waitFor(() => p.calls.some(([name]) => name === "start"));
-    assert.equal(p.dialogs[0].message, "Turn off Public Network?");
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn off Public Network?", "Turn on Tailscale?"]);
     assert.deepEqual(p.calls.find(([name]) => name === "save")![1], { ...(p.calls.find(([name]) => name === "save")![1] as Json), externalUrl: ORIGIN, host: "127.0.0.1" });
   } finally {
     p.close();
   }
 });
 
-test("D4 before Same network turns on, D2 when Tailscale is on; D5 before Sign out all", async () => {
-  const p = await panel({ status: stoppedTailscale(), answers: ["Turn off and continue", "Turn on", "Done", "Sign out all"] });
+test("D4 before Same network turns on, D2 when Tailscale is on; no Sign out all devices in the panel (S6e 8)", async () => {
+  const p = await panel({ status: stoppedTailscale(), answers: ["Turn off and continue", "Turn on", "Done"] });
   try {
+    assert.equal(p.button("Sign out all devices"), undefined);
     p.toggle("Public Network").click();
     await waitFor(() => p.dialogs.length === 3);
     // Leaving Tailscale this way is the same flow as its toggle: D3 on the copy path (Hammer S6b 9).
@@ -367,11 +447,38 @@ test("D4 before Same network turns on, D2 when Tailscale is on; D5 before Sign o
     const saved = p.calls.find(([name]) => name === "save")![1] as Json;
     assert.equal(saved.host, "0.0.0.0");
     assert.equal(saved.externalUrl, "");
-    p.button("Sign out all devices")!.click();
-    await waitFor(() => p.calls.some(([name]) => name === "signOut"));
-    assert.equal(p.dialogs[3].message, "Sign out everyone?");
   } finally {
     p.close();
+  }
+});
+
+test("S6e 3: Same network on the verified path: D2 is the question, so the forwarding is removed without D12, then the save; a failed removal keeps Tailscale on", async () => {
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const forwarding = fakeForwarding(view("on", { offers: [turnOff] }), { act: async () => ({ kind: "done", view: view("off", { targetPort: null }) }) });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off and continue", "Turn on"] });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Public Network").click();
+    await waitFor(() => p.names().includes("save"));
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn off Tailscale?", "Devices on this Wi-Fi connect without encryption."]);
+    assert.deepEqual(p.names(), ["act", "save"]);
+    assert.equal((p.calls[1][1] as Json).externalUrl, "");
+  } finally {
+    p.close();
+  }
+  const failing = fakeForwarding(view("on", { offers: [turnOff] }), { act: async () => ({ kind: "failed", view: view("on", { offers: [turnOff] }) }) });
+  const q = await panel({ status: stoppedTailscale(), forwarding: failing, answers: ["Turn off and continue", "Turn on"] });
+  try {
+    await waitFor(() => q.text().includes("Tailscale connected"));
+    q.toggle("Public Network").click();
+    await waitFor(() => q.note() !== null);
+    assert.equal(q.note(), "Tailscale refused the change. Nothing was changed.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(q.names(), ["act"]);
+    assert.equal(q.toggle("Tailscale").checked, true);
+    assert.equal(q.toggle("Public Network").checked, false);
+  } finally {
+    q.close();
   }
 });
 
@@ -407,10 +514,10 @@ test("D11 when another app holds the port: with forwarding on to it, Turn off fo
   const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off forwarding"] });
   try {
     p.manager.startResult = { ...p.state.status, state: "error", lastError: "listen EADDRINUSE: address already in use 127.0.0.1:41532" };
-    await waitFor(() => p.text().includes("Forwarding is still on."));
+    await waitFor(() => p.text().includes("Forwarding stays on while the server is stopped."));
     p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.click();
     await waitFor(() => forwarding.acts.length === 1);
-    assert.equal(p.dialogs[0].message, "Port 41532 on this Mac is used by another app.");
+    assert.equal(p.dialogs[0].message, "Port 41532 is used by another app.");
     assert.deepEqual(p.dialogs[0].buttons, ["Turn off forwarding", "Open Connection", "Close"]);
     assert.deepEqual(forwarding.acts[0], turnOff);
   } finally {
@@ -424,7 +531,7 @@ test("D15 on saving a new port: Move acts on the read after the save only when i
   const forwarding = fakeForwarding(view("on", { offers: [before] }), { act: async () => ({ kind: "done", view: view("on", { port: 41600, offers: [] }) }) });
   const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Move forwarding"] });
   try {
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     const portInput = p.doc.querySelector<HTMLInputElement>('[aria-label="Port"]')!;
     Object.getOwnPropertyDescriptor(p.dom.window.HTMLInputElement.prototype, "value")!.set!.call(portInput, "41600");
     portInput.dispatchEvent(new p.dom.window.Event("input", { bubbles: true }));
@@ -433,7 +540,7 @@ test("D15 on saving a new port: Move acts on the read after the save only when i
     p.doc.querySelector("form")!.dispatchEvent(new p.dom.window.Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => forwarding.acts.length === 1);
     assert.equal(p.dialogs[0].message, "Move Tailscale forwarding to port 41600 too?");
-    assert.equal(p.dialogs[0].detail, `${ORIGIN} forwards to port 41532, which this server used until now.`);
+    assert.equal(p.dialogs[0].detail, `${ORIGIN} forwards to port 41532, the port this server used until now.`);
     assert.deepEqual(forwarding.acts[0], move);
     assert.equal((p.calls.find(([name]) => name === "save")![1] as Json).port, "41600");
   } finally {
@@ -446,7 +553,7 @@ test("D15 on saving a new address: on the verified path there is no address to s
   const forwarding = fakeForwarding(view("on", { offers: [turnOff] }));
   const p = await panel({ status: stoppedTailscale(), forwarding });
   try {
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
     p.doc.querySelector("form")!.dispatchEvent(new p.dom.window.Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -457,26 +564,67 @@ test("D15 on saving a new address: on the verified path there is no address to s
   }
 });
 
-test("running in Tailscale mode: Check connection in the Tailscale tab where §8.2 allows it, with the result caption; the copy path has none (S6d 1)", async () => {
+test("S6e 4: the connection check runs by itself at a start the panel sees, with no button; only a failure shows, as one line; the copy path has none", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
   const forwarding = fakeForwarding(view("on", { check, offers: [offer("turn_off")] }));
-  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding });
+  const p = await panel({ status: { ...stoppedTailscale(), state: "running", activeOrigin: ORIGIN }, forwarding });
   try {
-    await waitFor(() => Boolean(p.button("Check connection")));
-    assert.ok(p.doc.querySelector("#tailscaleSettingsPanel")!.contains(p.button("Check connection")!));
+    await waitFor(() => p.names().includes("check"));
+    assert.equal(p.button("Check connection"), undefined);
     assert.equal(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Open on a device with Tailscale turned on.");
-    p.button("Check connection")!.click();
-    await waitFor(() => p.doc.querySelector('[data-testid="checkResult"]')?.textContent === "This Mac reached this server at this address.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(p.note(), null, "ok shows nothing");
   } finally {
     p.close();
   }
+  const failing = fakeForwarding(view("on_stopped", { offers: [offer("turn_off")] }));
+  failing.checkConnection = async () => ({ outcome: "no_answer", view: failing.current });
+  const q = await panel({ status: stoppedTailscale(), forwarding: failing });
+  try {
+    await waitFor(() => q.text().includes("Tailscale connected"));
+    assert.equal(q.names().includes("check"), false, "nothing is checked while stopped");
+    failing.current = view("on", { check, offers: [offer("turn_off")] });
+    power(q);
+    await waitFor(() => q.note() !== null);
+    assert.equal(q.note(), "Connection check failed: no answer at this address. Check that Tailscale is running on this Mac.");
+    assert.deepEqual(q.names().filter((name) => name !== "save"), ["start", "check"]);
+  } finally {
+    q.close();
+  }
   const copy = await panel({ status: { ...stoppedTailscale(), state: "running" } });
   try {
-    // The Endpoint itself opens the address; no button in Server Status.
+    // The Endpoint itself opens the address; no button in Server Status, and no check.
     assert.equal(copy.button("Open in browser"), undefined);
     assert.equal(copy.button("Check connection"), undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(copy.names().includes("check"), false);
   } finally {
     copy.close();
+  }
+});
+
+test("S6e 4: turning Tailscale on while the server runs checks the connection right after the write; a failure is the one line, with the switch on", async () => {
+  const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), {
+    act: async () => ({ kind: "done", view: view("on", { check, offers: [offer("turn_off")] }) }),
+  });
+  forwarding.checkConnection = async () => ({ outcome: "certificate", view: forwarding.current });
+  const p = await panel({ status: { ...stoppedLocal(), state: "running", url: "http://localhost:41532", activeOrigin: "" }, forwarding, answers: ["Turn on"] });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.manager.saveSettings = (({ save }) => async (payload: Json) => {
+      const next = await save(payload);
+      // The running server restarts with the saved address.
+      p.state.status = { ...next, activeOrigin: next.configuredOrigin };
+      return p.state.status;
+    })({ save: p.manager.saveSettings });
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.deepEqual(p.names(), ["save", "act", "check"]);
+    assert.equal(p.note(), "Connection check failed: the address's certificate isn't ready yet. Restart the server in a minute to check again.");
+    assert.equal(p.toggle("Tailscale").checked, true);
+  } finally {
+    p.close();
   }
 });
 
@@ -504,41 +652,27 @@ function setInput(p: Awaited<ReturnType<typeof panel>>, selector: string, value:
 const submitForm = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector("form")!.dispatchEvent(new p.dom.window.Event("submit", { bubbles: true, cancelable: true }));
 const power = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.click();
 
-test("Hammer 1: Try again acts only on the mapping the user chose; another account at the same port needs a new choice", async () => {
-  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
-  const forwarding = fakeForwarding(view("on", { offers: [turnOff] }), { act: async () => ({ kind: "account_changed", view: view("on", { offers: [turnOff] }) }) });
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Try again"] });
+test("Hammer 1, S6e 3: the switch's write acts only for the account, device and name the user confirmed in D7; another account on the read after the save needs a new click", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }));
+  const p = await panel({ status: stoppedLocal(), forwarding, answers: ["Turn on"] });
   try {
-    await waitFor(() => Boolean(p.button("Turn off forwarding")));
-    // The next read: an exact mapping at the same P, for a different profile and node.
-    const other = offer("turn_off", { bound: { profileId: "q", nodeId: "m", state: "on", targetPort: 41532, viewerPort: null } });
-    forwarding.read = async () => (forwarding.current = { ...view("on", { offers: [other] }), identity: { profileId: "q", nodeId: "m", dnsName: DNS, origin: ORIGIN } });
-    p.button("Turn off forwarding")!.click();
-    await waitFor(() => p.dialogs.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(forwarding.acts.length, 1, "no act for the other account without a new click");
-    assert.equal(forwarding.acts[0].bound.profileId, "p");
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    // The read after the save: the same name, for a different profile and node.
+    const other = offer("turn_on", { bound: { profileId: "q", nodeId: "m" } });
+    const original = forwarding.read;
+    p.manager.saveSettings = (({ save }) => async (payload: Json) => {
+      forwarding.read = async () => (forwarding.current = { ...view("off", { targetPort: null, offers: [other] }), identity: { profileId: "q", nodeId: "m", dnsName: DNS, origin: ORIGIN } });
+      return save(payload);
+    })({ save: p.manager.saveSettings });
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.note(), "Tailscale's settings changed meanwhile. Nothing was changed.");
+    assert.equal(forwarding.acts.length, 0, "no write for the other account without a new click");
+    assert.deepEqual(p.calls.filter(([name]) => name === "save").map(([, payload]) => (payload as Json).externalUrl), [ORIGIN, ""]);
+    assert.equal(p.toggle("Tailscale").checked, false);
+    void original;
   } finally {
     p.close();
-  }
-  // The same mapping on the new read: Try again is the same choice, so it acts once more.
-  const again = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null, etag: "f".repeat(64) } });
-  let first = true;
-  const same = fakeForwarding(view("on", { offers: [turnOff] }), {
-    act: async () => {
-      if (first) { first = false; return { kind: "not_changed", view: view("on", { offers: [again] }) }; }
-      return { kind: "done", view: view("off", { targetPort: null }) };
-    },
-  });
-  const q = await panel({ status: stoppedTailscale(), forwarding: same, answers: ["Try again"] });
-  try {
-    same.read = async () => (same.current = view("on", { offers: [again] }));
-    await waitFor(() => Boolean(q.button("Turn off forwarding")));
-    q.button("Turn off forwarding")!.click();
-    await waitFor(() => same.acts.length === 2);
-    assert.deepEqual(same.acts[1], again);
-  } finally {
-    q.close();
   }
 });
 
@@ -580,7 +714,7 @@ test("Hammer 4: D15 Keep saves, reads Tailscale again and shows the new line; a 
   const otherPort = view("other_port", { targetPort: 41532, port: 41600, offers: [offer("turn_off", { confirm: "D8" }), offer("move", { confirm: "D8", bound: { state: "other_port", targetPort: 41532, viewerPort: 41600 } })] });
   const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Keep"] });
   try {
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     forwarding.read = async () => { reads += 1; return (forwarding.current = otherPort); };
     setInput(p, '[aria-label="Port"]', "41600");
     submitForm(p);
@@ -595,7 +729,7 @@ test("Hammer 4: D15 Keep saves, reads Tailscale again and shows the new line; a 
   const moved = fakeForwarding(view("on", { offers: [before] }));
   const q = await panel({ status: stoppedTailscale(), forwarding: moved, answers: ["Move forwarding"] });
   try {
-    await waitFor(() => q.text().includes("Forwarding: on"));
+    await waitFor(() => q.text().includes("Tailscale connected"));
     // After the save the mapping points somewhere else: the Move isn't the one confirmed.
     moved.read = async () => (moved.current = view("other_port", { targetPort: 3000, port: 41600, offers: [offer("move", { confirm: "D8", bound: { state: "other_port", targetPort: 3000, viewerPort: 41600 } })] }));
     setInput(q, '[aria-label="Port"]', "41600");
@@ -639,28 +773,29 @@ test("Hammer 8: HTTPS Certificates off: the fixed admin link, and no Turn on", a
   }
 });
 
-test("Hammer 9: every entry point goes through the same dialogs; Keep, Cancel and the save itself send nothing", async () => {
+test("Hammer 9: every entry point goes through the same dialogs; Keep, Cancel and the save itself send nothing (S6e: no Keep for leaving Tailscale)", async () => {
   // A Terminal command (foreground) and the toggle off: D3.
   const fg = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(view("foreground", { targetPort: null })), answers: ["Done"] });
   try {
-    await waitFor(() => fg.text().includes("from a Terminal window"));
+    await waitFor(() => fg.text().includes("A Terminal window running tailscale serve"));
     fg.toggle("Tailscale").click();
     await waitFor(() => fg.dialogs.length === 1);
     assert.equal(fg.dialogs[0].message, "Also stop Tailscale forwarding?");
   } finally {
     fg.close();
   }
-  // An exact mapping and Same network from Tailscale: D2, D4, then D12; Keep sends nothing.
+  // An exact mapping and Same network from Tailscale: D2, then D4; Cancel in D4 sends nothing.
   const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
   const exact = fakeForwarding(view("on_stopped", { offers: [turnOff] }));
-  const lan = await panel({ status: stoppedTailscale(), forwarding: exact, answers: ["Turn off and continue", "Turn on", "Keep"] });
+  const lan = await panel({ status: stoppedTailscale(), forwarding: exact, answers: ["Turn off and continue", "Cancel"] });
   try {
-    await waitFor(() => lan.text().includes("Forwarding is still on."));
+    await waitFor(() => lan.text().includes("Forwarding stays on while the server is stopped."));
     lan.toggle("Public Network").click();
-    await waitFor(() => lan.calls.some(([call]) => call === "save"));
-    assert.deepEqual(lan.dialogs.map((entry) => entry.message), ["Turn off Tailscale?", "Devices on this Wi-Fi connect without encryption.", "Turn off Tailscale forwarding too?"]);
+    await waitFor(() => lan.dialogs.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(lan.dialogs.map((entry) => entry.message), ["Turn off Tailscale?", "Devices on this Wi-Fi connect without encryption."]);
     assert.equal(exact.acts.length, 0);
-    assert.equal((lan.calls.find(([call]) => call === "save")![1] as Json).externalUrl, "");
+    assert.deepEqual(lan.names(), []);
   } finally {
     lan.close();
   }
@@ -668,7 +803,7 @@ test("Hammer 9: every entry point goes through the same dialogs; Keep, Cancel an
   const powerMapping = fakeForwarding(view("on_stopped", { offers: [turnOff] }));
   const pw = await panel({ status: stoppedTailscale(), forwarding: powerMapping, answers: ["Keep"] });
   try {
-    await waitFor(() => pw.text().includes("Forwarding is still on."));
+    await waitFor(() => pw.text().includes("Forwarding stays on while the server is stopped."));
     setInput(pw, '[aria-label="Port"]', "41600");
     power(pw);
     await waitFor(() => pw.calls.some(([call]) => call === "start"));
@@ -718,77 +853,58 @@ test("Hammer 11: D1 at Start with an address and no users; another Tailscale nam
   }
 });
 
-test("Hammer 11, Jelly 4: a failed check stays with its next step until the state changes; ok clears itself", async () => {
+test("Hammer 11, Jelly 4, S6e 4: a failed check stays with its next step until the state changes", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
   const forwarding = fakeForwarding(view("on", { check, offers: [offer("turn_off")] }));
   forwarding.checkConnection = async () => ({ outcome: "no_answer", view: forwarding.current });
   const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding });
   try {
-    await waitFor(() => Boolean(p.button("Check connection")));
-    p.button("Check connection")!.click();
-    const result = () => p.doc.querySelector('[data-testid="checkResult"]')?.textContent;
-    await waitFor(() => result() === "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.");
+    const failed = "Connection check failed: no answer at this address. Check that Tailscale is running on this Mac.";
+    await waitFor(() => p.note() === failed);
     await new Promise((resolve) => setTimeout(resolve, 3300));
-    assert.equal(result(), "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.", "an error stays");
+    assert.equal(p.note(), failed, "an error stays");
     power(p);
     await waitFor(() => p.calls.some(([call]) => call === "stop"));
-    await waitFor(() => result() === undefined);
+    await waitFor(() => p.note() === null);
   } finally {
     p.close();
   }
 }, 10000);
 
-test("Jelly 2: running with forwarding off: the QR faded, its caption says to turn on forwarding, no Open in browser (Check connection: S6c 6)", async () => {
-  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(view("off", { targetPort: null, offers: [] })) });
+test("Jelly 2, S6e 5: running with the forwarding removed elsewhere: the QR faded, its caption points to the tab, whose one line has Turn on; no Open in browser", async () => {
+  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] })) });
   try {
-    await waitFor(() => p.doc.querySelector('[data-testid="qrCaption"]')?.textContent === "Turn on forwarding in Settings, Tailscale.");
+    await waitFor(() => p.doc.querySelector('[data-testid="qrCaption"]')?.textContent === "Tailscale doesn't forward to this server. See Settings, Tailscale.");
     await waitFor(() => p.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted") === "true");
-    assert.ok(p.button("Check connection"));
+    assert.deepEqual(p.lines(), ["Tailscale doesn't forward this address to the server. Turn on"]);
+    assert.equal(p.button("Check connection"), undefined);
     assert.equal(p.button("Open in browser"), undefined);
+    assert.equal(p.toggle("Tailscale").checked, true);
   } finally {
     p.close();
   }
 });
 
-test("Jelly 3: turning Tailscale on with the read saying off opens D7 at once; Cancel sends nothing, Turn on sends one write", async () => {
-  for (const [answer, acts] of [["Cancel", 0], ["Turn on", 1]] as const) {
-    const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), { act: async () => ({ kind: "done", view: view("on", { offers: [] }) }) });
-    const p = await panel({ status: stoppedLocal(), forwarding, answers: [answer] });
-    try {
-      await waitFor(() => p.text().includes("Tailscale connected"));
-      p.toggle("Tailscale").click();
-      await waitFor(() => p.dialogs.length === 1);
-      assert.equal(p.dialogs[0].message, "Turn on Tailscale forwarding?");
-      assert.ok(p.calls.some(([call]) => call === "start"));
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      assert.equal(forwarding.acts.length, acts);
-    } finally {
-      p.close();
-    }
-  }
-});
-
-test("Hammer deviation 9: D9 offers 8443 only when it is free there for the same account, device and name", async () => {
-  const cases: Array<[string, Json]> = [
-    ["occupied", view("other_settings", { targetPort: null })],
-    ["another account", { ...view("off", { targetPort: null }), identity: { profileId: "q", nodeId: "m", dnsName: DNS, origin: ORIGIN } }],
-    ["unavailable", { available: false, reason: "unconfirmed", commands: copyCommands(8443, 41532) }],
-  ];
-  for (const [name, at8443] of cases) {
-    const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] }), {
-      act: async () => ({ kind: "stale", reoffer: null, view: view("other_settings", { targetPort: null }) }),
-      readOverride: async () => at8443,
-    });
-    const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn on", "Close"] });
-    try {
-      await waitFor(() => Boolean(p.button("Turn on forwarding")));
-      p.button("Turn on forwarding")!.click();
-      await waitFor(() => p.dialogs.length === 2);
-      assert.deepEqual(p.dialogs[1].buttons, ["Close"], name);
-      assert.equal(p.calls.some(([call]) => call === "save"), false, name);
-    } finally {
-      p.close();
-    }
+test("S6e 5: the line's Turn on asks D7 (and D14), then one write; Cancel sends nothing; a failure is the one line", async () => {
+  const turnOn = offer("turn_on", { confirm: "D14", bound: { state: "null_config" } });
+  const forwarding = fakeForwarding(view("null_config", { targetPort: null, offers: [turnOn] }), {
+    act: async () => ({ kind: "refused", reason: "port_in_use", view: view("null_config", { targetPort: null, offers: [turnOn] }) }),
+  });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Cancel", "Turn on", "Turn on"] });
+  try {
+    await waitFor(() => Boolean(p.button("Turn on")));
+    p.button("Turn on")!.click();
+    await waitFor(() => p.dialogs.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(forwarding.acts.length, 0);
+    p.button("Turn on")!.click();
+    await waitFor(() => p.note() !== null);
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale?", "Turn on Tailscale?", "Tailscale has no Serve settings for this account."]);
+    assert.deepEqual(forwarding.acts, [turnOn]);
+    assert.equal(p.note(), "Another app is using port 41532. Choose another port in Connection.");
+    assert.deepEqual(p.names(), ["act"], "the link saves nothing");
+  } finally {
+    p.close();
   }
 });
 
@@ -798,7 +914,7 @@ test("Hammer S6b-2 4: a status toggle saves only itself; the port draft is neith
   const forwarding = fakeForwarding(view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532 } })] }));
   const p = await panel({ status: stoppedTailscale({ autoStart: false }), forwarding, answers: [] });
   try {
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     setInput(p, '[aria-label="Port"]', "41600");
     p.toggle("Auto start").click();
     await waitFor(() => p.calls.some(([call]) => call === "save"));
@@ -828,7 +944,7 @@ test("Hammer S6b-2 5: an address naming another Mac keeps its QR; this Mac's own
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     await waitFor(() => Boolean(p.doc.querySelector('[aria-label="QR code"] img')));
     assert.equal(p.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted"), null);
-    assert.notEqual(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Turn on forwarding in Settings, Tailscale.");
+    assert.notEqual(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Tailscale doesn't forward to this server. See Settings, Tailscale.");
     assert.equal(p.doc.querySelector('[data-testid="routeLine"]'), null);
   } finally {
     p.close();
@@ -858,52 +974,64 @@ test("Jelly S6b-2 N3, S6d 1: no \"Via Tailscale, encrypted\" route line in any s
   }
 }, 20000);
 
-test("Hammer S6b-2 6: a Check still running when the server stops and starts again is dropped: no note and no view from it", async () => {
+test("Hammer S6b-2 6, S6e 4: a check still running when the server stops and starts again is dropped: no line and no view from it", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
   const forwarding = fakeForwarding(view("on", { check, offers: [offer("turn_off")] }));
-  let finish: (value: Json) => void = () => {};
-  forwarding.checkConnection = () => new Promise((resolve) => { finish = resolve; });
+  const pending: Array<(value: Json) => void> = [];
+  forwarding.checkConnection = () => new Promise((resolve) => { pending.push(resolve); });
   const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding });
   try {
-    await waitFor(() => Boolean(p.button("Check connection")));
-    p.button("Check connection")!.click();
+    // The check at the start the panel sees is in flight.
+    await waitFor(() => pending.length === 1);
     power(p);
     await waitFor(() => p.calls.some(([call]) => call === "stop"));
     await waitFor(() => !p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.disabled);
     power(p);
     await waitFor(() => p.calls.some(([call]) => call === "start"));
-    await waitFor(() => Boolean(p.button("Check connection")));
+    await waitFor(() => pending.length === 2);
     // The late answer: an error and a view that says other_port.
-    finish({ outcome: "no_answer", view: view("other_port", { targetPort: 41999 }) });
+    pending[0]({ outcome: "no_answer", view: view("other_port", { targetPort: 41999 }) });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(p.doc.querySelector('[data-testid="checkResult"]'), null);
-    assert.match(p.text(), /Forwarding: on/);
-    assert.doesNotMatch(p.text(), /This forwarding may belong to another app/);
+    assert.equal(p.note(), null);
+    assert.deepEqual(p.lines(), []);
+    // The new start's own check still answers.
+    pending[1]({ outcome: "another_server", view: forwarding.current });
+    await waitFor(() => p.note() === "Connection check failed: another server answered at this address.");
   } finally {
     p.close();
   }
 });
 
-test("Jelly S6b-2 N2, N4: mode off shows the status line only, unless forwarding is on (Turn off); HTTPS Certificates off hides Forwarding: off", async () => {
-  const off = await panel({ status: stoppedLocal(), forwarding: fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] })) });
+test("Jelly S6b-2 N2, N4, S6e 5: Tailscale off shows the status line only, unless a forwarding is left on (Turn off); HTTPS Certificates off: no line", async () => {
+  const off = await panel({ status: stoppedLocal(), forwarding: fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] })) });
   try {
     await waitFor(() => off.text().includes("Tailscale connected, this Mac is studio-mac."));
-    assert.doesNotMatch(off.text(), /Forwarding: off/);
-    assert.equal(off.button("Turn on forwarding"), undefined);
+    assert.deepEqual(off.lines(), []);
+    assert.equal(off.button("Turn on"), undefined);
   } finally {
     off.close();
   }
-  const cleanup = await panel({ status: stoppedLocal(), forwarding: fakeForwarding(view("on_stopped", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532 } })] })) });
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532 } });
+  const left = fakeForwarding(view("on_stopped", { addressSet: false, offers: [turnOff] }), { act: async () => ({ kind: "done", view: view("off", { targetPort: null, addressSet: false }) }) });
+  const cleanup = await panel({ status: stoppedLocal(), forwarding: left });
   try {
-    await waitFor(() => Boolean(cleanup.button("Turn off forwarding")));
-    assert.match(cleanup.text(), /Forwarding is still on\./);
+    await waitFor(() => Boolean(cleanup.button("Turn off")));
+    assert.deepEqual(cleanup.lines(), [`Tailscale still forwards ${ORIGIN} to port 41532. Turn off`]);
+    // Server Status points to it.
+    assert.equal(cleanup.doc.querySelector('[data-testid="statusForwarding"]')?.textContent, `Tailscale still forwards ${ORIGIN} to port 41532. See Settings, Tailscale.`);
+    // The link is the click: no dialog, one write, nothing saved.
+    cleanup.button("Turn off")!.click();
+    await waitFor(() => cleanup.lines().length === 0);
+    assert.deepEqual(left.acts, [turnOff]);
+    assert.equal(cleanup.dialogs.length, 0);
+    assert.deepEqual(cleanup.names(), ["act"]);
   } finally {
     cleanup.close();
   }
   const httpsOff = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding({ ...view("off", { targetPort: null }), httpsReady: false }) });
   try {
     await waitFor(() => Boolean(httpsOff.doc.querySelector('[data-testid="httpsOff"]')));
-    assert.doesNotMatch(httpsOff.text(), /Forwarding: off/);
+    assert.deepEqual(httpsOff.lines(), []);
   } finally {
     httpsOff.close();
   }
@@ -932,7 +1060,7 @@ test("Hammer S6b-3 2: Tailscale mode off still shows a mapping to an older port 
   const p = await panel({ status: stoppedLocal({ port: 41600 }), forwarding, answers: ["Cancel"] });
   try {
     await waitFor(() => Boolean(p.button("Change…")));
-    assert.match(p.text(), /Tailscale forwards https:\/\/studio-mac\.tail1234\.ts\.net to port 41532 on this Mac\. This server uses port 41600\./);
+    assert.deepEqual(p.lines(), [`Tailscale forwards ${ORIGIN} to port 41532, not to this server's port 41600. Change…`]);
     p.button("Change…")!.click();
     await waitFor(() => p.dialogs.length === 1);
     assert.equal(p.dialogs[0].message, "Change the forwarding to port 41532?");
@@ -943,13 +1071,14 @@ test("Hammer S6b-3 2: Tailscale mode off still shows a mapping to an older port 
   }
 });
 
-test("Hammer S6b-3 3: running with this server's mapping but HTTPS Certificates off: no encrypted route line, Turn off kept", async () => {
+test("Hammer S6b-3 3: running with this server's mapping but HTTPS Certificates off: no encrypted route line; the switch stays on and removes it", async () => {
   const mapped = { ...view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532 } })] }), httpsReady: false };
   const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(mapped) });
   try {
-    await waitFor(() => Boolean(p.doc.querySelector('[data-testid="httpsOff"]')) && Boolean(p.button("Turn off forwarding")));
+    await waitFor(() => Boolean(p.doc.querySelector('[data-testid="httpsOff"]')));
     assert.doesNotMatch(p.doc.querySelector('[data-testid="routeLine"]')?.textContent || "", /Via Tailscale/);
-    assert.match(p.text(), /Forwarding: on/);
+    assert.equal(p.toggle("Tailscale").checked, true);
+    assert.deepEqual(p.lines(), []);
   } finally {
     p.close();
   }
@@ -980,31 +1109,31 @@ test("Jelly S6b-3 2: the disabled Network name field shows no placeholder; enabl
 const statusSection = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector("section")!;
 const buttonIn = (root: Element, label: string) => Array.from(root.querySelectorAll("button")).find((element) => element.textContent === label) as HTMLButtonElement | undefined;
 
-test("S6c 2, S6d 1: forwarding on and off are in Settings, Tailscale while the server runs; Server Status shows no forwarding line in these normal states", async () => {
+test("S6c 2, S6e 3: while the server runs the switch isn't locked: off removes the forwarding, on creates it again; Server Status shows no forwarding line in these normal states", async () => {
   const turnOn = offer("turn_on");
   const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
-  const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [turnOn] }), {
+  const forwarding = fakeForwarding(view("on", { offers: [turnOff] }), {
     act: async (chosen) => ({ kind: "done", view: chosen.action === "turn_on" ? view("on", { offers: [turnOff] }) : view("off", { targetPort: null, offers: [turnOn] }) }),
   });
-  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding, answers: ["Turn on"] });
+  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding, answers: ["Turn off", "Turn on"] });
   try {
-    const tab = () => p.doc.querySelector("#tailscaleSettingsPanel")!;
     const statusLine = () => statusSection(p).querySelector('[data-testid="statusForwarding"]');
-    await waitFor(() => Boolean(buttonIn(tab(), "Turn on forwarding")));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     assert.equal(statusLine(), null);
-    assert.equal(buttonIn(statusSection(p), "Turn on forwarding"), undefined);
     assert.match(p.text(), /Settings are locked while the server is running/);
-    const on = buttonIn(tab(), "Turn on forwarding")!;
-    assert.equal(on.disabled, false, "not locked while the server runs");
-    on.click();
-    await waitFor(() => forwarding.acts.length === 1);
-    assert.equal(p.dialogs[0].message, "Turn on Tailscale forwarding?");
-    await waitFor(() => Boolean(buttonIn(tab(), "Turn off forwarding")));
+    assert.equal(p.toggle("Tailscale").disabled, false, "not locked while the server runs");
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().includes("save"));
+    assert.equal(p.dialogs[0].message, "Turn off Tailscale?");
+    assert.deepEqual(p.names(), ["act", "save"]);
+    await waitFor(() => !p.toggle("Tailscale").checked && !p.toggle("Tailscale").disabled);
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().filter((name) => name === "act").length === 2);
+    await waitFor(() => p.toggle("Tailscale").checked);
+    assert.equal(p.dialogs[1].message, "Turn on Tailscale?");
+    assert.deepEqual(forwarding.acts.map((entry: Json) => entry.action), ["turn_off", "turn_on"]);
+    assert.deepEqual(p.names().filter((name) => name !== "check"), ["act", "save", "save", "act"], "no start or stop");
     assert.equal(statusLine(), null, "forwarding on and running: nothing to say");
-    buttonIn(tab(), "Turn off forwarding")!.click();
-    await waitFor(() => forwarding.acts.length === 2);
-    assert.equal(forwarding.acts[1].action, "turn_off");
-    assert.deepEqual(p.calls.filter(([call]) => ["start", "stop", "save"].includes(call)), [], "no start, stop or save");
   } finally {
     p.close();
   }
@@ -1028,29 +1157,34 @@ test("S6c 3: on the copy path the HTTPS address stays editable while the server 
   }
   const q = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(view("on", { offers: [offer("turn_off")] })) });
   try {
-    await waitFor(() => q.text().includes("Forwarding: on"));
+    await waitFor(() => q.text().includes("Tailscale connected"));
     assert.equal(q.doc.querySelector('[aria-label="HTTPS address"]'), null);
-    assert.equal(buttonIn(q.doc.querySelector("#tailscaleSettingsPanel")!, "Turn off forwarding")?.disabled, false);
+    assert.equal(q.toggle("Tailscale").disabled, false);
   } finally {
     q.close();
   }
 });
 
-test("S6d 3: turning Tailscale on saves this Mac's name on 443 as the switch's one save, with no address field; leaving Tailscale mode clears it", async () => {
-  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [] }));
-  const p = await panel({ status: stoppedLocal(), forwarding });
+test("S6d 3, S6e 3: with this server's forwarding already on, turning Tailscale on asks nothing and saves this Mac's name on 443 as its one save, with no address field; turning it off removes the forwarding and clears it", async () => {
+  const forwarding = fakeForwarding(view("on_stopped", { addressSet: false, offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } })] }), {
+    act: async () => ({ kind: "done", view: view("off", { targetPort: null }) }),
+  });
+  const p = await panel({ status: stoppedLocal(), forwarding, answers: ["Turn off"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected"));
     assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
     p.toggle("Tailscale").click();
-    await waitFor(() => p.calls.some(([call]) => call === "save"));
-    const saves = p.calls.filter(([call]) => call === "save");
-    assert.equal(saves.length, 1, "one save, the switch's own");
-    assert.equal((saves[0][1] as Json).externalUrl, ORIGIN);
+    await waitFor(() => p.calls.some(([call]) => call === "start"));
+    assert.deepEqual(p.names(), ["save", "start"], "one save, the switch's own, and no write");
+    assert.equal(p.dialogs.length, 0);
+    assert.equal((p.calls[0][1] as Json).externalUrl, ORIGIN);
     assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
     assert.doesNotMatch(p.text(), /The address was filled in from Tailscale/);
+    await waitFor(() => p.toggle("Tailscale").checked && !p.toggle("Tailscale").disabled);
     p.toggle("Tailscale").click();
     await waitFor(() => p.calls.some(([call, payload]) => call === "save" && (payload as Json).externalUrl === ""));
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn off Tailscale?"]);
+    assert.equal(forwarding.acts[0].action, "turn_off");
   } finally {
     p.close();
   }
@@ -1085,30 +1219,26 @@ test("S6c 5, Hammer S6c 3: the 10 s status refresh shows a disconnect and a conn
   }
 }, 35000);
 
-test("S6c 6: Check connection whenever Tailscale mode is on; stopped, it answers without sending or reading anything; running with forwarding off, it says to turn it on", async () => {
+test("S6c 6, S6e 4: stopped, nothing is checked; running without a check offer (forwarding off), nothing is sent and the tab's own line says why", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
   const forwarding = fakeForwarding(view("on_stopped", { check, offers: [offer("turn_off")] }));
   const p = await panel({ status: stoppedTailscale(), forwarding });
   try {
-    await waitFor(() => Boolean(p.button("Check connection")));
-    let reads = 0;
-    let checks = 0;
-    const read = forwarding.read;
-    forwarding.read = async (override?: Json) => { reads += 1; return read(override); };
-    forwarding.checkConnection = async () => { checks += 1; return { outcome: "ok", view: forwarding.current }; };
-    p.button("Check connection")!.click();
-    await waitFor(() => p.doc.querySelector('[data-testid="checkResult"]')?.textContent === "The server is stopped. Start it, then check.");
-    assert.deepEqual([reads, checks, forwarding.acts.length], [0, 0, 0]);
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(p.names(), []);
+    assert.equal(p.note(), null);
   } finally {
     p.close();
   }
   const off = fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] }));
   const q = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: off });
   try {
-    await waitFor(() => Boolean(q.button("Check connection")));
-    q.button("Check connection")!.click();
-    await waitFor(() => q.doc.querySelector('[data-testid="checkResult"]')?.textContent === "Forwarding isn't on for this server. Turn on forwarding, then check.");
-    assert.equal(off.acts.length, 0);
+    await waitFor(() => q.lines().length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(q.names(), []);
+    assert.equal(q.note(), null);
+    assert.deepEqual(q.lines(), ["Tailscale doesn't forward this address to the server. Turn on"]);
   } finally {
     q.close();
   }
@@ -1139,20 +1269,20 @@ test("Hammer S6c 1: Server Status says when forwarding can outlive the server: t
   const q = await panel({ status: stoppedTailscale({ externalUrl: `${ORIGIN}:8443` }), forwarding, answers: ["Turn on"] });
   try {
     await collapse(q);
-    await waitFor(() => statusLineText(q).includes(`Also forwarded: ${ORIGIN} to port 41532.`));
-    // S6d 1: "Forwarding: off" is a normal state; the mapping still forwarded is the one to act on,
-    // in Settings, Tailscale.
-    assert.equal(statusLineText(q), `Also forwarded: ${ORIGIN} to port 41532. See Settings, Tailscale.`);
+    await waitFor(() => statusLineText(q).includes(`Tailscale also forwards ${ORIGIN} to this server.`));
+    // S6d 1: the missing forwarding at the new address is the tab's; the mapping still forwarded is
+    // the one to act on, in Settings, Tailscale.
+    assert.equal(statusLineText(q), `Tailscale also forwards ${ORIGIN} to this server. See Settings, Tailscale.`);
     assert.equal(statusSection(q).querySelectorAll('[data-testid="statusForwarding"] button').length, 0);
   } finally {
     q.close();
   }
-  // Tailscale mode off: the old mapping alone, with its Turn off, which acts once.
+  // Tailscale off: the old mapping alone, with its Turn off, which acts once.
   const off = fakeForwarding({ ...moved, alsoForwarded: [{ servePort: 443, origin: ORIGIN, offer: oldOff }] }, { act: async () => ({ kind: "done", view: { ...moved, alsoForwarded: [] } }) });
   const r = await panel({ status: stoppedLocal(), forwarding: off });
   try {
-    await waitFor(() => statusLineText(r).startsWith(`Also forwarded: ${ORIGIN} to port 41532.`));
-    buttonIn(r.doc.querySelector("#tailscaleSettingsPanel")!, "Turn off forwarding")!.click();
+    await waitFor(() => statusLineText(r).startsWith(`Tailscale also forwards ${ORIGIN} to this server.`));
+    buttonIn(r.doc.querySelector("#tailscaleSettingsPanel")!, "Turn off")!.click();
     await waitFor(() => off.acts.length === 1);
     assert.deepEqual(off.acts[0], oldOff);
   } finally {
@@ -1160,7 +1290,7 @@ test("Hammer S6c 1: Server Status says when forwarding can outlive the server: t
   }
 });
 
-test("Hammer S6c 2: stopped in Tailscale mode, Check connection is there on the copy path and with a manual address, and answers locally; running, those paths have no check (S6d 1: no Open in browser button either)", async () => {
+test("Hammer S6c 2, S6e 4: on the copy path and with a manual address there is no check, stopped or running (S6d 1: no Open in browser button either)", async () => {
   const other = "https://other-mac.tail1234.ts.net";
   const manual = { ...view("off", { targetPort: null, offers: [] }), address: { host: "other-mac.tail1234.ts.net", servePort: 443, origin: other }, addressMatches: false };
   for (const [name, current, extra] of [
@@ -1168,50 +1298,35 @@ test("Hammer S6c 2: stopped in Tailscale mode, Check connection is there on the 
     ["manual address", manual, { externalUrl: other }],
     ["no service", null, {}],
   ] as const) {
-    const forwarding = current ? fakeForwarding(current as Json) : null;
-    let calls = 0;
-    if (forwarding) {
-      const read = forwarding.read;
-      forwarding.read = async (override?: Json) => { calls += 1; return read(override); };
-      forwarding.checkConnection = async () => { calls += 1000; return { outcome: "ok", view: forwarding.current }; };
-    }
-    const p = await panel({ status: stoppedTailscale(extra), forwarding });
-    try {
-      await waitFor(() => Boolean(p.button("Check connection")), { timeoutMs: 3000 });
-      const before = calls;
-      p.button("Check connection")!.click();
-      await waitFor(() => p.doc.querySelector('[data-testid="checkResult"]')?.textContent === "The server is stopped. Start it, then check.");
-      assert.equal(calls, before, `${name}: nothing sent or read`);
-      assert.equal(p.button("Open in browser"), undefined);
-    } finally {
-      p.close();
-    }
-    const q = await panel({ status: { ...stoppedTailscale(extra), state: "running", ...(extra.externalUrl ? { url: extra.externalUrl } : {}) }, forwarding: current ? fakeForwarding(current as Json) : null });
-    try {
-      await waitFor(() => q.text().includes("Tailscale"), { timeoutMs: 3000 });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      assert.equal(q.button("Check connection"), undefined, `${name}: no check while running`);
-      assert.equal(q.button("Open in browser"), undefined);
-    } finally {
-      q.close();
+    for (const state of ["stopped", "running"]) {
+      const p = await panel({ status: { ...stoppedTailscale(extra), state, ...(state === "running" && extra.externalUrl ? { url: extra.externalUrl } : {}) }, forwarding: current ? fakeForwarding(current as Json) : null });
+      try {
+        await waitFor(() => p.text().includes("Tailscale"), { timeoutMs: 3000 });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.equal(p.button("Check connection"), undefined, `${name}, ${state}`);
+        assert.equal(p.names().includes("check"), false, `${name}, ${state}: nothing checked`);
+        assert.equal(p.button("Open in browser"), undefined);
+      } finally {
+        p.close();
+      }
     }
   }
 });
 
-test("Hammer S6c 5: messages point only to controls that are there: a Terminal forwarding's check result, and Funnel's commands in Settings, Tailscale", async () => {
+test("Hammer S6c 5: messages point only to controls that are there: a Terminal forwarding's line, and Funnel's line in Server Status", async () => {
   const fg = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(view("foreground", { targetPort: null })) });
   try {
-    await waitFor(() => Boolean(fg.button("Check connection")));
-    fg.button("Check connection")!.click();
-    await waitFor(() => fg.doc.querySelector('[data-testid="checkResult"]')?.textContent === "This address is forwarded from a Terminal window, which the plugin can't check.");
-    assert.equal(fg.button("Turn on forwarding"), undefined);
+    await waitFor(() => fg.lines().length === 1);
+    assert.deepEqual(fg.lines(), [`A Terminal window running tailscale serve forwards ${ORIGIN}. To stop it, press Control-C there.`]);
+    assert.equal(fg.button("Turn on"), undefined);
+    assert.equal(fg.names().includes("check"), false, "a Terminal forwarding isn't checked");
   } finally {
     fg.close();
   }
   const funnel = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(view("funnel", { targetPort: null })) });
   try {
     await collapse(funnel);
-    await waitFor(() => statusLineText(funnel) === "Port 443 has Funnel settings in Tailscale. Use the commands in Settings, Tailscale.");
+    await waitFor(() => statusLineText(funnel) === `${ORIGIN} has Funnel settings in Tailscale, which the plugin doesn't change. See Settings, Tailscale.`);
     assert.doesNotMatch(statusLineText(funnel), /below/);
   } finally {
     funnel.close();
@@ -1243,22 +1358,22 @@ test("Hammer S6c-2 1: with a mapping, one 10 s refresh reads Tailscale and the l
     Object.defineProperty(p.doc, "visibilityState", { value: "visible", configurable: true });
     const status = () => p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent;
     const line = () => p.doc.querySelector('[data-testid="forwardingLine"]')?.textContent || "";
-    await waitFor(() => line().startsWith("Forwarding is still on."));
+    await waitFor(() => line().startsWith("Forwarding stays on while the server is stopped."));
     // The Mac disconnects: shown at the next refresh, whatever the probe says.
     forwarding.current = { available: false, reason: "not_connected", commands: copyCommands(443, 41532) };
     await waitFor(() => status() === "Tailscale is installed but not connected. Open Tailscale and connect.", { timeoutMs: 12000 });
     // Connected again, and something listens on the mapping's port: the same refresh shows both.
     forwarding.current = view("on_listener", { offers: [turnOff] });
-    await waitFor(() => line().startsWith("Something is listening on port 41532"), { timeoutMs: 12000 });
+    await waitFor(() => line().startsWith("Another app is listening on port 41532"), { timeoutMs: 12000 });
     assert.equal(status(), "Tailscale connected, this Mac is studio-mac.");
     // A read in flight, then Turn off: the action's result stands when the older read comes back.
     delayMs = 2000;
     await waitFor(() => inFlight > 0, { timeoutMs: 12000 });
-    p.button("Turn off forwarding")!.click();
-    await waitFor(() => line().startsWith("Forwarding: off"));
+    p.button("Turn off")!.click();
+    await waitFor(() => line().startsWith("Tailscale doesn't forward this address"));
     await waitFor(() => inFlight === 0, { timeoutMs: 3000 });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.ok(line().startsWith("Forwarding: off"), line());
+    assert.ok(line().startsWith("Tailscale doesn't forward this address"), line());
     assert.equal(forwarding.acts.length, 1);
   } finally {
     p.close();
@@ -1267,19 +1382,19 @@ test("Hammer S6c-2 1: with a mapping, one 10 s refresh reads Tailscale and the l
 
 test("Hammer S6c-2 5: after a write's account warning the 10 s refresh keeps running, so the tab follows a sign-out or the other account going away", async () => {
   const turnOn = offer("turn_on");
-  // The readback found a second account (the D10 dialog); the tab shows that until a read says otherwise.
+  // The readback found a second account (the tab's one line); the tab shows that until a read says otherwise.
   const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [turnOn] }), {
     act: async () => ({ kind: "account_changed", view: { available: false, reason: "multiple_accounts", commands: copyCommands(443, 41532) } }),
   });
   let reads = 0;
   const read = forwarding.read;
   forwarding.read = async (override?: Json) => { if (!override) reads += 1; return read(override); };
-  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn on", "OK"] });
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn on"] });
   try {
     Object.defineProperty(p.doc, "visibilityState", { value: "visible", configurable: true });
     const status = () => p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent;
-    await waitFor(() => Boolean(p.button("Turn on forwarding")));
-    p.button("Turn on forwarding")!.click();
+    await waitFor(() => Boolean(p.button("Turn on")));
+    p.button("Turn on")!.click();
     await waitFor(() => forwarding.acts.length === 1);
     await waitFor(() => status() !== "Tailscale connected, this Mac is studio-mac.");
     const before = reads;
@@ -1300,8 +1415,8 @@ test("S6d 1: Server Status's one warning line, only when the user must act: forw
   const cases: Array<[string, Json, Json, string | null]> = [
     ["running, on", view("on", { offers: [offer("turn_off")] }), { ...stoppedTailscale(), state: "running" }, null],
     ["stopped, off", view("off", { targetPort: null, offers: [offer("turn_on")] }), stoppedTailscale(), null],
-    ["stopped, still on", view("on_stopped", { offers: [offer("turn_off")] }), stoppedTailscale(), "Forwarding is still on. Turn it off if you won't use the server for a while. See Settings, Tailscale."],
-    ["another app", { ...view("on_listener", { offers: [offer("turn_off")] }), forwarding: { ...view("on_listener").forwarding, style: "error", offers: [offer("turn_off")] } }, stoppedTailscale(), "Something is listening on port 41532, and Tailscale is set to forward to it. See Settings, Tailscale."],
+    ["stopped, still on", view("on_stopped", { offers: [offer("turn_off")] }), stoppedTailscale(), "Forwarding stays on while the server is stopped. To remove it, turn Tailscale off. See Settings, Tailscale."],
+    ["another app", { ...view("on_listener", { offers: [offer("turn_off")] }), forwarding: { ...view("on_listener").forwarding, style: "error", offers: [offer("turn_off")] } }, stoppedTailscale(), `Another app is listening on port 41532, and Tailscale forwards ${ORIGIN} to it. See Settings, Tailscale.`],
     ["not connected", { available: false, reason: "not_connected", commands: copyCommands(443, 41532), verified: true }, stoppedTailscale(), "Tailscale isn't connected. Open Tailscale and connect."],
     ["certificates off", { ...view("off", { targetPort: null }), httpsReady: false }, stoppedTailscale(), "HTTPS Certificates are off in Tailscale. Turn them on in the admin console."],
   ];
@@ -1405,7 +1520,8 @@ test("S6d fix 1 (finding 5): running without the Tailscale route (active origin 
     assert.equal(p.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted"), null);
     assert.equal(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Opens only on this computer.");
     assert.equal(p.button("Check connection"), undefined);
-    assert.equal(p.button("Turn on forwarding"), undefined);
+    assert.equal(p.button("Turn on"), undefined);
+    assert.equal(p.names().includes("check"), false);
     assert.match(statusLineText(p) || "", /then restart the server\./);
   } finally {
     p.close();
@@ -1415,9 +1531,9 @@ test("S6d fix 1 (finding 5): running without the Tailscale route (active origin 
 test("S6d fix 1 (finding 6): running with Funnel, Services or Serve settings the plugin can't read: one warning line in Server Status, no button; a Terminal forwarding stays quiet while running", async () => {
   const running = { ...stoppedTailscale(), state: "running" };
   const cases: Array<[string, string, RegExp | null]> = [
-    ["funnel", "funnel", /^Port 443 has Funnel settings in Tailscale\. Use the commands in Settings, Tailscale\.$/],
-    ["services", "services", /^Tailscale Services are set up on this Mac\. Use the commands in Settings, Tailscale\.$/],
-    ["unreadable", "unknown_keys", /^The plugin couldn't confirm Tailscale's settings\. Use the commands in Settings, Tailscale\.$/],
+    ["funnel", "funnel", /^https:\/\/studio-mac\.tail1234\.ts\.net has Funnel settings in Tailscale, which the plugin doesn't change\. See Settings, Tailscale\.$/],
+    ["services", "services", /^Tailscale Services are set up on this Mac, which the plugin doesn't change\. See Settings, Tailscale\.$/],
+    ["unreadable", "unknown_keys", /^The plugin couldn't read Tailscale's Serve settings, so it doesn't change them\. See Settings, Tailscale\.$/],
     ["Terminal", "foreground", null],
   ];
   for (const [name, code, expected] of cases) {
@@ -1452,7 +1568,7 @@ test("S6d fix 1 (review coverage): an address drafted before access is verified:
     await waitFor(() => Boolean(p.doc.querySelector('[aria-label="HTTPS address"]')));
     setInput(p, '[aria-label="HTTPS address"]', "https://studio-mac.tail1234.ts.net:8443");
     release();
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     const save = p.manager.saveSettings;
     p.manager.saveSettings = async (payload: Json) => { order.push("save"); return save(payload); };
     submitForm(p);
@@ -1518,11 +1634,11 @@ test("S6d fix 2 (finding 2): running on address A with B saved since: the QR and
 
 const RESTART = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
 
-test("S6d fix 3 (finding 1): a saved address with a trailing dot, running on its canonical origin: no restart notice, Check offered, no address field", async () => {
+test("S6d fix 3 (finding 1): a saved address with a trailing dot, running on its canonical origin: no restart notice, the check runs, no address field", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
   const p = await panel({ status: { ...stoppedTailscale({ externalUrl: `${ORIGIN}.` }), state: "running", url: ORIGIN, activeOrigin: ORIGIN }, forwarding: fakeForwarding(view("on", { check, offers: [offer("turn_off")] })) });
   try {
-    await waitFor(() => Boolean(p.button("Check connection")));
+    await waitFor(() => p.names().includes("check"));
     assert.equal(p.doc.querySelector('[data-testid="tailscaleProblem"]'), null);
     assert.equal(statusLineText(p), "");
     assert.equal(p.doc.querySelector('[aria-label="HTTPS address"]'), null);
@@ -1577,7 +1693,7 @@ test("S6d fix 3 (sweep): a draft that the manager reads as the saved origin (tra
     await waitFor(() => Boolean(p.doc.querySelector('[aria-label="HTTPS address"]')));
     setInput(p, '[aria-label="HTTPS address"]', "https://STUDIO-MAC.tail1234.ts.net.");
     release();
-    await waitFor(() => p.text().includes("Forwarding: on"));
+    await waitFor(() => p.text().includes("Tailscale connected"));
     submitForm(p);
     await waitFor(() => p.calls.some(([call]) => call === "save"));
     assert.equal(p.dialogs.length, 0);
@@ -1586,3 +1702,48 @@ test("S6d fix 3 (sweep): a draft that the manager reads as the saved origin (tra
     p.close();
   }
 });
+
+// ---- S6e (owner decision 19): the switch is the forwarding ----
+
+test("S6e 3: turning Tailscale off while Tailscale can't be read on the verified path: no dialog and no write, Tailscale turns off, and one line says the forwarding may still be on", async () => {
+  const forwarding = fakeForwarding({ available: false, reason: "not_connected", commands: copyCommands(443, 41532), verified: true });
+  const p = await panel({ status: stoppedTailscale(), forwarding });
+  try {
+    await waitFor(() => p.text().includes("Tailscale is installed but not connected."));
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.note(), "The plugin couldn't read Tailscale, so the forwarding may still be on.");
+    assert.deepEqual(p.names(), ["save"]);
+    assert.equal((p.calls[0][1] as Json).externalUrl, "");
+    assert.equal(p.dialogs.length, 0, "no D3: this isn't the copy path");
+    assert.equal(forwarding.acts.length, 0);
+  } finally {
+    p.close();
+  }
+});
+
+test("S6e 5: one line for each other forwarding state, and a link only where the state needs one", async () => {
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const cases: Array<[string, Json, Json, string[], string[]]> = [
+    ["another app on the port", view("on_listener", { offers: [turnOff] }), stoppedTailscale(), [`Another app is listening on port 41532, and Tailscale forwards ${ORIGIN} to it. Turn off`], ["Turn off"]],
+    ["Funnel", view("funnel", { targetPort: null }), stoppedTailscale(), [`${ORIGIN} has Funnel settings in Tailscale, which the plugin doesn't change.`], []],
+    ["Services", view("services", { targetPort: null }), stoppedLocal(), ["Tailscale Services are set up on this Mac, which the plugin doesn't change."], []],
+    ["unreadable Serve", view("unknown_keys", { targetPort: null }), stoppedTailscale(), ["The plugin couldn't read Tailscale's Serve settings, so it doesn't change them."], []],
+    ["another port", view("other_port", { targetPort: 3000, offers: [offer("turn_off", { confirm: "D8" })] }), stoppedTailscale(), [`Tailscale forwards ${ORIGIN} to port 3000, not to this server's port 41532. Change…`], ["Change…"]],
+    ["also forwarded", { ...view("on", { offers: [turnOff] }), alsoForwarded: [{ servePort: 8443, origin: `${ORIGIN}:8443`, offer: offer("turn_off", { bound: { servePort: 8443 } }) }] }, { ...stoppedTailscale(), state: "running" }, [`Tailscale also forwards ${ORIGIN}:8443 to this server. Turn off`], ["Turn off"]],
+    ["left on while stopped", view("on_stopped", { offers: [turnOff] }), stoppedTailscale(), ["Forwarding stays on while the server is stopped. To remove it, turn Tailscale off."], []],
+  ];
+  for (const [name, current, status, lines, links] of cases) {
+    const p = await panel({ status, forwarding: fakeForwarding(current) });
+    try {
+      await waitFor(() => p.lines().length > 0);
+      assert.deepEqual(p.lines(), lines, name);
+      const tab = p.doc.querySelector("#tailscaleSettingsPanel")!;
+      const shown = Array.from(tab.querySelectorAll('[data-testid="forwardingLine"] button')).map((element) => element.textContent);
+      assert.deepEqual(shown, links, name);
+      assert.equal(p.button("Check connection"), undefined, name);
+    } finally {
+      p.close();
+    }
+  }
+}, 30000);

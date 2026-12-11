@@ -7,7 +7,7 @@ import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
 import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { CHECK_STOPPED, checkCaption, checkNotOfferedText, d10For, DIALOG_TITLE, dialogs, endpointState, lineOrigin, RESTART_FOR_ADDRESS, startBlockedMessage, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
+import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
@@ -32,7 +32,6 @@ interface ServerManager {
   /** The Tailscale switch's queue (design §8.3); its presence enables the switch path. */
   whileSettled?(task: unknown): Promise<unknown>;
   beginConnectionCheck?(target: { origin: string; port: number }): unknown;
-  signOutAllDevices?(): Promise<void>;
   resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
   dismissLegacyHttpsNotice?(): Promise<PluginStatus>;
   /** A typed address as the manager reads it: canonical origin ("" unset or invalid), Tailscale name, HTTPS port. */
@@ -106,14 +105,14 @@ const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window,
 const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
 // The display probe on the forwarding's port while the panel is open (design §7.1).
 const TAILSCALE_PROBE_REFRESH_MS = 10000;
-// Remembers the first Turn on forwarding (D7) on this Mac.
-const TAILSCALE_SWITCH_CONFIRMED_KEY = "mediaPreviewServer.tailscaleSwitchConfirmed";
 const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
 const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
-const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. The forwarding line shows it now.";
+// Tailscale turned off while it couldn't be read (S6e): the forwarding shows once it can be read.
+const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
+const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. Settings, Tailscale shows it now.";
 // Lines where the configured address doesn't reach this server (Jelly S6b 2).
 const FORWARDING_MISSING_CODES = new Set(["off", "null_config", "other_port"]);
-// Port P taken in Serve: D9 after a Turn on that found it used (§7.5).
+// Port P taken in Serve: what a Turn on that found it used says (§7.5).
 const PORT_TAKEN_CODES = new Set(["other_settings", "foreground", "funnel", "services", "unknown_keys", "other_port"]);
 // Only the connected-device count is live; the detailed view reloads on demand or with Auto refresh.
 const CONNECTED_COUNT_REFRESH_MS = 3000;
@@ -141,10 +140,16 @@ function App() {
   tailscaleViewRef.current = tailscaleView;
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const tailscaleBusyRef = useRef(false);
-  // The last Check connection result, for the state it was made in (`key`): ok clears itself, an
-  // error stays until the next action or until that state changes (Hammer S6b 11, Jelly 4).
-  const [checkNote, setCheckNote] = useState<{ isError: boolean; text: string; key: string } | null>(null);
+  // The tab's one failure line (S6e): why the last switch or link click didn't do what it asked, or
+  // the automatic check's failure, for the state it was made in (`key`). It stays until the next
+  // action or until that state changes (Hammer S6b 11, Jelly 4).
+  const [checkNote, setCheckNote] = useState<{ text: string; key: string } | null>(null);
   const checkRequestRef = useRef(0);
+  // The request a check is running for: one check per action, whoever asks for it.
+  const checkRunningRef = useRef(-1);
+  // The switch's own flow (S6e): it shows off until the forwarding is created, and takes no click.
+  const [switching, setSwitching] = useState(false);
+  const switchingRef = useRef(false);
   // The copy path before an address is saved: the command is shown in Settings, Tailscale (§6 step 3).
   const [copySetup, setCopySetup] = useState(false);
   // The address Tailscale mode filled in from this Mac's name, for the one line that says so (S6c 4).
@@ -263,21 +268,18 @@ function App() {
   // HTTPS Certificates on (Jelly S6b-2 N3; Hammer S6b-3 3).
   const routeUnverified = Boolean(verifiedView) && !(serverState === "running" && verifiedView!.forwarding.code === "on" && verifiedView!.httpsReady);
   const endpointRouted = routeUnverified && !endpointBase.blocked ? { ...endpointBase, routeLine: "" } : endpointBase;
-  const endpoint = forwardingMissing ? { ...endpointRouted, caption: "Turn on forwarding in Settings, Tailscale." } : endpointRouted;
-  // The address the Endpoint shows, for naming mappings on the forwarding line (Hammer S6b 5, Jelly 8).
-  const endpointOrigin = tailscaleView?.available && tailscaleView.addressSet ? tailscaleView.address.origin : null;
+  const endpoint = forwardingMissing ? { ...endpointRouted, caption: "Tailscale doesn't forward to this server. See Settings, Tailscale." } : endpointRouted;
   const checkKey = `${serverState}|${tailscaleOn}`;
-  const notConnected = Boolean(tailscaleView && !tailscaleView.available && tailscaleView.reason === "not_connected");
-  // Check connection whenever Tailscale mode is on and the server is stopped, on every path: the
-  // answer is local (S6c 6; Hammer S6c 2). Running, it is offered for this Mac's verified address or
-  // while Tailscale isn't connected; the copy path and a manual address naming another device keep
-  // Open in browser: the plugin can't check them (§8.2; Hammer S6b-2 5).
-  const checkShown = tailscaleOn && (serverState !== "running" || (!runningWithoutRoute && !restartForAddress && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected))));
+  // The switch on the verified path shows on only once its forwarding is created (S6e).
+  const switchOn = tailscaleOn && !switching;
+  // The automatic check (S6e, decision 19.4): at each start the panel sees, for this Mac's verified
+  // address only; the copy path and a manual address keep Open in browser (§8.2; Hammer S6b-2 5).
+  const checkOnStart = serverState === "running" && tailscaleOn && !runningWithoutRoute && !restartForAddress && verifiedPath;
   const tailscalePort = Number(savedSettings.port) || 41532;
   // P of the saved address (§7.4), as the manager reads it: 443 without one.
   const configuredServePort = status.configuredServePort ?? 443;
   // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
-  const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: !verifiedPath, running: serverState === "running" });
+  const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, tailscaleOn: switchOn, copyPath: !verifiedPath, running: serverState === "running" });
   // Server Status's one warning line (S6d 1): Tailscale's name not usable first, then forwarding.
   const statusWarning = problemText ? { text: problemText, style: "warning" as const } : statusForwarding;
   const shownCheckNote = checkNote && checkNote.key === checkKey ? checkNote : null;
@@ -419,11 +421,12 @@ function App() {
     return () => window.clearInterval(timer);
   }, [statusRefresh]);
 
+  // The connection check at each server start (S6e, decision 19.4), once Tailscale is read again.
+  // The switch's own flow checks when it is done.
   useEffect(() => {
-    if (!checkNote || checkNote.isError) return;
-    const timer = window.setTimeout(() => setCheckNote(null), 3000);
-    return () => window.clearTimeout(timer);
-  }, [checkNote]);
+    if (!checkOnStart || switchingRef.current) return;
+    void autoCheck(checkKey);
+  }, [checkOnStart]);
 
   // Uses only refs and the state setter, so the library-change listener registered once can call it.
   async function refreshSortIndexStatus() {
@@ -988,32 +991,53 @@ function App() {
     }
   }
 
-  function confirmedBefore() {
-    try {
-      return window.localStorage?.getItem(TAILSCALE_SWITCH_CONFIRMED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-
-  function rememberConfirmed() {
-    try {
-      window.localStorage?.setItem(TAILSCALE_SWITCH_CONFIRMED_KEY, "1");
-    } catch {
-      // D7 is asked again next time.
-    }
-  }
-
-  // Any action that clears the note also invalidates a Check still in flight: its result is dropped,
+  // Any action that clears the note also invalidates a check still in flight: its result is dropped,
   // the note and the view both (Hammer S6b-2 6).
   function clearCheckNote() {
     checkRequestRef.current += 1;
     setCheckNote(null);
   }
 
-  // A button on the forwarding line, or the same choice again from a dialog (§7.1, §7.5).
-  async function forwardingButton(button: ForwardingButton, view: View | null = tailscaleViewRef.current) {
-    if (!forwardingRef.current || tailscaleBusyRef.current || !view?.available) return;
+  /** The one write of a click (§8.3) and its result, or null when it didn't run. */
+  async function act(offer: Offer): Promise<ActResult | null> {
+    const forwarding = forwardingRef.current;
+    if (!forwarding || tailscaleBusyRef.current) return null;
+    tailscaleBusyRef.current = true;
+    setTailscaleBusy(true);
+    try {
+      const result = await forwarding.act(offer);
+      setTailscaleView(result.view);
+      return result;
+    } catch (error) {
+      setErrorMessage(error);
+      return null;
+    } finally {
+      tailscaleBusyRef.current = false;
+      setTailscaleBusy(false);
+    }
+  }
+
+  /** Why a write didn't do what the click asked, or null when it did (S6e). */
+  function failureOf(offer: Offer, result: ActResult) {
+    const view = result.view;
+    if (result.kind === "stale" && offer.action === "turn_on" && view.available && PORT_TAKEN_CODES.has(view.forwarding.code)) return portTakenText(offer.bound.servePort);
+    return actFailureText(result, offer.bound.viewerPort ?? Number(settings.port));
+  }
+
+  /** A write from a dialog or a line's link; a failure is the tab's one line. True when it did. */
+  async function runForwarding(offer: Offer, key = checkKey) {
+    const result = await act(offer);
+    if (!result) return false;
+    const failure = failureOf(offer, result);
+    if (failure) setCheckNote({ text: failure, key });
+    return !failure;
+  }
+
+  // A line's link (S6e, decision 19.5): Turn on where the switch is on without its forwarding,
+  // Turn off for a forwarding left on, Change… (D8) for a forwarding to another port.
+  async function forwardingLink(button: ForwardingButton) {
+    const view = tailscaleViewRef.current;
+    if (!forwardingRef.current || tailscaleBusyRef.current || switchingRef.current || !view?.available) return;
     clearCheckNote();
     let offer: Offer | undefined = button.offer;
     if (button.kind === "change") {
@@ -1023,99 +1047,115 @@ function App() {
       offer = choice === "turn_off" ? turnOff : choice === "move" ? move : undefined;
       if (!offer) return;
     } else if (offer.action === "turn_on") {
-      if (!confirmedBefore()) {
-        if (await ask(dialogs.d7(view.address.origin)) !== "turn_on") return;
-        rememberConfirmed();
-      }
+      if (await ask(dialogs.d7(view.address.origin)) !== "turn_on") return;
       if (offer.confirm === "D14" && await ask(dialogs.d14()) !== "turn_on") return;
     }
-    await runForwarding(offer);
+    const done = await runForwarding(offer);
+    // Right after turning on: the check, which shows only a failure (decision 19.4).
+    if (done && offer.action !== "turn_off" && serverState === "running") void autoCheck(checkKey);
   }
 
-  // Right after Tailscale is turned on and the read says off: D7 at once (Jelly S6b 3). Its Turn on
-  // is the consent for this one write; Cancel leaves the line with its own button.
-  async function offerForwardingAfterModeOn(view: View | null) {
-    if (!view?.available) return;
-    const offer = view.forwarding.offers.find((entry) => entry.action === "turn_on");
-    if (!offer) return;
-    if (await ask(dialogs.d7(view.address.origin)) !== "turn_on") return;
-    rememberConfirmed();
-    if (offer.confirm === "D14" && await ask(dialogs.d14()) !== "turn_on") return;
-    await runForwarding(offer);
-  }
-
-  // The one write of a click (§8.3), then what it found: the line, D9, the same dialog again, or D10.
-  async function runForwarding(offer: Offer, { again = false } = {}) {
-    const forwarding = forwardingRef.current;
-    if (!forwarding || tailscaleBusyRef.current) return;
-    tailscaleBusyRef.current = true;
-    setTailscaleBusy(true);
-    let result: ActResult;
-    try {
-      result = await forwarding.act(offer);
-    } catch (error) {
-      setErrorMessage(error);
-      return;
-    } finally {
-      tailscaleBusyRef.current = false;
-      setTailscaleBusy(false);
-    }
-    setTailscaleView(result.view);
-    if (result.kind === "stale") {
-      const view = result.view;
-      if (offer.action === "turn_on" && view.available && PORT_TAKEN_CODES.has(view.forwarding.code)) {
-        await portTaken(offer);
-        return;
-      }
-      if (result.reoffer && result.reoffer.confirm && !again) {
-        await forwardingButton({ label: "", kind: result.reoffer.confirm === "D8" ? "change" : "turn_on", offer: result.reoffer }, view);
-      }
-      return;
-    }
-    const spec = d10For(result, offer.bound.viewerPort ?? Number(settings.port));
-    if (!spec || await ask(spec) !== "try_again") return;
-    // Try again is a new read and a new offer, and it acts only on the mapping the user chose: the
-    // same account, device, name, port P and target, and for Turn on and Move the same server port.
-    // Anything else needs a new choice on the refreshed line (Hammer S6b 1).
-    const fresh = await refreshTailscale();
-    if (!fresh?.available) return;
-    const line = [fresh.forwarding, ...fresh.alsoForwarded.map((entry) => ({ servePort: entry.servePort, offers: entry.offer ? [entry.offer] : [] }))]
-      .find((candidate) => candidate.servePort === offer.bound.servePort);
-    const next = line?.offers.find((entry) => entry.action === offer.action);
-    if (!next || !sameMapping(next, offer)) return;
-    await forwardingButton({ label: "", kind: next.confirm === "D8" ? "change" : next.action === "turn_off" ? "turn_off" : "turn_on", offer: next }, fresh);
-  }
-
-  // D9: port P is used in Tailscale Serve.
-  // S6d: the address is on 443, so there is no other port to offer.
-  async function portTaken(offer: Offer) {
-    await ask(dialogs.d9(offer.bound.servePort));
+  /** The forwarding to this server is on in this read (the switch's own test, S6e). */
+  function forwardedHere(view: View | null | undefined) {
+    return Boolean(view?.available && (view.forwarding.code === "on" || view.forwarding.code === "on_stopped"));
   }
 
   /**
-   * Leaving Tailscale mode, from any entry point (the toggle, Same network, an emptied address):
-   * D12 when the plugin's forwarding is on, D3 afterwards on the copy path or for a Terminal
-   * command. Null when the user cancelled; otherwise whether D3 is due after the save.
+   * Turning Tailscale on on the verified path (S6e, decision 19.3): D7 (and D14) first when the
+   * forwarding is off, then this Mac's name is saved, which the offer is bound to, then the one
+   * write. The switch shows on only when the forwarding is there; otherwise the address is cleared
+   * again and one line says why. A forwarding already on for this server needs no write.
    */
-  async function confirmLeavingTailscale(): Promise<{ d3: boolean; servePort: number } | null> {
-    const view = tailscaleViewRef.current;
+  async function turnOnWithForwarding(origin: string, before: View) {
+    if (!before.available) return;
+    const code = before.forwarding.code;
+    const create = code === "off" || code === "null_config";
+    if (create) {
+      if (await ask(dialogs.d7(origin)) !== "turn_on") return;
+      if (code === "null_config" && await ask(dialogs.d14()) !== "turn_on") return;
+    }
+    const wasRunning = serverState === "running";
+    switchingRef.current = true;
+    setSwitching(true);
+    let failure: string | null = null;
+    try {
+      const patch = { externalUrl: origin, host: "127.0.0.1" };
+      updateSettings(patch);
+      if (!await saveWithChecks({ patch, confirmed: true })) return;
+      if (create) failure = await createSwitchForwarding(before, code === "null_config");
+      if (failure !== null) {
+        const off = { externalUrl: "" };
+        updateSettings(off);
+        await saveSettings({ patch: off, scoped: true });
+        void refreshTailscale();
+        if (failure) setCheckNote({ text: failure, key: `${serverState}|false` });
+        return;
+      }
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
+    }
+    // A start the panel sees checks the connection by itself; a server already running is checked here.
+    if (!wasRunning) await startServer();
+    else void autoCheck(`running|true`);
+  }
+
+  /**
+   * The switch's one write, on a new read after the save: null when created, "" when cancelled. It
+   * acts only for the account, device and name the user confirmed in D7 (`confirmed`, the read the
+   * dialog showed; Hammer S6b 1): anything else needs a new click.
+   */
+  async function createSwitchForwarding(confirmed: Extract<View, { available: true }>, d14Asked: boolean): Promise<string | null> {
+    const fresh = await refreshTailscale();
+    if (!fresh?.available) return statusLine(fresh);
+    if (forwardedHere(fresh)) return null;
+    const offer = fresh.forwarding.offers.find((entry) => entry.action === "turn_on");
+    if (!offer) return PORT_TAKEN_CODES.has(fresh.forwarding.code) ? portTakenText(fresh.forwarding.servePort) : CHANGED_MEANWHILE;
+    const { profileId, nodeId, dnsName } = confirmed.identity;
+    if (offer.bound.profileId !== profileId || offer.bound.nodeId !== nodeId || offer.bound.host !== dnsName) return CHANGED_MEANWHILE;
+    if (offer.confirm === "D14" && !d14Asked && await ask(dialogs.d14()) !== "turn_on") return "";
+    const result = await act(offer);
+    if (!result) return "";
+    if (result.kind === "done" || forwardedHere(result.view)) return null;
+    return failureOf(offer, result) ?? CHANGED_MEANWHILE;
+  }
+
+  /**
+   * Leaving Tailscale mode, from any entry point (the switch, Same network, an emptied address):
+   * on the verified path with this server's forwarding on, D12 (unless the entry point already asked)
+   * and the removal first. A removal that fails or can't be confirmed keeps Tailscale on with one
+   * line (decision 19.3). D3 afterwards on the copy path or for a Terminal command. Null when
+   * Tailscale stays on; otherwise whether D3 is due after the save.
+   */
+  async function confirmLeavingTailscale({ asked = false, view = tailscaleViewRef.current }: { asked?: boolean; view?: View | null } = {}): Promise<{ d3: boolean; servePort: number; unread: boolean } | null> {
     const servePort = configuredServePort;
     let d3 = !forwardingRef.current || !view?.available || view.forwarding.code === "foreground";
+    // On the verified path a read that failed isn't the copy path: Tailscale turns off, and one line
+    // says the forwarding can't be seen until Tailscale can be read again.
+    const unread = Boolean(forwardingRef.current && view && !view.available && view.verified);
+    if (unread) d3 = false;
     if (view?.available && FORWARDING_ON_CODES.has(view.forwarding.code)) {
       const turnOff = view.forwarding.offers.find((offer) => offer.action === "turn_off");
       if (turnOff) {
-        const choice = await ask(dialogs.d12(lineOrigin(view, view.forwarding.servePort), view.forwarding.targetPort ?? Number(settings.port)));
-        if (choice === null) return null;
-        if (choice === "turn_off") await runForwarding(turnOff);
+        if (!asked && await ask(dialogs.d12(lineOrigin(view, view.forwarding.servePort))) !== "turn_off") return null;
+        const result = await act(turnOff);
+        if (!result) return null;
+        // Removed when the write says so or the read after it shows nothing forwarded here.
+        const removed = result.kind === "done" || (result.view.available && !FORWARDING_ON_CODES.has(result.view.forwarding.code));
+        if (!removed) {
+          setCheckNote({ text: failureOf(turnOff, result) ?? CHANGED_MEANWHILE, key: checkKey });
+          return null;
+        }
       }
       d3 = false;
     }
-    return { d3, servePort };
+    return { d3, servePort, unread };
   }
 
-  async function afterLeavingTailscale(leaving: { d3: boolean; servePort: number }) {
+  async function afterLeavingTailscale(leaving: { d3: boolean; servePort: number; unread: boolean }) {
     setCopySetup(false);
     void refreshTailscale();
+    if (leaving.unread) setCheckNote({ text: OFF_UNREAD_MESSAGE, key: `${serverState}|false` });
     if (leaving.d3) await ask(dialogs.d3(leaving.servePort, windows ? "command window" : "Terminal window"));
   }
 
@@ -1124,14 +1164,15 @@ function App() {
    * one account, the same account and device through the read, and its name in CertDomains (review
    * s6d-1 finding 4). Null when it can't be used; the new view says why. GETs only.
    */
-  async function freshTailscaleOrigin(): Promise<string | null> {
+  async function freshTailscaleRead(): Promise<{ origin: string; view: View } | null> {
     const fresh = await refreshTailscale();
-    return fresh?.available && fresh.httpsReady ? fresh.identity.origin : null;
+    return fresh?.available && fresh.httpsReady ? { origin: fresh.identity.origin, view: fresh } : null;
   }
 
-  // The Tailscale switch sets the server's mode only; it never writes Tailscale settings (§7.1).
+  // The Tailscale switch sets the server's mode; on the verified path it also creates and removes
+  // the forwarding, on its own click and after its dialog only (S6e, decision 19.3; decision 9).
   async function changeTailscaleMode(checked: boolean) {
-    if (busyCountRef.current > 0 || tailscaleBusyRef.current) return;
+    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current) return;
     clearCheckNote();
     const view = tailscaleViewRef.current;
     if (checked) {
@@ -1147,7 +1188,8 @@ function App() {
       // S6d 3: on the verified path the address is this Mac's Tailscale name on 443, read again now
       // (review s6d-1 finding 4) and at each start; while it can't be used, the tab says why and
       // nothing is saved.
-      const fresh = verifiedPath ? await freshTailscaleOrigin() : null;
+      const read = verifiedPath ? await freshTailscaleRead() : null;
+      const fresh = read?.origin ?? null;
       if (verifiedPath && !fresh) return;
       if (!typed && (httpsEnabled || status.legacyHttps?.held)) {
         // Built-in HTTPS is on: on the verified path the switch accepts this Mac's address, which
@@ -1156,7 +1198,11 @@ function App() {
         else await setUpTailscaleFromBanner();
         return;
       }
-      const address = fresh ?? typed;
+      if (fresh) {
+        await turnOnWithForwarding(read!.origin, read!.view);
+        return;
+      }
+      const address = typed;
       if (!address) {
         // The copy path before any address (§6 step 3): this server listens on this computer only,
         // and the command is shown under the row, then the address it prints goes in Connection.
@@ -1171,15 +1217,16 @@ function App() {
       const patch = { externalUrl: address, host: "127.0.0.1" };
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true })) return;
-      const running = serverState === "running" || await startServer();
-      if (running && switchAvailable) await offerForwardingAfterModeOn(await refreshTailscale());
+      if (serverState !== "running") await startServer();
       return;
     }
     if (copySetup && !tailscaleOn) {
       setCopySetup(false);
       return;
     }
-    const leaving = await confirmLeavingTailscale();
+    // A new read, so the removal is offered for what Tailscale says now.
+    const current = forwardingRef.current ? await refreshTailscale() ?? undefined : undefined;
+    const leaving = await confirmLeavingTailscale({ view: current });
     if (!leaving) return;
     const patch = { externalUrl: "" };
     updateSettings(patch);
@@ -1191,7 +1238,7 @@ function App() {
     if (busyCountRef.current > 0) return;
     clearCheckNote();
     const patch: Record<string, unknown> = { host: checked ? "0.0.0.0" : "127.0.0.1" };
-    let leaving: { d3: boolean; servePort: number } | null = null;
+    let leaving: { d3: boolean; servePort: number; unread: boolean } | null = null;
     if (checked) {
       if (tailscaleOn || copySetup) {
         if (await ask(dialogs.d2("tailscale")) !== "continue") return;
@@ -1199,7 +1246,7 @@ function App() {
       if (await ask(dialogs.d4()) !== "turn_on") return;
       if (tailscaleOn) {
         // The same flow as turning Tailscale off: D12 for the forwarding, D3 on the copy path.
-        leaving = await confirmLeavingTailscale();
+        leaving = await confirmLeavingTailscale({ asked: true });
         if (!leaving) return;
         patch.externalUrl = "";
       }
@@ -1269,7 +1316,7 @@ function App() {
     }
     const view = tailscaleViewRef.current;
     const mapped = forwardingRef.current && view?.available && FORWARDING_ON_CODES.has(view.forwarding.code) ? view : null;
-    let leaving: { d3: boolean; servePort: number } | null = null;
+    let leaving: { d3: boolean; servePort: number; unread: boolean } | null = null;
     if (oldUrl && !newUrl) {
       leaving = await confirmLeavingTailscale();
       if (!leaving) return false;
@@ -1309,45 +1356,28 @@ function App() {
     return true;
   }
 
-  // Check connection (§8.2). Stopped: the answer alone, nothing is sent or read (S6c 6). Running
-  // without a check offer: Tailscale is read again, and the line says why there is nothing to check.
-  async function checkConnection() {
-    clearCheckNote();
-    const request = checkRequestRef.current;
-    const key = checkKey;
-    if (serverState !== "running") {
-      setCheckNote({ isError: true, text: CHECK_STOPPED, key });
-      return;
-    }
+  // The connection check (§8.2; S6e, decision 19.4): right after turning on and at each start, for
+  // the running server's own address only. Only a failure shows, as the tab's one line. An action
+  // or a stop meanwhile drops its result (Hammer S6b-2 6).
+  async function autoCheck(key: string) {
     const forwarding = forwardingRef.current;
     if (!forwarding) return;
-    let view = tailscaleViewRef.current;
-    if (!view?.available || !view.check) {
-      view = await refreshTailscale();
-      if (request !== checkRequestRef.current) return;
-      if (!view?.available || !view.check) {
-        setCheckNote({ isError: true, text: checkNotOfferedText(view, tailscalePort), key });
-        return;
-      }
-    }
+    const request = checkRequestRef.current;
+    if (checkRunningRef.current === request) return;
+    checkRunningRef.current = request;
     try {
+      const view = await refreshTailscale();
+      if (request !== checkRequestRef.current || !view?.available || !view.check) return;
       const { outcome, view: next } = await forwarding.checkConnection(view.check);
       if (request !== checkRequestRef.current) return;
       setTailscaleView(next);
-      setCheckNote({ isError: outcome !== "ok", text: checkCaption(outcome), key });
+      const failure = checkFailureText(outcome);
+      if (failure) setCheckNote({ text: failure, key });
     } catch (error) {
       if (request !== checkRequestRef.current) return;
-      setCheckNote({ isError: true, text: errorMessage(error), key });
-    }
-  }
-
-  async function signOutAll() {
-    if (await ask(dialogs.d5()) !== "sign_out") return;
-    try {
-      await managerRef.current?.signOutAllDevices?.();
-      setMessage("Signed out all devices.");
-    } catch (error) {
-      setErrorMessage(error);
+      setCheckNote({ text: errorMessage(error), key });
+    } finally {
+      if (checkRunningRef.current === request) checkRunningRef.current = -1;
     }
   }
 
@@ -1523,7 +1553,7 @@ function App() {
           urlCopied={urlCopied}
           settingsLocked={serverState === "running"}
           endpoint={endpoint}
-          // S6d 1: Check connection and the forwarding buttons are in Settings, Tailscale.
+          // S6d 1, S6e: the Tailscale switch and its lines are in Settings, Tailscale.
           endpointAction={blocked?.action ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) } : null}
           qrMuted={forwardingMissing}
           showBuiltInHttps={showBuiltInHttps}
@@ -1596,27 +1626,24 @@ function App() {
           onRemoveAuthUser={(index) => void removeAuthUser(index)}
           onSaveSettings={() => void saveWithChecks()}
           showBuiltInHttps={showBuiltInHttps}
-          onSignOutAll={() => void signOutAll()}
           httpsHeld={Boolean(status.legacyHttps?.held)}
           tailscaleTab={(
             <TailscaleTab
               view={forwardingRef.current ? tailscaleView : null}
               port={tailscalePort}
               servePort={configuredServePort}
-              endpointOrigin={endpointOrigin}
-              busy={formDisabled || tailscaleBusy}
+              busy={formDisabled || tailscaleBusy || switching}
               copyPath={!verifiedPath}
               showCommands={!verifiedPath && (tailscaleOn || copySetup)}
               firstRun={!tailscaleOn}
-              tailscaleOn={tailscaleOn}
+              tailscaleOn={switchOn}
               windows={windows}
-              mode={{ checked: tailscaleOn || copySetup, disabled: formDisabled, onChange: (checked) => void changeTailscaleMode(checked) }}
+              mode={{ checked: switchOn || copySetup, disabled: formDisabled || tailscaleBusy || switching, onChange: (checked) => void changeTailscaleMode(checked) }}
               showAddress={showAddress}
               // The tab's status line already says not connected or certificates off; it adds only
               // that the running server started without its address.
               problem={runningWithoutName || restartForAddress ? problemText : null}
-              check={checkShown ? { disabled: formDisabled || tailscaleBusy, onClick: () => void checkConnection() } : null}
-              checkNote={shownCheckNote}
+              note={shownCheckNote?.text ?? null}
               address={{
                 value: String(settings.externalUrl || ""),
                 saved: savedExternalUrl,
@@ -1628,8 +1655,7 @@ function App() {
                 onSave: () => void saveWithChecks(),
                 onUseSuggestion: (origin) => void useSuggestedAddress(origin),
               }}
-              deviceAddresses={{ checked: Boolean(settings.trustForwardedFor), disabled: settingsInputDisabled, onChange: (checked) => updateSettings({ trustForwardedFor: checked }) }}
-              onButton={(button) => void forwardingButton(button)}
+              onLink={(button) => void forwardingLink(button)}
               onCopyCommand={(command) => void copyText(command)}
               onOpenLink={(url) => void openLink(url)}
             />
@@ -1827,14 +1853,6 @@ createRoot(root).render(
 function withoutBlockList(settings: PluginSettings) {
   const { blockedAddresses: _blockedAddresses, ...rest } = settings;
   return JSON.stringify(rest);
-}
-
-/** The same mapping, account and target as the click the user confirmed (Try again, Hammer S6b 1). */
-function sameMapping(next: Offer, chosen: Offer) {
-  const a = next.bound;
-  const b = chosen.bound;
-  return a.profileId === b.profileId && a.nodeId === b.nodeId && a.host === b.host && a.servePort === b.servePort
-    && a.targetPort === b.targetPort && a.viewerPort === b.viewerPort;
 }
 
 /** The two settings are the same apart from `keys` (key order ignored). */

@@ -37,63 +37,69 @@ export const dialogs = {
   d3: (servePort: number, windowName = "Terminal window") => dialog("D3", "info", "Also stop Tailscale forwarding?",
     `Press Control-C in the ${windowName} running tailscale serve, then ${stoppedCheck(servePort)}. Closing the window also stops it, but you can't see the result.`, [["Done", "done"]]),
   d4: () => dialog("D4", "warning", "Devices on this Wi-Fi connect without encryption.", "Passwords and photos can be read by others on the network. For encryption, use Tailscale.", [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
-  d5: () => dialog("D5", "warning", "Sign out everyone?", "Every device signs in again within a few seconds. This includes the plugin and standalone servers that use this settings file.", [["Cancel", "cancel"], ["Sign out all", "sign_out"]]),
   d6: () => dialog("D6", "warning", "Use this server without encryption?", "It will run on this network over unencrypted HTTP. Bookmarks to the old https:// address stop working.", [["Cancel", "cancel"], ["Use without encryption", "http"]]),
-  d7: (origin: string) => dialog("D7", "question", "Turn on Tailscale forwarding?",
-    `Tailscale will send ${origin} to this server. It stays on, also when the server stops or Eagle quits, until you turn it off here.`,
+  // The switch on (S6e): the one consent for creating the forwarding.
+  d7: (origin: string) => dialog("D7", "question", "Turn on Tailscale?",
+    `Tailscale will forward ${origin} to this server. The forwarding stays on when the server stops, until you turn Tailscale off here.`,
     [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
   d8: (origin: string, targetPort: number, port: number, canMove: boolean) => dialog("D8", "question", `Change the forwarding to port ${targetPort}?`,
-    `Tailscale forwards ${origin} to port ${targetPort} on this Mac. The plugin can't tell whether you set this up for this server or for another app. If another app uses it, that app loses this address.`,
-    [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move forwarding to port ${port}`, "move"] as [string, "move"]] : [])]),
-  // S6d: this Mac's address is on port 443, read from Tailscale; there is no other port to choose.
-  d9: (servePort: number) => dialog("D9", "info", `Port ${servePort} is already used in Tailscale Serve.`,
-    "Nothing was changed. Free the port in Tailscale, then try again.", [["Close", "close"]]),
-  d11: (port: number, forwardingOn: boolean) => dialog("D11", "warning", `Port ${port} on this Mac is used by another app.`,
+    `Tailscale forwards ${origin} to port ${targetPort}. This server uses port ${port}. If another app uses port ${targetPort}, that app loses this address.`,
+    [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move to port ${port}`, "move"] as [string, "move"]] : [])]),
+  d11: (port: number, forwardingOn: boolean) => dialog("D11", "warning", `Port ${port} is used by another app.`,
     forwardingOn
-      ? "Choose another port in Connection. Tailscale forwards to this port, so devices allowed to reach this Mac can reach that app. Turn off forwarding?"
+      ? "Tailscale forwards to this port, so your devices can reach that app. Turn off forwarding, or choose another port in Connection."
       : "Choose another port in Connection.",
     [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open Connection", "connection"], ["Close", "close"]]),
-  d12: (origin: string, port: number) => dialog("D12", "question", "Turn off Tailscale forwarding too?",
-    `If you keep it, ${origin} keeps pointing at port ${port} on this Mac. The forwarding line keeps showing it.`, [["Turn off forwarding", "turn_off"], ["Keep", "keep"]]),
-  d14: () => dialog("D14", "question", "Tailscale returned no Serve settings for this account.",
-    "This happens when none are set up, and also when Tailscale couldn't read the settings it stored. The plugin can't tell which. If it's the second, turning on replaces those stored settings for this account, and they can't be brought back.",
+  // The switch off (S6e): the forwarding is removed before Tailscale is turned off.
+  d12: (origin: string) => dialog("D12", "question", "Turn off Tailscale?",
+    `Tailscale will stop forwarding ${origin} to this server.`, [["Cancel", "cancel"], ["Turn off", "turn_off"]]),
+  d14: () => dialog("D14", "question", "Tailscale has no Serve settings for this account.",
+    "Either none are set up, or Tailscale couldn't read the ones it stored. If it's the second, turning on replaces them, and they can't be brought back.",
     [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
   d15Port: (origin: string, oldPort: number, newPort: number) => dialog("D15", "question", `Move Tailscale forwarding to port ${newPort} too?`,
-    `${origin} forwards to port ${oldPort}, which this server used until now.`, [["Keep", "keep"], ["Move forwarding", "move"]]),
+    `${origin} forwards to port ${oldPort}, the port this server used until now.`, [["Keep", "keep"], ["Move forwarding", "move"]]),
   d15Address: (oldOrigin: string) => dialog("D15", "question", "Turn off Tailscale forwarding at the old address?",
     `${oldOrigin} still forwards to this server.`, [["Keep", "keep"], ["Turn off forwarding", "turn_off"]]),
 };
 
-/** D10, or the refusal shown instead of a write (§7.5). Null: nothing to say, the line shows it. */
-export function d10For(result: ActResult, port: number): DialogSpec<"try_again" | "close"> | null {
-  const notChanged = "Tailscale settings weren't changed.";
-  const unsure = "The plugin couldn't confirm Tailscale's settings.";
-  const buttons: Array<[string, "try_again" | "close"]> = [["Try again", "try_again"], ["Close", "close"]];
-  const make = (message: string, detail: string) => dialog("D10", "warning", message, detail, buttons);
+/** A write found Tailscale's settings changed since the read its click was made on. */
+export const CHANGED_MEANWHILE = "Tailscale's settings changed meanwhile. Nothing was changed.";
+
+/**
+ * The one line after a write that didn't do what the click asked (S6e, decision 19.3 and 19.9), or
+ * null when it did. The switch stays as it was; the line says why.
+ */
+export function actFailureText(result: ActResult, port: number): string | null {
+  const notChanged = "Nothing was changed.";
   switch (result.kind) {
     case "done":
-    case "stale":
       return null;
+    case "stale":
     case "not_changed":
-      return make(notChanged, "Tailscale settings changed while the plugin was checking. Nothing was changed.");
+      return CHANGED_MEANWHILE;
     case "failed":
-      return make(notChanged, "Tailscale refused the change. Nothing was changed.");
+      return `Tailscale refused the change. ${notChanged}`;
     case "refused":
-      if (result.reason === "https_off") return make(notChanged, HTTPS_OFF_TEXT);
-      if (result.reason === "port_in_use") return make(notChanged, `Something is listening on port ${port} on this Mac. Choose another port in Connection, or stop that app.`);
-      if (result.reason === "port_unknown") return make(notChanged, `The plugin couldn't check whether port ${port} on this Mac is free. Nothing was changed.`);
-      return make(notChanged, unavailableText(result.reason));
+      if (result.reason === "https_off") return HTTPS_OFF_TEXT;
+      if (result.reason === "port_in_use") return `Another app is using port ${port}. Choose another port in Connection.`;
+      if (result.reason === "port_unknown") return `The plugin couldn't check whether port ${port} is free. ${notChanged}`;
+      return unavailableText(result.reason);
     case "no_answer":
-      return make(unsure, "Tailscale didn't answer. The line shows what Tailscale reports now; the change may still be applied.");
+      return "Tailscale didn't answer, so the plugin can't tell whether the change was applied.";
     case "unknown_applied":
-      return make(unsure, "The plugin doesn't know whether the change was applied. The line shows what Tailscale reports now.");
+      return "The plugin can't tell whether Tailscale applied the change.";
     case "unexpected_after":
-      return make(unsure, `Tailscale's settings didn't look as expected afterwards. Check with ${STATUS_COMMAND}.`);
+      return `Tailscale's settings didn't look as expected afterwards. Check with ${STATUS_COMMAND}.`;
     case "account_changed":
-      return make(unsure, `Tailscale's account changed during the change. Check ${STATUS_COMMAND} in each account.`);
+      return `Tailscale's account changed during the change. Check ${STATUS_COMMAND} in each account.`;
     case "applied_unverified":
-      return make(unsure, `Tailscale accepted the change, but the plugin couldn't read its settings back. Check with ${STATUS_COMMAND}.`);
+      return `Tailscale accepted the change, but the plugin couldn't read it back. Check with ${STATUS_COMMAND}.`;
   }
+}
+
+/** Turning on found port P already used in Tailscale Serve (S6d: the address is on 443). */
+export function portTakenText(servePort: number) {
+  return `Port ${servePort} is already used in Tailscale Serve. Nothing was changed.`;
 }
 
 /** B1 (S7, the hold) and B2 (release N), §7.5. */
@@ -144,9 +150,6 @@ export function tailscaleProblemLine(reason: string, started: boolean) {
  */
 export const RESTART_FOR_ADDRESS = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
 
-/** Check connection while the server is stopped: nothing is sent (S6c 6). */
-export const CHECK_STOPPED = "The server is stopped. Start it, then check.";
-
 /** "Tailscale connected, this Mac is studio-mac.": the first label of this Mac's Tailscale name. */
 export function statusLine(view: View | null) {
   if (!view) return "Tailscale can't be checked on this Mac.";
@@ -175,71 +178,71 @@ export function withCli(command: string, cli: string | null) {
   return cli ? command.replace(/^tailscale /, `"${cli}" `) : command;
 }
 
-export type ForwardingButton = { label: string; kind: "turn_on" | "turn_off" | "change"; offer: Offer; d14?: boolean };
+export type ForwardingButton = { label: string; kind: "turn_on" | "turn_off" | "change"; offer: Offer };
 
-export interface LineText {
+/** "Also forwarded" or the main mapping's code. */
+export type TabLineCode = ForwardingLine["code"] | "also";
+
+/** One line in the Tailscale tab for a forwarding state the switch doesn't show (S6e, decision 19.5). */
+export interface TabLine {
+  code: TabLineCode;
   text: string;
   style: "normal" | "warning" | "error";
-  buttons: ForwardingButton[];
-  /** Show the copy commands with the line (§7.1: Funnel, Services, unknown keys, other settings). */
-  commands: boolean;
+  /** A small link, only where the state needs an action the switch doesn't take. */
+  link: ForwardingButton | null;
 }
+
+/** The copy path can't read Tailscale, so it can't see whether a forwarding outlives the server. */
+export const COPY_PATH_FORWARDING_LINE = `Stopping the server doesn't turn off Tailscale forwarding. Check with ${STATUS_COMMAND}.`;
 
 /**
- * The §7.1 forwarding line for one view, in every state. `endpointOrigin`: the address the Endpoint
- * shows; a mapping at that address is shown by its port only, any other by its own origin.
+ * The tab's lines for one view on the verified path (S6e, decision 19.5): nothing in the normal
+ * states (the switch on with its forwarding, or off with none), one line for every other state.
  */
-export function forwardingLine(view: View | null, port: number, endpointOrigin: string | null = null): LineText {
-  if (!view || !view.available) {
-    return { text: `Stopping the server doesn't turn off Tailscale forwarding. Check with ${STATUS_COMMAND}.`, style: "normal", buttons: [], commands: true };
-  }
+export function forwardingLines(view: View | null, { port, tailscaleOn }: { port: number; tailscaleOn: boolean }): TabLine[] {
+  if (!view?.available) return [];
   const line: ForwardingLine = view.forwarding;
   const origin = lineOrigin(view, line.servePort);
-  const where = origin === endpointOrigin ? "" : `${origin} `;
-  const P = line.servePort;
   const n = line.targetPort;
   const offer = (action: Offer["action"]) => line.offers.find((entry) => entry.action === action);
-  const button = (label: string, kind: ForwardingButton["kind"], found: Offer | undefined, d14 = false): ForwardingButton[] => found ? [{ label, kind, offer: found, ...(d14 ? { d14 } : {}) }] : [];
-  const turnOff = button("Turn off forwarding", "turn_off", offer("turn_off"));
-  switch (line.code) {
-    case "off":
-      return { text: "Forwarding: off", style: "normal", buttons: button("Turn on forwarding", "turn_on", offer("turn_on")), commands: false };
-    case "on":
-      return { text: `Forwarding: on, ${where}to port ${n}`, style: "normal", buttons: turnOff, commands: false };
-    case "on_stopped":
-      return { text: "Forwarding is still on. Turn it off if you won't use the server for a while.", style: "normal", buttons: turnOff, commands: false };
-    case "on_listener":
-      return { text: `Something is listening on port ${n}, and Tailscale is set to forward to it.`, style: "error", buttons: turnOff, commands: false };
-    case "other_port":
-      return {
-        text: `Tailscale forwards ${origin} to port ${n} on this Mac. This server uses port ${port}. This forwarding may belong to another app.`,
-        style: "warning",
-        buttons: line.offers.length ? [{ label: "Change…", kind: "change", offer: line.offers[0] }] : [],
-        commands: false,
-      };
-    case "null_config":
-      return { text: "Tailscale returned no Serve settings.", style: "normal", buttons: button("Turn on forwarding", "turn_on", offer("turn_on"), true), commands: false };
-    case "funnel":
-      return { text: `Port ${P} has Funnel settings in Tailscale. Use the commands below.`, style: "normal", buttons: [], commands: true };
-    case "services":
-      return { text: "Tailscale Services are set up on this Mac. Use the commands below.", style: "normal", buttons: [], commands: true };
-    case "unknown_keys":
-      return { text: "The plugin couldn't confirm Tailscale's settings. Use the commands below.", style: "normal", buttons: [], commands: true };
-    case "foreground":
-      return { text: `Tailscale forwards port ${P} from a Terminal window running tailscale serve (not set by the plugin). Press Control-C in that Terminal window.`, style: "normal", buttons: [], commands: false };
-    case "other_settings":
-    default:
-      return { text: `Port ${P} has other Tailscale settings. The plugin doesn't change them. Check with ${STATUS_COMMAND}.`, style: "normal", buttons: [], commands: true };
-  }
-}
-
-/** "Also forwarded" lines (§7.1). */
-export function alsoForwardedLines(view: View | null, port: number) {
-  if (!view?.available) return [];
-  return view.alsoForwarded.map((entry) => ({
-    text: `Also forwarded: ${entry.origin} to port ${port}`,
-    button: entry.offer ? { label: "Turn off forwarding", kind: "turn_off" as const, offer: entry.offer } : null,
+  const link = (label: string, kind: ForwardingButton["kind"], found: Offer | undefined): ForwardingButton | null => found ? { label, kind, offer: found } : null;
+  const turnOff = link("Turn off", "turn_off", offer("turn_off"));
+  // The saved address is this Mac's name: its missing forwarding is this server's.
+  const mine = tailscaleOn && view.addressSet && view.addressMatches;
+  const main = ((): TabLine | null => {
+    const make = (text: string, style: TabLine["style"] = "warning", found: ForwardingButton | null = null): TabLine => ({ code: line.code, text, style, link: found });
+    switch (line.code) {
+      case "off":
+      case "null_config":
+        return mine && view.httpsReady ? make("Tailscale doesn't forward this address to the server.", "warning", link("Turn on", "turn_on", offer("turn_on"))) : null;
+      case "on":
+        return tailscaleOn ? null : make(`Tailscale still forwards ${origin} to this server.`, "warning", turnOff);
+      case "on_stopped":
+        return tailscaleOn ? make("Forwarding stays on while the server is stopped. To remove it, turn Tailscale off.") : make(`Tailscale still forwards ${origin} to port ${n}.`, "warning", turnOff);
+      case "on_listener":
+        return make(`Another app is listening on port ${n}, and Tailscale forwards ${origin} to it.`, "error", turnOff);
+      case "other_port":
+        return make(`Tailscale forwards ${origin} to port ${n}, not to this server's port ${port}.`, "warning", line.offers.length ? { label: "Change…", kind: "change", offer: line.offers[0] } : null);
+      case "funnel":
+        return make(`${origin} has Funnel settings in Tailscale, which the plugin doesn't change.`);
+      case "services":
+        return make("Tailscale Services are set up on this Mac, which the plugin doesn't change.");
+      case "unknown_keys":
+        return make("The plugin couldn't read Tailscale's Serve settings, so it doesn't change them.");
+      case "foreground":
+        return make(`A Terminal window running tailscale serve forwards ${origin}. To stop it, press Control-C there.`, "normal");
+      case "other_settings":
+      default:
+        return make(`Port ${line.servePort} has other Tailscale settings, which the plugin doesn't change.`);
+    }
+  })();
+  const also = view.alsoForwarded.map((entry): TabLine => ({
+    code: "also",
+    text: `Tailscale also forwards ${entry.origin} to this server.`,
+    style: "warning",
+    link: entry.offer ? { label: "Turn off", kind: "turn_off", offer: entry.offer } : null,
   }));
+  return [...(main ? [main] : []), ...also];
 }
 
 export const CONNECTION_HELP = {
@@ -249,8 +252,6 @@ export const CONNECTION_HELP = {
   pasteAddressStandalone: "Paste the https://….ts.net address it prints above, save, then start the server.",
   forwarding: "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off.",
   hostname: "For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.",
-  deviceAddresses: "Only for Tailscale. When off, Tailscale devices appear as this computer and can't be blocked one by one.",
-  signOutAll: "Every device signs in again.",
 };
 
 /**
@@ -299,45 +300,20 @@ export function endpointState({ state, route, url, externalOrigin, blocked }: { 
 }
 
 /**
- * Check connection when Tailscale offers no check for the running server (S6c 6): why, and only a
- * next step whose control is there (Hammer S6c 5). Nothing is sent; the panel has only read again.
+ * The automatic connection check's line (S6e, decision 19.4): only a failure shows, with its next
+ * step. Null when the check passed or there was nothing to check.
  */
-export function checkNotOfferedText(view: View | null, port: number) {
-  if (!view || !view.available) return statusLine(view);
-  if (!view.httpsReady) return HTTPS_OFF_LINE;
-  if (!view.addressSet || !view.addressMatches) return "The HTTPS address doesn't name this Mac. Use this address in Settings, Tailscale.";
-  const line = view.forwarding;
-  const has = (action: Offer["action"]) => line.offers.some((offer) => offer.action === action);
-  switch (line.code) {
-    case "off":
-    case "null_config":
-      return has("turn_on") ? "Forwarding isn't on for this server. Turn on forwarding, then check." : "Forwarding isn't on for this server.";
-    case "other_port":
-      return line.offers.length ? `Tailscale forwards this address to port ${line.targetPort}, not to this server's port ${port}. Use Change…, then check.` : `Tailscale forwards this address to port ${line.targetPort}, not to this server's port ${port}.`;
-    case "foreground":
-      return "This address is forwarded from a Terminal window, which the plugin can't check.";
-    case "on_listener":
-      return `Something else is listening on port ${line.targetPort}. Turn off forwarding, or stop that app.`;
-    case "funnel":
-    case "services":
-    case "unknown_keys":
-    case "other_settings":
-      return "Tailscale has other settings for this address, so the plugin can't check it. See Settings, Tailscale.";
-    default:
-      return checkCaption("not_offered");
-  }
-}
-
-/** §7.6: the result of Check connection. */
-export function checkCaption(outcome: CheckOutcome) {
+export function checkFailureText(outcome: CheckOutcome): string | null {
+  const failed = "Connection check failed:";
   switch (outcome) {
-    case "ok": return "This Mac reached this server at this address.";
-    case "no_answer": return "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.";
-    case "certificate": return "The address's certificate isn't ready yet. Try again in a minute.";
-    case "another_server": return "Another server answered at this address. Turn off the other forwarding, or use another port.";
-    case "address_mismatch": return "This address isn't the one saved in Settings, Tailscale. Use this address there.";
+    case "ok":
     case "not_offered":
-    default: return "Tailscale's settings changed. The line shows what Tailscale reports now.";
+      return null;
+    case "no_answer": return `${failed} no answer at this address. Check that Tailscale is running on this Mac.`;
+    case "certificate": return `${failed} the address's certificate isn't ready yet. Restart the server in a minute to check again.`;
+    case "another_server": return `${failed} another server answered at this address.`;
+    case "address_mismatch":
+    default: return `${failed} the server answered for another address. Restart the server.`;
   }
 }
 
@@ -359,13 +335,16 @@ export function startBlockedMessage(code: string, externalUrl = ""): { message: 
 export function allTexts(): string[] {
   const texts: string[] = [];
   const add = (spec: DialogSpec) => texts.push(spec.message, spec.detail, ...spec.buttons);
-  add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d5()); add(dialogs.d6());
-  add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d9(443)); add(dialogs.d11(41532, true));
-  add(dialogs.d12("https://a.ts.net", 41532)); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net"));
+  add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d6());
+  add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d11(41532, true));
+  add(dialogs.d12("https://a.ts.net")); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net"));
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(NOT_CONNECTED_LINE, tailscaleProblemLine("not_connected", true), tailscaleProblemLine("https_off", false), tailscaleProblemLine("unconfirmed", true), RESTART_FOR_ADDRESS, CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  texts.push(NOT_CONNECTED_LINE, tailscaleProblemLine("not_connected", true), tailscaleProblemLine("https_off", false), tailscaleProblemLine("unconfirmed", true), RESTART_FOR_ADDRESS, HTTPS_OFF_TEXT, COPY_PATH_FORWARDING_LINE, portTakenText(443), HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  for (const outcome of ["no_answer", "certificate", "another_server", "address_mismatch"] as const) texts.push(checkFailureText(outcome)!);
+  for (const kind of ["stale", "failed", "no_answer", "unknown_applied", "unexpected_after", "account_changed", "applied_unverified"] as const) texts.push(actFailureText({ kind } as ActResult, 41532)!);
+  for (const reason of ["https_off", "port_in_use", "port_unknown"] as const) texts.push(actFailureText({ kind: "refused", reason } as ActResult, 41532)!);
   texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

@@ -43,10 +43,8 @@ interface ServerStatusPanelProps {
   onServerPowerChange: (checked: boolean) => void;
   /** Design §7.6. Without it, the Endpoint shows `url` as before (the standalone panel). */
   endpoint?: EndpointView;
-  /** Check connection where §8.2 allows it, otherwise Open in browser (§7.1). */
+  /** The fix for a blocked start (§7.5), beside its message on the route line. */
   endpointAction?: { label: string; disabled?: boolean; onClick: () => void } | null;
-  /** The last Check connection result. */
-  endpointNote?: { text: string; isError: boolean } | null;
   /**
    * The one warning line (S6d 1): shown only when the user must act; null in normal states. Its
    * buttons are in Settings, Tailscale; `button` is for callers that keep one here.
@@ -87,7 +85,6 @@ export function ServerStatusPanel({
   onServerPowerChange,
   endpoint,
   endpointAction,
-  endpointNote,
   forwarding = null,
   banner,
   showBuiltInHttps = true,
@@ -128,7 +125,6 @@ export function ServerStatusPanel({
                 ) : null}
               </div>
             ) : null}
-            {endpointNote ? <p className={`m-0 text-[11.5px] leading-snug ${endpointNote.isError ? "text-[#b42318]" : "text-[#16803a]"}`} role="status" data-testid="checkResult">{endpointNote.text}</p> : null}
             {forwarding ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="statusForwarding" data-style={forwarding.style}>
                 <span className={`min-w-0 break-words text-[11.5px] ${{ normal: "text-[#3a3f47]", warning: "text-[#8a5a00]", error: "text-[#b42318]" }[forwarding.style]}`}>{forwarding.text}</span>

@@ -110,19 +110,17 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when forwarding is still on while the server is stopped; forwarding and **Check connection** are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when forwarding is still on while the server is stopped; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
-Settings are locked while the server is running. Stop the server to edit them. Forwarding, and the HTTPS address when Tailscale runs from a Terminal command, can be changed while it runs.
+Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch, and the HTTPS address when Tailscale runs from a Terminal command, can be changed while it runs.
 
 #### Connection
 
-Port, Hostname, Sign out all devices, and the built-in HTTPS certificate paths.
+Hostname, Port, and the built-in HTTPS certificate paths.
 
 ![](docs/server_panel_general.png)
-
-**Sign out all devices** ends every viewer session.
 
 Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → Connection**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
 
@@ -130,11 +128,11 @@ The saved hostname is explicitly allowed for sign-in and writes; the request Ori
 
 #### Tailscale
 
-Tailscale mode and its status, forwarding, Check connection, and device addresses.
+The Tailscale switch, its status, and a line for anything that needs your attention.
 
 ![](docs/server_panel_tailscale.png)
 
-Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. **Tailscale** and **Public Network** are exclusive. **Device addresses** shows each Tailscale device's own address in Activity.
+Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
 #### Access
 
@@ -142,7 +140,7 @@ Users and sign-in session settings.
 
 ![](docs/server_panel_access.png)
 
-Use this tab to choose which users can sign in to the viewer. To let other devices open the viewer, turn on **Tailscale** in Settings or **Public Network** in Server Status. User roles define the available actions:
+Use this tab to choose which users can sign in to the viewer. Changing a user's password signs out that user's devices, for example a lost phone. To let other devices open the viewer, turn on **Tailscale** in Settings or **Public Network** in Server Status. User roles define the available actions:
 
 - Viewer: browse and preview media
 - Editor: edit rating, tags, categories, notes (annotation), and source URL from the preview panel

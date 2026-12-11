@@ -7,7 +7,7 @@ const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, forwardedClientAddress, parseRequest } = require("./requestRoute.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { LEGACY_HTTPS_HOLD } = require("./legacyHttps.cjs");
-const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { createSessionEpochReader } = require("./sessionEpoch.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
@@ -431,6 +431,9 @@ function createViewerServer({
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
   // Valid here: the start check above refuses an invalid address.
   const external: { origin: string; authority: { host: string; port: number | null } } | null = externalUrlIsSet(externalUrl) ? normalizeExternalUrl(externalUrl) : null;
+  // A Tailscale name needs no switch (S6e, decision 19.7): its route is Tailscale Serve on this
+  // computer, which sends one X-Forwarded-For line. Any other address keeps the saved setting.
+  const forwardedFor = trustForwardedFor || Boolean(external && isTailscaleHost(external.authority.host));
   const sessionEpoch = createSessionEpochReader({ file: sessionEpochFile });
   // The external route signs and checks sessions only under a settings file's epoch, so Sign out
   // all devices and an address change always reach them. A viewer given no file refuses them there.
@@ -667,7 +670,7 @@ function createViewerServer({
       // The log, the block list and the sign-in lockout all use this address. A direct client is the
       // socket peer, already checked when it connected; X-Forwarded-For counts only on the external
       // route, whose peer is the Tailscale proxy on this computer (design §4.7).
-      const requestAddress = route === "external" && trustForwardedFor ? forwardedClientAddress(req, peer) : peer;
+      const requestAddress = route === "external" && forwardedFor ? forwardedClientAddress(req, peer) : peer;
       if (blockList.isBlocked(requestAddress)) {
         logBlocked(requestAddress, url.pathname);
         res.writeHead(403, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });

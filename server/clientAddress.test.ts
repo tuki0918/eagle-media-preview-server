@@ -19,6 +19,9 @@ const { runStandalone } = require(`${GENERATED}/standalone.cjs`);
 
 const EXTERNAL_HOST = "viewer.emps-test.ts.net";
 const EXTERNAL_ORIGIN = `https://${EXTERNAL_HOST}`;
+// A manual address that isn't a Tailscale name: only there does the saved switch decide (S6e).
+const MANUAL_HOST = "viewer.example.test";
+const MANUAL_ORIGIN = `https://${MANUAL_HOST}`;
 const PASSWORD = "correct horse";
 const SECRET = "client-address-test-secret-0123456789abcdef";
 const USERS = [
@@ -121,11 +124,11 @@ function raw(address: { host: string; port: number }, requestLine: string, lines
 }
 
 // What the Tailscale proxy sends: Host is the Tailscale address, then the X-Forwarded-For lines.
-function viaProxy(port: number, forwardedFor: string[], { path = "/api/auth/status", username = "", password = "" } = {}) {
+function viaProxy(port: number, forwardedFor: string[], { path = "/api/auth/status", username = "", password = "", host = EXTERNAL_HOST } = {}) {
   const address = { host: "127.0.0.1", port };
-  const headers = [`Host: ${EXTERNAL_HOST}`, ...forwardedFor.map((value) => `X-Forwarded-For: ${value}`)];
+  const headers = [`Host: ${host}`, ...forwardedFor.map((value) => `X-Forwarded-For: ${value}`)];
   if (!username) return raw(address, `GET ${path} HTTP/1.1`, headers);
-  return raw(address, "POST /api/auth/login HTTP/1.1", [...headers, `Origin: ${EXTERNAL_ORIGIN}`], JSON.stringify({ username, password }));
+  return raw(address, "POST /api/auth/login HTTP/1.1", [...headers, `Origin: https://${host}`], JSON.stringify({ username, password }));
 }
 
 const lastAuthAddress = (entries: Entry[]) => entries.filter((entry) => entry.type === "auth").at(-1)?.ip;
@@ -171,15 +174,24 @@ test("external route, switch on: the X-Forwarded-For cases decide the address in
   }
 });
 
-test("external route, switch off: every Tailscale visitor is 127.0.0.1", async () => {
-  const { entries, port, viewer } = await startViewer({ trustForwardedFor: false });
+test("external route, Tailscale name: the X-Forwarded-For cases decide the address with the switch off too", async () => {
+  const { entries, port } = await startViewer({ trustForwardedFor: false });
+  for (const [index, [name, values, expected]] of MATRIX.entries()) {
+    const reply = await viaProxy(port, values, { username: `nobody${index}`, password: "wrong" });
+    assert.equal(reply.status, 401, `${name}: ${reply.body}`);
+    assert.equal(lastAuthAddress(entries), expected, name);
+  }
+});
+
+test("external route, manual address, switch off: every visitor is 127.0.0.1", async () => {
+  const { entries, port, viewer } = await startViewer({ trustForwardedFor: false, externalUrl: MANUAL_ORIGIN });
   for (const [name, values] of MATRIX) {
-    await viaProxy(port, values, { username: "nobody", password: "wrong" });
+    await viaProxy(port, values, { username: "nobody", password: "wrong", host: MANUAL_HOST });
     assert.equal(lastAuthAddress(entries), "127.0.0.1", name);
   }
   // Nor can a forwarded address be blocked.
   viewer.setBlockedAddresses([{ address: "203.0.113.7" }]);
-  assert.equal((await viaProxy(port, ["203.0.113.7"])).status, 200);
+  assert.equal((await viaProxy(port, ["203.0.113.7"], { host: MANUAL_HOST })).status, 200);
 });
 
 test("local route: X-Forwarded-For is never read, with or without the Tailscale address", async () => {
@@ -229,14 +241,14 @@ test("external route, switch on: one forwarded client's failures don't lock out 
   assert.equal((await viaProxy(port, ["203.0.113.2:1"], { username: "admin", password: PASSWORD })).status, 429);
 });
 
-test("external route, switch off: every Tailscale visitor shares one lockout per username", async () => {
-  const { port } = await startViewer({ trustForwardedFor: false });
-  const attempt = (forwardedFor: string, password: string) => viaProxy(port, [forwardedFor], { username: "admin", password });
+test("external route, manual address, switch off: every visitor shares one lockout per username", async () => {
+  const { port } = await startViewer({ trustForwardedFor: false, externalUrl: MANUAL_ORIGIN });
+  const attempt = (forwardedFor: string, password: string) => viaProxy(port, [forwardedFor], { username: "admin", password, host: MANUAL_HOST });
   for (let index = 0; index < 4; index += 1) assert.equal((await attempt("203.0.113.1", "wrong")).status, 401);
   assert.equal((await attempt("203.0.113.1", "wrong")).status, 429);
   assert.equal((await attempt("203.0.113.2", PASSWORD)).status, 429);
   // Another username is not locked.
-  assert.equal((await viaProxy(port, ["203.0.113.2"], { username: "bob", password: PASSWORD })).status, 200);
+  assert.equal((await viaProxy(port, ["203.0.113.2"], { username: "bob", password: PASSWORD, host: MANUAL_HOST })).status, 200);
 });
 
 test("external route, switch on: the block list applies to the forwarded address, live", async () => {
