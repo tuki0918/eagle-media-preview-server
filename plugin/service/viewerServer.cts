@@ -1,16 +1,21 @@
 const { readFileSync } = require("fs");
 const { createServer: createHttpServer } = require("http");
 const { createServer: createHttpsServer } = require("https");
-const { isIP } = require("net");
 const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
+const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, forwardedClientAddress, parseRequest } = require("./requestRoute.cjs");
+const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { LEGACY_HTTPS_HOLD } = require("./legacyHttps.cjs");
+const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { createSessionEpochReader } = require("./sessionEpoch.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
 const { createEagleApiBackend } = require("./libraryBackend.cjs");
 const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs");
 const { createLibraryIndexManager, parseIndexSort } = require("./libraryIndex.cjs");
 const { readInternetShortcutUrl, servedMediaInfo, streamItemMedia } = require("./media.cjs");
 const { resolveDefaultPublicDir, securityHeaders, serveStatic } = require("./static.cjs");
+const { CONNECTION_CHECK_HEADER, CONNECTION_CHECK_PATH, createConnectionCheckRegistry } = require("./connectionCheck.cjs");
 const { MAX_UPLOAD_BYTES, UPLOAD_PATH, UPLOAD_REQUEST_TIMEOUT_MS, UPLOAD_SWEEP_INTERVAL_MS, UploadError, discardUpload, parseUploadRequest, receiveUpload, sweepUploads } = require("./upload.cjs");
 const {
   AUTH_SESSION_MAX_AGE_SECONDS,
@@ -31,11 +36,15 @@ const {
   pruneAuthSessions,
   resolveAuthUsers,
   sha256,
+  sessionRouteFor,
   signedAuthSessionToken,
 } = require("./auth.cjs");
 
 import type { IncomingMessage, RequestListener, ServerResponse } from "http";
 import type { Server as NetServer, Socket } from "net";
+import type { ListenerScheme, ParsedRequest, Route } from "./requestRoute.cjs";
+import type { SessionRoute } from "./auth.cjs";
+import type { EpochState } from "./sessionEpoch.cjs";
 
 interface AccessLogRecorder {
   record(entry: { event: string; ext?: string; fields?: string[]; ip: string; itemId?: string; libraryId?: string; method?: string; path?: string; size?: number; status?: number; type: "auth" | "browse" | "edit" | "view"; user?: string }): unknown;
@@ -45,8 +54,12 @@ interface AccessLogRecorder {
 interface ViewerServerOptions {
   accessLog?: AccessLogRecorder | null;
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
-  /** Believe X-Forwarded-For from a proxy on this machine. Off unless the admin confirms the proxy sets it. */
+  /** Read the device address from X-Forwarded-For on the Tailscale route only (design §4.7). Off by default. */
   trustForwardedFor?: boolean;
+  /** Refuse built-in HTTPS instead of serving it (S7, design §5). Defaults to the release's mode. */
+  legacyHttpsHold?: boolean;
+  /** How long a connection-check challenge stays valid (design §8.2). */
+  connectionCheckLifetimeMs?: number;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
   /** How long a sorted request waits for the index before answering with its progress. */
@@ -56,9 +69,22 @@ interface ViewerServerOptions {
   uploadMaxBytes?: number;
   uploadRequestTimeoutMs?: number;
   uploadSweepIntervalMs?: number;
+  /** Where uploads wait before Eagle imports them; the system temp folder by default. Tests give
+   *  each viewer its own, since every viewer sweeps the folder it uses. */
+  uploadDirectory?: string;
   /** How long a request other than an upload may take to send its body. */
   requestBodyTimeoutMs?: number;
   customDomain?: string;
+  /**
+   * The Tailscale HTTPS address as stored. When set (and accepted by the start check), requests from
+   * this computer to that address are served on the external route (design §4.2).
+   */
+  externalUrl?: string;
+  /**
+   * The settings file's `.epoch` (settingsLock.cts epochPathFor), read by content on token checks.
+   * Without one, the viewer keeps one fixed epoch for its life.
+   */
+  sessionEpochFile?: string;
   allowMetadataEditing?: boolean;
   authUsers?: AuthUser[];
   basicAuthUsername?: string;
@@ -113,6 +139,8 @@ interface JsonObject {
 
 const INVALID_LOGIN_MESSAGE = "Invalid username or password";
 const LOGIN_RATE_LIMIT_MESSAGE = "Too many failed login attempts. Try again later.";
+/** The session epoch (design §4.4) is missing or unreadable: no sign-in could be checked later. */
+const SETTINGS_UNREADABLE_MESSAGE = "Settings can't be read on this computer.";
 const RATING_WRITE_FORBIDDEN_MESSAGE = "Rating editing is not allowed for this viewer";
 const METADATA_WRITE_FORBIDDEN_MESSAGE = "Metadata editing is not allowed for this viewer";
 const UPLOAD_FORBIDDEN_MESSAGE = "Uploading is not allowed for this viewer";
@@ -248,6 +276,8 @@ interface LibraryAccessPolicy {
 type SortIndexManager = ReturnType<typeof createLibraryIndexManager>;
 
 interface ApiContext {
+  /** The page came through the Tailscale address (design §4.2): the upload screen says Wi-Fi is best (§4.11). */
+  viaTailscale?: boolean;
   /** Present only when the experimental sort is on. */
   sortIndexes: SortIndexManager | null;
   /**
@@ -263,6 +293,8 @@ interface ApiContext {
   /** Re-reads the open library from Eagle right before a write and throws if it changed. */
   confirmLibraryBeforeWrite: (res: ServerResponse) => Promise<void>;
   uploadMaxBytes: number;
+  /** Undefined means the system temp folder (see uploadDirectory in ViewerServerOptions). */
+  uploadDirectory?: string;
   getSession: () => LibraryBackend;
   libraryAccess: LibraryAccessPolicy;
   libraryId: (libraryPath: unknown) => string;
@@ -352,6 +384,7 @@ function createViewerServer({
   accessLog: requestedAccessLog = null,
   blockedAddresses = [],
   customDomain = "",
+  externalUrl = "",
   host = "0.0.0.0",
   allowMetadataEditing = false,
   authUsers = [],
@@ -365,15 +398,19 @@ function createViewerServer({
   httpsKeyPath = "",
   sessionMaxAgeSeconds = AUTH_SESSION_MAX_AGE_SECONDS,
   sessionSecret = "",
+  sessionEpochFile = "",
   sharedLibraries = null,
   libraryUserRules = [],
   trustForwardedFor = false,
+  legacyHttpsHold = LEGACY_HTTPS_HOLD,
+  connectionCheckLifetimeMs,
   experimentalSort = false,
   sortIndexWaitMs = SORT_INDEX_WAIT_MS,
   sortIndexStallMs = SORT_INDEX_STALL_MS,
   uploadMaxBytes = MAX_UPLOAD_BYTES,
   uploadRequestTimeoutMs = UPLOAD_REQUEST_TIMEOUT_MS,
   uploadSweepIntervalMs = UPLOAD_SWEEP_INTERVAL_MS,
+  uploadDirectory,
   requestBodyTimeoutMs = REQUEST_BODY_TIMEOUT_MS,
   backend,
   backends = [],
@@ -387,7 +424,20 @@ function createViewerServer({
   let lastError = "";
   let requestCount = 0;
   const resolvedAuthUsers = resolveAuthUsers({ allowMetadataEditing, authUsers, basicAuthUsername, passwordHash, viewerPassword });
+  // The start check again, on what this viewer was actually given (design §4.6). Callers check
+  // first; this keeps a refused combination from ever reaching a listener.
+  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0, legacyHttpsHold }));
+  if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
+  // Valid here: the start check above refuses an invalid address.
+  const external: { origin: string; authority: { host: string; port: number | null } } | null = externalUrlIsSet(externalUrl) ? normalizeExternalUrl(externalUrl) : null;
+  // A Tailscale name needs no switch (S6e, decision 19.7): its route is Tailscale Serve on this
+  // computer, which sends one X-Forwarded-For line. Any other address keeps the saved setting.
+  const forwardedFor = trustForwardedFor || Boolean(external && isTailscaleHost(external.authority.host));
+  const sessionEpoch = createSessionEpochReader({ file: sessionEpochFile });
+  // The external route signs and checks sessions only under a settings file's epoch, so Sign out
+  // all devices and an address change always reach them. A viewer given no file refuses them there.
+  const externalEpoch = sessionEpochFile ? sessionEpoch.current : (): EpochState => ({ status: "missing" });
   const resolvedSessionSecret = String(sessionSecret || "").trim() || randomBytes(32).toString("base64url");
   const authSessions = new Map<string, AuthSession>();
   const revokedAuthSessions = new Set<string>();
@@ -411,14 +461,16 @@ function createViewerServer({
   };
   const blockList = createAddressBlockList(blockedAddresses);
   // A blocked client usually retries in a loop, so each address is logged at most once a minute.
-  const blockedLoggedAt = new Map<string, number>();
+  const blockedLogDue = createLogCooldown(BLOCKED_LOG_INTERVAL_MS, LOGIN_FAILURE_MAX_ENTRIES);
   const logBlocked = (ip: string, path = "") => {
-    if (!accessLog) return;
-    const at = Date.now();
-    if (at - (blockedLoggedAt.get(ip) || 0) < BLOCKED_LOG_INTERVAL_MS) return;
-    if (blockedLoggedAt.size > LOGIN_FAILURE_MAX_ENTRIES) blockedLoggedAt.clear();
-    blockedLoggedAt.set(ip, at);
+    if (!accessLog || !blockedLogDue(ip)) return;
     accessLog.record({ type: "auth", event: "blocked", ip, path, status: 403 });
+  };
+  // The same for a request to an address this server doesn't serve, per client and Host.
+  const misdirectedLogDue = createLogCooldown(BLOCKED_LOG_INTERVAL_MS, LOGIN_FAILURE_MAX_ENTRIES);
+  const logMisdirected = (ip: string, host: string, path: string) => {
+    if (!accessLog || !misdirectedLogDue(`${ip}\u0000${host}`)) return;
+    accessLog.record({ type: "auth", event: "misdirected", ip, path, status: 421 });
   };
   // Per-library users need a signed-in user to check; without password protection they are not applied.
   const libraryAccess: LibraryAccessPolicy = createLibraryAccessPolicy(sharedLibraries, resolvedAuthUsers.length ? libraryUserRules : []);
@@ -588,16 +640,49 @@ function createViewerServer({
     if (!guard.stillOpen()) throw new HttpError(409, LIBRARY_CHANGED_MESSAGE, "LIBRARY_CHANGED");
   };
 
-  const server = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, async (req: IncomingMessage, res: ServerResponse) => {
+  // The connection check's one pending challenge (design §8.2): this viewer's memory only.
+  const connectionChecks = createConnectionCheckRegistry(connectionCheckLifetimeMs ? { lifetimeMs: connectionCheckLifetimeMs } : {});
+  const listenerScheme: ListenerScheme = httpsEnabled ? "https" : "http";
+  // Before anything else reads the request: only a well-formed request to an address this server
+  // serves gets further, whatever its method and whether or not it is signed in. Refused requests
+  // are answered here.
+  const admitRequest = (req: IncomingMessage, res: ServerResponse): (ParsedRequest & { peer: string; route: Route }) | null => {
+    const parsed = parseRequest(req, listenerScheme);
+    if (!parsed.ok) {
+      refuseRequest(res, parsed.status);
+      return null;
+    }
+    const peer = normalizeClientAddress(clientAddress(req));
+    const route = classifyRoute(parsed.request, { customDomain: trustedCustomDomain, external: external?.authority, listenerPort: boundPort, peer });
+    if (!route) {
+      logMisdirected(peer, parsed.request.authority.host, parsed.request.target.pathname);
+      refuseRequest(res, 421);
+      return null;
+    }
+    return { ...parsed.request, peer, route };
+  };
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      const url = new URL(req.url || "/", `${httpsEnabled ? "https" : "http"}://${req.headers.host}`);
+      const admitted = admitRequest(req, res);
+      if (!admitted) return;
+      const { authority, peer, route, target: url } = admitted;
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
-      // Direct clients are dropped when they connect; this also catches clients behind a local proxy.
-      const requestAddress = displayClientAddress(req, trustForwardedFor);
+      // The log, the block list and the sign-in lockout all use this address. A direct client is the
+      // socket peer, already checked when it connected; X-Forwarded-For counts only on the external
+      // route, whose peer is the Tailscale proxy on this computer (design §4.7).
+      const requestAddress = route === "external" && forwardedFor ? forwardedClientAddress(req, peer) : peer;
       if (blockList.isBlocked(requestAddress)) {
         logBlocked(requestAddress, url.pathname);
         res.writeHead(403, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ error: "Access from this address is blocked" }));
+        return;
+      }
+      // The connection check (design §8.2): only on the Tailscale route, before sign-in, and never
+      // logged with its header. 204 only for the pending challenge, once.
+      if (url.pathname === CONNECTION_CHECK_PATH) {
+        const accepted = route === "external" && req.method === "GET" && connectionChecks.accept(req.headers[CONNECTION_CHECK_HEADER]);
+        res.writeHead(accepted ? 204 : 404, { ...securityHeaders, "Cache-Control": "no-store", "Connection": "close" });
+        res.end();
         return;
       }
       // Stays on this computer, so it names the open library even when it isn't shared with this visitor.
@@ -615,10 +700,12 @@ function createViewerServer({
           // A sign-in never depends on its log entry.
         }
       };
-      const auth = { authSessions, clientAddress: requestAddress, loginFailures, recordAuth, revokedAuthSessions, secureCookies: httpsEnabled, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
+      const sessionRoute = sessionRouteFor(route, { externalOrigin: external?.origin, listenerScheme });
+      const auth = { authSessions, clientAddress: requestAddress, epoch: route === "external" ? externalEpoch : sessionEpoch.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
       // A refused upload must not make this server read the rest of a large body before moving on.
       if (url.pathname === UPLOAD_PATH) res.setHeader("Connection", "close");
-      if (!isTrustedUnsafeRequest(req, url, trustedCustomDomain)) {
+      // A write through the Tailscale address must come from a page on exactly that origin.
+      if (!isTrustedUnsafeRequest(req, route === "external" && external ? external : authority)) {
         sendJson(res, 403, { error: "Cross-origin writes are not allowed" });
         return;
       }
@@ -661,7 +748,9 @@ function createViewerServer({
           sortIndexStallMs,
           sortIndexWaitMs,
           libraryGeneration: () => libraryGeneration,
+          uploadDirectory,
           uploadMaxBytes,
+          viaTailscale: route === "external",
         });
         return;
       }
@@ -690,41 +779,52 @@ function createViewerServer({
       const code = error instanceof HttpError && error.code ? { code: error.code } : {};
       sendJson(res, status, { error: errorMessage(error) || "Internal server error", ...code });
     }
-  });
-  (server as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
+  };
   const openSockets = new Set<Socket>();
-  // The raw TCP socket is reported for both HTTP and HTTPS, so destroying it also ends TLS sessions.
-  server.on("connection", (socket: Socket) => {
-    const remote = socket.remoteAddress || "";
-    if (blockList.isBlocked(remote)) {
-      logBlocked(normalizeClientAddress(remote));
-      socket.destroy();
-      return;
-    }
-    openSockets.add(socket);
-    socket.once("close", () => openSockets.delete(socket));
-  });
+  // Built on the first start, so the certificate files are read only when the server starts.
+  let server: NetServer | null = null;
+  const buildServer = () => {
+    const built = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, handleRequest);
+    admitBeforeExpectations(built, {
+      admit: (req: IncomingMessage, res: ServerResponse) => Boolean(admitRequest(req, res)),
+      expectationFailed: (res: ServerResponse) => refuseRequest(res, 417),
+    });
+    (built as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
+    // The raw TCP socket is reported for both HTTP and HTTPS, so destroying it also ends TLS sessions.
+    built.on("connection", (socket: Socket) => {
+      const remote = socket.remoteAddress || "";
+      if (blockList.isBlocked(remote)) {
+        logBlocked(normalizeClientAddress(remote));
+        socket.destroy();
+        return;
+      }
+      openSockets.add(socket);
+      socket.once("close", () => openSockets.delete(socket));
+    });
+    return built;
+  };
 
   return {
     async start() {
       if (state === "running") return this.status();
       state = "starting";
-      void sweepUploads();
+      void sweepUploads({ directory: uploadDirectory });
       lastError = "";
       try {
+        const listening = server ??= buildServer();
         await new Promise<void>((resolveStart, rejectStart) => {
-          server.once("error", rejectStart);
-          server.listen(port, host, () => {
-            server.off("error", rejectStart);
+          listening.once("error", rejectStart);
+          listening.listen(port, host, () => {
+            listening.off("error", rejectStart);
             resolveStart();
           });
         });
-        serverInstance = server;
-        const address = server.address();
+        serverInstance = listening;
+        const address = listening.address();
         boundAddress = typeof address === "object" && address ? address.address : host;
         boundPort = typeof address === "object" && address ? address.port : port;
         state = "running";
-        uploadSweepTimer = setInterval(() => void sweepUploads(), uploadSweepIntervalMs);
+        uploadSweepTimer = setInterval(() => void sweepUploads({ directory: uploadDirectory }), uploadSweepIntervalMs);
         uploadSweepTimer.unref?.();
         void warmSortIndex();
         return this.status();
@@ -736,6 +836,7 @@ function createViewerServer({
     },
 
     async stop() {
+      connectionChecks.discard();
       sortWarmRun += 1;
       sortIndexes?.release();
       for (const session of sessions) if (session.sortIndexes && session.sortIndexes !== sortIndexes) session.sortIndexes.release();
@@ -798,6 +899,20 @@ function createViewerServer({
     async openLibraryId() {
       const library = await currentSession.libraryInfo();
       return libraryId(library?.path);
+    },
+
+    // One connection check (design §8.2). A new one, stop() or discardConnectionCheck() ends it.
+    beginConnectionCheck() {
+      return state === "running" ? connectionChecks.begin() : null;
+    },
+
+    discardConnectionCheck() {
+      connectionChecks.discard();
+    },
+
+    // The plugin has just written a new session epoch itself: read it now, not within the interval.
+    refreshSessionEpoch() {
+      sessionEpoch.refresh();
     },
 
     // Called when Eagle reports a library switch so no request is answered from stale library info,
@@ -878,21 +993,53 @@ function closeIdleSockets(server: NetServer) {
   (server as NetServer & { closeIdleConnections?: () => void }).closeIdleConnections?.();
 }
 
+const REFUSAL_MESSAGES = {
+  400: "Bad request",
+  417: "Expectation failed",
+  421: "This address isn't served here.",
+  431: "Too many request headers",
+};
+
+// Sent before sign-in, so it names nothing about this server or the library.
+function refuseRequest(res: ServerResponse, status: keyof typeof REFUSAL_MESSAGES) {
+  res.writeHead(status, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ error: REFUSAL_MESSAGES[status] }));
+}
+
+// Whether a repeating event is due to be logged again for this key: at most once per interval. When
+// the map is full, keys whose interval has passed make room; if none has, a new key isn't logged
+// until one does, so a key logged recently is never logged again early.
+function createLogCooldown(intervalMs: number, maxEntries: number) {
+  const loggedAt = new Map<string, number>();
+  return (key: string) => {
+    const at = Date.now();
+    const last = loggedAt.get(key);
+    if (last !== undefined && at - last < intervalMs) return false;
+    if (last === undefined && loggedAt.size >= maxEntries) {
+      for (const [entry, time] of loggedAt) if (at - time >= intervalMs) loggedAt.delete(entry);
+      if (loggedAt.size >= maxEntries) return false;
+    }
+    loggedAt.set(key, at);
+    return true;
+  };
+}
+
 function createProtocolServer({ httpsCertPath = "", httpsEnabled = false, httpsKeyPath = "" }: {
   httpsCertPath?: string;
   httpsEnabled?: boolean;
   httpsKeyPath?: string;
 }, handler: RequestListener): NetServer {
-  if (!httpsEnabled) return createHttpServer(handler);
+  if (!httpsEnabled) return applyHeaderLimits(createHttpServer({ maxHeaderSize: MAX_HEADER_BYTES }, handler));
   const keyPath = String(httpsKeyPath || "").trim();
   const certPath = String(httpsCertPath || "").trim();
   if (!keyPath || !certPath) {
     throw new Error("HTTPS requires both certificate and key paths");
   }
-  return createHttpsServer({
+  return applyHeaderLimits(createHttpsServer({
     cert: readFileSync(certPath),
     key: readFileSync(keyPath),
-  }, handler);
+    maxHeaderSize: MAX_HEADER_BYTES,
+  }, handler));
 }
 
 // Item metadata for Advanced Sort's index, from Eagle. An index belongs to one library, and Eagle
@@ -1121,7 +1268,7 @@ async function cachedItemTypes(
   return { complete: scan.complete && !scan.stopped, items: scan.items };
 }
 
-async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
+async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadDirectory, uploadMaxBytes, viaTailscale = false }: ApiContext & { auth: AuthContext }) {
   const session = getSession();
 
   if (url.pathname === "/api/connect") {
@@ -1129,7 +1276,7 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       sendMethodNotAllowed(res, ["POST"]);
       return;
     }
-    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null);
+    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null, viaTailscale);
     return;
   }
 
@@ -1362,8 +1509,8 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
     }
     const upload = parseUploadRequest(req, url, uploadMaxBytes);
     editedItems.set(res, { ext: upload.extension.slice(1), size: upload.size });
-    void sweepUploads();
-    const filePath = await receiveUpload(req, { extension: upload.extension });
+    void sweepUploads({ directory: uploadDirectory });
+    const filePath = await receiveUpload(req, { directory: uploadDirectory, extension: upload.extension });
     try {
       // A library switch during a long upload must not put the file in the other library.
       await confirmLibraryBeforeWrite(res);
@@ -1417,8 +1564,9 @@ interface AuthContext {
   /** The client as the log and block list see it, so a trusted proxy's clients are locked out one by one. */
   clientAddress?: string;
   loginFailures: Map<string, LoginFailure>;
+  epoch: () => EpochState;
   revokedAuthSessions: Set<string>;
-  secureCookies?: boolean;
+  sessionRoute: SessionRoute;
   sessionMaxAgeSeconds: number;
   /** Writes login and logout outcomes to the access log; never given the password. */
   recordAuth?: (event: "login_failure" | "login_locked" | "login_success" | "logout", username: string, status: number) => void;
@@ -1460,6 +1608,11 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       sendLoginRateLimited(res, activeLockSeconds);
       return true;
     }
+    // Checked before the password, so a sign-in that can't be kept tells nothing about it.
+    if (auth.epoch().status !== "ok") {
+      sendJson(res, 503, { error: SETTINGS_UNREADABLE_MESSAGE });
+      return true;
+    }
     const user = findPasswordUser(username, password, auth);
     if (!user) {
       const retryAfterSeconds = recordFailedLogin(auth.loginFailures, loginKey);
@@ -1481,11 +1634,15 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       username: user.username,
     };
     const token = signedAuthSessionToken(session, auth);
+    if (!token) {
+      sendJson(res, 503, { error: SETTINGS_UNREADABLE_MESSAGE });
+      return true;
+    }
     auth.authSessions.set(token, session);
     res.writeHead(200, {
       ...securityHeaders,
       "Content-Type": "application/json; charset=utf-8",
-      "Set-Cookie": loginAuthSessionCookies(token, auth.secureCookies, auth.sessionMaxAgeSeconds),
+      "Set-Cookie": loginAuthSessionCookies(token, auth.sessionRoute, auth.sessionMaxAgeSeconds),
     });
     res.end(JSON.stringify(authStatusResponse(auth, user, { authenticated: true })));
     return true;
@@ -1496,7 +1653,7 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
       sendMethodNotAllowed(res, ["POST"]);
       return true;
     }
-    const token = authSessionTokenFromRequest(req, auth.secureCookies);
+    const token = authSessionTokenFromRequest(req, auth.sessionRoute);
     const signedInUser = authenticatedUser(req, auth);
     if (signedInUser) auth.recordAuth?.("logout", signedInUser.username, 200);
     if (token) {
@@ -1506,7 +1663,7 @@ async function handleAuthRoutes(req: IncomingMessage, url: URL, res: ServerRespo
     res.writeHead(200, {
       ...securityHeaders,
       "Content-Type": "application/json; charset=utf-8",
-      "Set-Cookie": expiredAuthSessionCookies(auth.secureCookies),
+      "Set-Cookie": expiredAuthSessionCookies(auth.sessionRoute),
     });
     res.end(JSON.stringify(authStatusResponse(auth, null, { authenticated: !authRequired(auth) })));
     return true;
@@ -1618,31 +1775,6 @@ function logAccess(accessLog: AccessLogRecorder, req: IncomingMessage, res: Serv
   accessLog.record({ ...base, type: "browse", event: pathname.replace(/^\/api\//, "") || "api", path: pathname });
 }
 
-// Requests relayed by a proxy on this machine (a tunnel for the custom domain) carry the real
-// client in X-Forwarded-For. A proxy that forwards the header unchanged lets the client choose
-// every hop, so it is believed only when the admin turns it on, only from loopback, and only its
-// last hop: proxies that append put the peer they saw there.
-function displayClientAddress(req: IncomingMessage, trustForwardedFor: boolean) {
-  const remote = normalizeClientAddress(clientAddress(req));
-  if (!trustForwardedFor || !isLoopbackAddress(remote)) return remote;
-  const header = req.headers["x-forwarded-for"];
-  const hops = (Array.isArray(header) ? header.join(",") : String(header || "")).split(",").map((hop) => hop.trim()).filter(Boolean);
-  const forwarded = normalizeClientAddress(stripForwardedPort(hops.at(-1) || ""));
-  return isIP(forwarded) ? forwarded : remote;
-}
-
-// Some proxies append "203.0.113.5:51234" or "[2001:db8::1]:443"; a bare IPv6 address is left as is.
-function stripForwardedPort(hop: string) {
-  const bracketed = hop.match(/^\[([^\]]+)\](?::\d+)?$/);
-  if (bracketed) return bracketed[1];
-  const ipv4WithPort = hop.match(/^(\d+\.\d+\.\d+\.\d+):\d+$/);
-  return ipv4WithPort ? ipv4WithPort[1] : hop;
-}
-
-function isLoopbackAddress(address: string) {
-  return address === "::1" || address.startsWith("127.");
-}
-
 function safeDecode(value: string) {
   try {
     return decodeURIComponent(value);
@@ -1713,7 +1845,7 @@ function sendLoginRateLimited(res: ServerResponse, retryAfterSeconds: number) {
 }
 
 // The Eagle API connection is fixed server-side; viewer clients can only check it, never repoint it.
-async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null) {
+async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null, viaTailscale = false) {
   await readJson(req);
   try {
     const [app, library] = await Promise.all([
@@ -1736,6 +1868,7 @@ async function handleConnect(req: IncomingMessage, res: ServerResponse, session:
       // Nothing can be changed through this server, whatever the user's role (the standalone server).
       ...(session.write ? {} : { readOnly: true }),
       uploadMaxBytes,
+      ...(viaTailscale ? { viaTailscale: true } : {}),
       ...(checkSortIndex ? { features: { sort: true }, ...sortIndexField(library?.path ? checkSortIndex(String(library.path)) : null) } : {}),
     });
   } catch (error) {
@@ -1993,4 +2126,4 @@ async function readJson(req: IncomingMessage): Promise<JsonObject> {
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
-module.exports = { createViewerServer, resolveDefaultPublicDir, sha256 };
+module.exports = { createLogCooldown, createViewerServer, resolveDefaultPublicDir, sha256 };

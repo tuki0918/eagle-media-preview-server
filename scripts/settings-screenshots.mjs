@@ -3,7 +3,7 @@ import { capturePanel } from "./capture-panel.mjs";
 
 await capturePanel("scripts/settings-screenshots.entry.tsx", [
   ["general", "docs/server_panel_general.png"],
+  ["tailscale", "docs/server_panel_tailscale.png"],
   ["access", "docs/server_panel_access.png"],
   ["libraries", "docs/server_panel_libraries.png"],
-  ["security", "docs/server_panel_security.png"],
 ]);

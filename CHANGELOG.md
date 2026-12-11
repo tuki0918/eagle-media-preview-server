@@ -9,7 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in **Settings → Tailscale**; with the address empty, it fills in this Mac's Tailscale address. On macOS with the Tailscale app from Tailscale's website, the switch also sets up Tailscale Serve for the server after you confirm, and removes it when you turn it off, also while the server runs. The connection is checked from this Mac right after turning on and at each start, and only a failure is shown. Elsewhere, the panel shows the `tailscale serve` command to run in a Terminal window kept open while devices connect; the standalone CLI prints it for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
+- **Settings → Tailscale:** the Tailscale switch and its status, the HTTPS address where the name can't be read, one line for each forwarding state that needs attention, and the command.
+- Activity shows each Tailscale device's own address. For a Tailscale name this needs no setting.
+- Uploads through Tailscale show "Large files upload best on Wi-Fi.", and an upload that stops before the file was sent says so.
+
 - Editors and Admins can add, change, and clear an item's note (annotation) and source URL from the preview panel. URLs can be web links (`https://…`) or app links such as `eagle://item/…`; `javascript:`, `data:`, `file:`, and similar schemes are rejected. Saving an empty value clears the field. The list view shows the new value right away, and the access log records which fields were edited. `POST /api/items/:id/metadata` now accepts `annotation` and `url`.
+
+### Changed
+
+- **Public Network** is now **Same network**, and turns off when Tailscale is on. Its confirmation dialog now asks before the server listens without encryption.
+- The **Security** settings tab is merged into **General**. **Tailscale** is a new tab after **Libraries**.
+- Confirmation dialogs are titled **Media Preview Server**.
+- **Breaking:** `trustForwardedFor` now applies only to the Tailscale route (where a Tailscale name doesn't need it), and only to one `X-Forwarded-For` line holding one address. Tunnels and reverse proxies with their own host names are refused (`421`). A saved `trustForwardedFor: true` without a Tailscale address has no effect, and Activity says so once.
+- **Breaking:** everyone signs in again after this update. Sessions are tied to the address they signed in at. Update the plugin and the standalone CLI together.
+
+### Deprecated
+
+- **Built-in HTTPS** (your own certificate files) will be removed in the next version. The panel shows a notice with **Set up Tailscale**, which opens **Settings → Tailscale** and turns built-in HTTPS off only when you save the Tailscale address there, and **Close**. In the next version a server that still uses it won't start, and the notice also offers **Use without encryption…**. After moving to Tailscale, the viewer has a new address and QR code: add bookmarks and home-screen apps again, viewer preferences start fresh, and everyone signs in again. See [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 
 ## [0.8.2] - 2026-12-04
 
@@ -83,7 +100,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Added an Activity panel to the server window, with connected devices, activity over time, and recent events you can filter and search.
 - The server now keeps an access log of sign-ins, refused requests, item edits (which fields, not their values), content views, failed requests, server start and stop, and settings changes, with the client address, user, and library id. Successful browsing isn't kept. The log can be exported as CSV or JSON Lines.
 - Added a blocked address list (single addresses or CIDR ranges) to the Activity panel. Blocks apply immediately, even while the server is running; loopback addresses cannot be blocked.
-- When visitors connect through a tunnel on this computer (such as Cloudflare Tunnel or ngrok), the Activity panel shows this computer's IP instead of theirs. If your tunnel sends the visitor's IP, set `"trustForwardedFor": true` in `settings.json` to show it; see [how to set it up](docs/EAGLE_PLUGIN_SPEC.md#tunnels-and-reverse-proxies).
+- When visitors connect through a tunnel on this computer (such as Cloudflare Tunnel or ngrok), the Activity panel shows this computer's IP instead of theirs. If your tunnel sends the visitor's IP, set `"trustForwardedFor": true` in `settings.json` to show it; see [how to set it up](https://github.com/tuki0918/eagle-media-preview-server/blob/v0.8.2/docs/EAGLE_PLUGIN_SPEC.md#tunnels-and-reverse-proxies) (this was replaced by [Device addresses behind Tailscale](docs/EAGLE_PLUGIN_SPEC.md#device-addresses-behind-tailscale)).
 
 ## [0.6.3] - 2026-11-01
 

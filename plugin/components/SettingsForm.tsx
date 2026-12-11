@@ -9,6 +9,14 @@ interface SettingsFormProps {
   httpsEnabled: boolean;
   libraries: LibraryList | null;
   generalNote?: ReactNode;
+  /** General → Tailscale in the standalone panel: the address and the copy commands. */
+  tailscaleSection?: ReactNode;
+  /** The plugin's own Tailscale tab (S6c 1), the last tab (S6f). */
+  tailscaleTab?: ReactNode;
+  /** Built-in HTTPS is held (design §5): the fields are shown read-only. */
+  httpsHeld?: boolean;
+  /** The Built-in HTTPS section, only while it is on, has saved paths or is held (Jelly S6b 5). */
+  showBuiltInHttps?: boolean;
   libraryOptions?: ReactNode;
   standalone?: boolean;
   message: string;
@@ -87,6 +95,10 @@ export function SettingsForm({
   libraries,
   generalNote,
   libraryOptions,
+  tailscaleSection,
+  tailscaleTab,
+  httpsHeld = false,
+  showBuiltInHttps = true,
   standalone = false,
   message,
   messageIsError,
@@ -119,6 +131,7 @@ export function SettingsForm({
   onUpdateAuthUser,
   onUserPasswordDraftChange,
 }: SettingsFormProps) {
+  const networkNameDisabled = settingsInputDisabled || (!standalone && (settings.host || "127.0.0.1") !== "0.0.0.0");
   const libraryProtectionEnabled = Boolean(settings.libraryProtectionEnabled);
   // Checkboxes reflect the unsaved draft; the running server keeps the list it started with.
   const sharedLibraryPaths = new Set((settings.sharedLibraries || []).map((library) => library.path));
@@ -148,11 +161,11 @@ export function SettingsForm({
         <ChevronIcon className={`h-[14px] w-[14px] text-[#555c66] transition-transform ${settingsExpanded ? "rotate-180" : ""}`} />
       </button>
       <div id="settingsPanel" className="mt-4 grid gap-2.5" hidden={!settingsExpanded}>
-        <div className="grid grid-cols-4 rounded-full bg-[#f1f1f3] p-1" role="tablist" aria-label="Settings sections">
+        <div className={`grid ${tailscaleTab ? "grid-cols-4" : "grid-cols-3"} rounded-full bg-[#f1f1f3] p-1`} role="tablist" aria-label="Settings sections">
           <SettingsTabButton active={settingsTab === "general"} controls="generalSettingsPanel" id="generalSettingsTab" onClick={() => onSettingsTabChange("general")}>General</SettingsTabButton>
           <SettingsTabButton active={settingsTab === "access"} controls="accessSettingsPanel" id="accessSettingsTab" onClick={() => onSettingsTabChange("access")}>Access</SettingsTabButton>
           <SettingsTabButton active={settingsTab === "libraries"} controls="librariesSettingsPanel" id="librariesSettingsTab" onClick={() => onSettingsTabChange("libraries")}>Libraries</SettingsTabButton>
-          <SettingsTabButton active={settingsTab === "security"} controls="securitySettingsPanel" id="securitySettingsTab" onClick={() => onSettingsTabChange("security")}>Security</SettingsTabButton>
+          {tailscaleTab ? <SettingsTabButton active={settingsTab === "tailscale"} controls="tailscaleSettingsPanel" id="tailscaleSettingsTab" onClick={() => onSettingsTabChange("tailscale")}>Tailscale</SettingsTabButton> : null}
         </div>
 
         <div id="generalSettingsPanel" role="tabpanel" aria-labelledby="generalSettingsTab" hidden={settingsTab !== "general"}>
@@ -165,13 +178,14 @@ export function SettingsForm({
               autoCapitalize="none"
               autoComplete="off"
               spellCheck={false}
-              disabled={settingsInputDisabled}
+              disabled={networkNameDisabled}
+              // The example also while disabled (owner, S6f).
               placeholder="hostname.local"
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
             />
           </SettingRow>
-          <SettingRow label="Port" help={`The port the server listens on. Default: ${DEFAULT_PORT}.`}>
+          <SettingRow label="Port" help={`The port on this computer. Default: ${DEFAULT_PORT}.`}>
             <input
               className={`${settingInputClassName} w-24`}
               type="number"
@@ -183,7 +197,42 @@ export function SettingsForm({
               onChange={(event) => onPortChange(event.currentTarget.value)}
             />
           </SettingRow>
+          {tailscaleSection ? <SectionTitle>Tailscale</SectionTitle> : null}
+          {tailscaleSection}
+          {showBuiltInHttps ? (
+            <>
+          <SectionTitle>Built-in HTTPS (being removed)</SectionTitle>
+          <SettingRow label="TLS Cert" help={httpsHeld ? "Kept as it was. Built-in HTTPS was removed." : "PEM certificate file used when HTTPS is enabled."}>
+            <FilePathInput
+              chooseLabel="Choose certificate file"
+              disabled={settingsInputDisabled || httpsHeld}
+              inputLabel="TLS certificate path"
+              placeholder="/path/to/cert.pem"
+              value={settings.httpsCertPath || ""}
+              onChange={onHttpsCertPathChange}
+              onChoose={onChooseHttpsFile && !httpsHeld ? () => onChooseHttpsFile("cert") : undefined}
+            />
+          </SettingRow>
+          <SettingRow label="TLS Key" help={httpsHeld ? "Kept as it was. Built-in HTTPS was removed." : "PEM private key file used when HTTPS is enabled."}>
+            <FilePathInput
+              chooseLabel="Choose private key file"
+              disabled={settingsInputDisabled || httpsHeld}
+              inputLabel="TLS key path"
+              placeholder="/path/to/key.pem"
+              value={settings.httpsKeyPath || ""}
+              onChange={onHttpsKeyPathChange}
+              onChoose={onChooseHttpsFile && !httpsHeld ? () => onChooseHttpsFile("key") : undefined}
+            />
+          </SettingRow>
+            </>
+          ) : null}
         </div>
+
+        {tailscaleTab ? (
+          <div id="tailscaleSettingsPanel" role="tabpanel" aria-labelledby="tailscaleSettingsTab" hidden={settingsTab !== "tailscale"}>
+            {tailscaleTab}
+          </div>
+        ) : null}
 
         <div id="accessSettingsPanel" role="tabpanel" aria-labelledby="accessSettingsTab" hidden={settingsTab !== "access"}>
           <SettingRow label="Users" help={authEnabled ? "Viewer can browse. Editor can edit metadata. Editor + Upload can also upload files. Admin has all permissions." : "Saved users apply when password protection is enabled."}>
@@ -401,31 +450,6 @@ export function SettingsForm({
           </SettingRow>
         </div>
 
-        <div id="securitySettingsPanel" role="tabpanel" aria-labelledby="securitySettingsTab" hidden={settingsTab !== "security"}>
-          <SettingRow label="TLS Cert" help="PEM certificate file used when HTTPS is enabled.">
-            <FilePathInput
-              chooseLabel="Choose certificate file"
-              disabled={settingsInputDisabled}
-              inputLabel="TLS certificate path"
-              placeholder="/path/to/cert.pem"
-              value={settings.httpsCertPath || ""}
-              onChange={onHttpsCertPathChange}
-              onChoose={onChooseHttpsFile ? () => onChooseHttpsFile("cert") : undefined}
-            />
-          </SettingRow>
-          <SettingRow label="TLS Key" help="PEM private key file used when HTTPS is enabled.">
-            <FilePathInput
-              chooseLabel="Choose private key file"
-              disabled={settingsInputDisabled}
-              inputLabel="TLS key path"
-              placeholder="/path/to/key.pem"
-              value={settings.httpsKeyPath || ""}
-              onChange={onHttpsKeyPathChange}
-              onChoose={onChooseHttpsFile ? () => onChooseHttpsFile("key") : undefined}
-            />
-          </SettingRow>
-        </div>
-
         <div className="flex min-h-9 items-center justify-between gap-3 border-t border-[#efeff1] pt-3">
           <p className={`m-0 min-w-0 flex-1 items-start gap-1.5 px-0.5 text-[11px] leading-snug ${messageIsError ? "text-[#d92d20]" : "text-[#178c35]"} ${message ? "flex" : ""}`} aria-live="polite" hidden={!message}>
             {messageIsError && <AlertIcon className="h-3.5 w-3.5 shrink-0" />}
@@ -438,6 +462,10 @@ export function SettingsForm({
       </div>
     </form>
   );
+}
+
+function SectionTitle({ children }: { children: ReactNode }) {
+  return <h3 className="m-0 mt-3 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#7a7f88]">{children}</h3>;
 }
 
 function SettingsTabButton({ active, children, controls, id, onClick }: { active: boolean; children: ReactNode; controls: string; id: string; onClick: () => void }) {

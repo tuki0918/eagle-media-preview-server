@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, stat, truncate, writeFile, utimes, rm } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { createViewerServer, resolveDefaultPublicDir, sha256 } from "./viewerServer.js";
@@ -801,7 +801,7 @@ test("createViewerServer rejects cross-origin metadata writes before reaching Ea
   }
 });
 
-test("createViewerServer rejects unsafe requests from non-localhost hostnames even when Origin matches Host", async () => {
+test("createViewerServer refuses requests to a non-localhost hostname even when Origin matches Host", async () => {
   const calls: unknown[] = [];
   const viewer = createViewerServer({
     host: "127.0.0.1",
@@ -838,8 +838,9 @@ test("createViewerServer rejects unsafe requests from non-localhost hostnames ev
       body: { star: 4 },
     });
 
-    assert.equal(response.status, 403);
-    assert.deepEqual(response.body, { error: "Cross-origin writes are not allowed" });
+    // An address this server doesn't serve is refused before the Origin check (design §4.2).
+    assert.equal(response.status, 421);
+    assert.deepEqual(response.body, { error: "This address isn't served here." });
     assert.deepEqual(calls, []);
   } finally {
     await viewer.stop();
@@ -893,10 +894,21 @@ for (const httpsEnabled of [false, true]) {
       assert.equal(allowed.status, 200);
       assert.deepEqual(calls, [{ id: "ITEM123", star: 4 }]);
 
-      for (const deniedHeaders of [
+      for (const misdirectedHeaders of [
         { Host: `other.local:${port}`, Origin: `${protocol}://other.local:${port}` },
         { Host: `sub.dummy.local:${port}`, Origin: `${protocol}://sub.dummy.local:${port}` },
         { Host: `dummy.local.evil.example:${port}`, Origin: `${protocol}://dummy.local.evil.example:${port}` },
+      ]) {
+        for (const route of ["/api/auth/login", "/api/items/ITEM123/star"]) {
+          const misdirected = await request(`${endpoint}${route}`, {
+            method: "POST", headers: { ...misdirectedHeaders, Cookie },
+            body: { username: "editor", password: "secret", star: 1 },
+          });
+          assert.equal(misdirected.status, 421);
+          assert.deepEqual(misdirected.body, { error: "This address isn't served here." });
+        }
+      }
+      for (const deniedHeaders of [
         { Host: headers.Host, Origin: `${protocol}://other.local:${port}` },
         { Host: headers.Host, Origin: `${protocol}://dummy.local:${port + 1}` },
         { Host: headers.Host, Origin: `${httpsEnabled ? "http" : "https"}://dummy.local:${port}` },
@@ -935,7 +947,7 @@ test("custom domains require explicit configuration for login", async () => {
       method: "POST", body: { username: "eagle", password: "secret" },
       headers: { Host: `dummy.local:${port}`, Origin: `http://dummy.local:${port}` },
     });
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 421);
   } finally {
     await viewer.stop();
   }
@@ -1203,7 +1215,7 @@ test("createViewerServer logs out cookie sessions", async () => {
   }
 });
 
-test("createViewerServer locks out each client behind a trusted proxy on its own", async () => {
+test("a local proxy's logins are refused, so its X-Forwarded-For can't lock anyone out", async () => {
   const viewer = createViewerServer({
     host: "127.0.0.1",
     port: 0,
@@ -1218,10 +1230,16 @@ test("createViewerServer locks out each client behind a trusted proxy on its own
       headers: { "Content-Type": "application/json", Origin: origin, "X-Forwarded-For": forwardedFor },
       body: JSON.stringify({ username: "eagle", password }),
     });
-    for (let attempt = 0; attempt < 5; attempt += 1) await login("203.0.113.5", "wrong");
-    assert.equal((await login("203.0.113.5", "secret")).status, 429);
-    // Another client through the same tunnel is not locked out by the first one's failures.
-    assert.equal((await login("198.51.100.7", "secret")).status, 200);
+    // Proxy headers on a loopback request mean it isn't this computer's own browser (design §4.2).
+    // Per-client lockout behind a proxy comes back with the Tailscale route (S3/S4).
+    for (let attempt = 0; attempt < 5; attempt += 1) assert.equal((await login("203.0.113.5", "wrong")).status, 421);
+    assert.equal((await login("203.0.113.5", "secret")).status, 421);
+    const direct = await fetch(`${origin}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify({ username: "eagle", password: "secret" }),
+    });
+    assert.equal(direct.status, 200);
   } finally {
     await viewer.stop();
   }
@@ -1275,8 +1293,8 @@ test("createViewerServer rate-limits repeated failed logins by client and userna
       },
       body: JSON.stringify({ username: "eagle", password: "secret" }),
     });
-    assert.equal(spoofedClient.status, 429);
-    assert.deepEqual(await spoofedClient.json(), { error: "Too many failed login attempts. Try again later." });
+    // A forwarded address doesn't get around the lockout: the request isn't served at all.
+    assert.equal(spoofedClient.status, 421);
 
     const stillLocked = await fetch(`${origin}/api/auth/login`, {
       method: "POST",
@@ -4299,7 +4317,7 @@ test("createViewerServer logs the file type and size of a viewed original", asyn
   }
 });
 
-test("createViewerServer ignores X-Forwarded-For unless the admin trusts the local proxy", async () => {
+test("createViewerServer never takes a loopback request's address from X-Forwarded-For", async () => {
   for (const trustForwardedFor of [false, true]) {
     const entries: Array<Record<string, unknown>> = [];
     const viewer = createViewerServer({
@@ -4312,54 +4330,62 @@ test("createViewerServer ignores X-Forwarded-For unless the admin trusts the loc
     await viewer.start();
     try {
       const origin = `http://127.0.0.1:${viewer.status().port}`;
-      await fetch(`${origin}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: origin, "X-Forwarded-For": "192.168.1.50, 10.0.0.1" },
-        body: JSON.stringify({ username: "eagle", password: "wrong" }),
-      });
-      // When trusted, the local proxy's appended hop is used; earlier hops are whatever the client sent.
-      assert.equal(entries[0]?.ip, trustForwardedFor ? "10.0.0.1" : "127.0.0.1");
-      for (const [header, expected] of [["192.168.1.50:51234", "192.168.1.50"], ["[2001:db8::1]:443", "2001:db8::1"], ["2001:db8::2", "2001:db8::2"]]) {
-        await fetch(`${origin}/api/auth/login`, {
+      // Until the Tailscale route (S3/S4), a request with proxy headers is refused before sign-in
+      // and logged with its socket address, trusted or not.
+      for (const header of ["192.168.1.50, 10.0.0.1", "192.168.1.50:51234", "[2001:db8::1]:443", "2001:db8::2"]) {
+        const response = await fetch(`${origin}/api/auth/login`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: origin, "X-Forwarded-For": header },
           body: JSON.stringify({ username: "eagle", password: "wrong" }),
         });
-        // A port or brackets around the appended hop are stripped before the address is used.
-        assert.equal(entries.at(-1)?.ip, trustForwardedFor ? expected : "127.0.0.1");
+        assert.equal(response.status, 421);
       }
+      assert.deepEqual(entries.map((entry) => [entry.event, entry.ip]), [["misdirected", "127.0.0.1"]]);
     } finally {
       await viewer.stop();
     }
   }
 });
 
-test("createViewerServer refuses blocked addresses, including behind a local proxy, and applies changes live", async () => {
+const lanIpv4 = Object.values(networkInterfaces()).flat().find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address || "";
+
+// A device on the network: this computer's own LAN address, which the server sees as a LAN peer.
+// Before the Tailscale route (S3/S4), proxy headers on a loopback request get 421 instead, so the
+// block list is only reachable this way.
+test.skipIf(!lanIpv4)("createViewerServer refuses blocked addresses and applies changes live", async () => {
   const entries: Array<Record<string, unknown>> = [];
   const viewer = createViewerServer({
-    host: "127.0.0.1",
+    host: "0.0.0.0",
     port: 0,
     accessLog: { record: (entry: Record<string, unknown>) => entries.push(entry), touch() {} },
-    blockedAddresses: ["192.168.1.0/24"],
+    blockedAddresses: ["198.51.100.0/24"],
     trustForwardedFor: true,
   });
   await viewer.start();
+  const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
   try {
-    const origin = `http://127.0.0.1:${viewer.status().port}`;
-    const blocked = await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "192.168.1.50" } });
-    assert.equal(blocked.status, 403);
-    assert.deepEqual(await blocked.json(), { error: "Access from this address is blocked" });
-    await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "192.168.1.50" } });
-    assert.deepEqual(entries.map((entry) => [entry.event, entry.ip]), [["blocked", "192.168.1.50"]]);
-
-    // A spoofed first hop does not hide the address the proxy appended.
-    assert.equal((await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "10.0.0.9, 192.168.1.50" } })).status, 403);
-
-    assert.equal((await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "10.0.0.2" } })).status, 200);
-    viewer.setBlockedAddresses(["10.0.0.2"]);
-    assert.equal((await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "10.0.0.2" } })).status, 403);
-    assert.equal((await fetch(`${origin}/api/auth/status`, { headers: { "X-Forwarded-For": "192.168.1.50" } })).status, 200);
+    const port = viewer.status().port;
+    // 0 when the connection is dropped without an answer.
+    const get = (headers: Record<string, string> = {}) => new Promise<number>((resolve) => {
+      const request = httpRequest({ host: lanIpv4, port, path: "/api/auth/status", agent, headers }, (response) => {
+        response.resume();
+        response.once("end", () => resolve(response.statusCode || 0));
+      });
+      request.once("error", () => resolve(0));
+      request.end();
+    });
+    assert.equal(await get(), 200);
+    // A forwarded address from a LAN peer is never believed, so it can't put the peer on the list.
+    assert.equal(await get({ "X-Forwarded-For": "198.51.100.7" }), 200);
+    viewer.setBlockedAddresses([lanIpv4]);
+    // Open connections are dropped at once, and a new one when it connects (logged once a minute).
+    assert.equal(await get(), 0);
+    assert.equal(await get(), 0);
+    assert.deepEqual(entries.filter((entry) => entry.event === "blocked").map((entry) => entry.ip), [lanIpv4]);
+    viewer.setBlockedAddresses([]);
+    assert.equal(await get(), 200);
   } finally {
+    agent.destroy();
     await viewer.stop();
   }
 });
@@ -4563,9 +4589,10 @@ test("a request that stops sending its body is dropped, but a slow upload isn't"
 });
 
 test("uploads older than fifteen minutes are swept while the server runs, and not after it stops", async () => {
-  const directory = join(tmpdir(), "eagle-media-preview-server-uploads");
-  await mkdir(directory, { recursive: true });
-  const stamp = `sweep-test-${process.pid}-${Date.now()}`;
+  // Its own folder: every viewer sweeps the folder it uses, so in a full run a viewer started by
+  // another test file would remove the backdated files in a shared one.
+  const directory = await mkdtemp(join(tmpdir(), "emps-upload-sweep-"));
+  const stamp = "sweep-test";
   const addFile = async (name: string, ageMinutes: number) => {
     const filePath = join(directory, `${stamp}-${name}`);
     await writeFile(filePath, "x");
@@ -4574,7 +4601,7 @@ test("uploads older than fifteen minutes are swept while the server runs, and no
     return filePath;
   };
   const exists = (filePath: string) => stat(filePath).then(() => true, () => false);
-  const viewer = uploadViewer(async () => {}, { uploadSweepIntervalMs: 20 });
+  const viewer = uploadViewer(async () => {}, { uploadDirectory: directory, uploadSweepIntervalMs: 20 });
   await viewer.start();
   const recent = await addFile("recent", 14);
   const old = await addFile("old", 16);
@@ -4590,8 +4617,7 @@ test("uploads older than fifteen minutes are swept while the server runs, and no
     await rm(afterStop, { force: true });
   } finally {
     await viewer.stop();
-    await rm(recent, { force: true });
-    await rm(old, { force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

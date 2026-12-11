@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 
 const { accessLogCsv } = require("./accessLog.cjs");
 const { serveStatic, securityHeaders } = require("./static.cjs");
+const { SettingsBusyError } = require("./settingsLock.cjs");
+const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, hasProxyHeaders, tooManyHeaderLines } = require("./requestRoute.cjs");
 
 export const DEFAULT_PANEL_PORT = 41531;
 
@@ -30,6 +32,8 @@ export interface PanelServer {
   authEnabled: boolean;
   httpsEnabled: boolean;
   publicNetwork: boolean;
+  /** B2 before S7, B1 and the hold from S7 (design §5, §7.5). */
+  legacyHttps?: { value: unknown; held: boolean; notice: "removal_warning" | "removed" | null };
   libraries: Array<{ name: string; status: string }>;
   /** Advanced Sort progress by library; omitted while sort is off or the viewer is stopped. */
   sortIndexes?: PanelLibrarySortIndex[];
@@ -57,6 +61,8 @@ interface PanelControls {
   clearLog(): Promise<void>;
   exportLog(): unknown[];
   getSettings(): Promise<PanelSettings>;
+  /** The legacy banner's actions (design §5): `{ action: "tailscale", externalUrl }`, `{ action: "http" }` or `{ action: "dismiss" }`. */
+  legacyHttpsAction(payload: Record<string, unknown>): Promise<PanelSnapshot>;
   saveSettings(payload: Record<string, unknown>, switchOnly: boolean): Promise<PanelSettings>;
   setBlockedAddress(address: unknown, blocked: boolean): Promise<void>;
   setPower(index: number, enabled: boolean): Promise<void>;
@@ -129,9 +135,26 @@ export async function startStandalonePanel(controls: PanelControls, {
     res.end(JSON.stringify(body));
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
+  // Answers a refused request itself.
+  function admit(req: IncomingMessage, res: ServerResponse) {
     for (const [name, value] of Object.entries(securityHeaders)) res.setHeader(name, value as string);
     res.setHeader("Cache-Control", "no-store");
+    if (tooManyHeaderLines(req)) {
+      res.setHeader("Connection", "close");
+      json(res, 431, { error: "Too many request headers" });
+      return false;
+    }
+    // The panel is never put behind a proxy: only the viewer port is (design §4.10). A request a
+    // proxy relayed is refused even with the right Host, Origin and token.
+    if (hasProxyHeaders(req)) {
+      json(res, 403, { error: "The management panel can't be opened through a proxy. Open the 127.0.0.1 URL printed by the CLI on this computer." });
+      return false;
+    }
+    return true;
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    if (!admit(req, res)) return;
     if (req.headers.host !== authority) {
       return json(res, 403, { error: "Open the 127.0.0.1 management panel URL printed by the CLI." });
     }
@@ -172,6 +195,7 @@ export async function startStandalonePanel(controls: PanelControls, {
         await controls.setBlockedAddress(address, path.endsWith("/block"));
         return json(res, 200, controls.snapshot());
       }
+      if (path === "/api/settings/legacy-https") return json(res, 200, await controls.legacyHttpsAction(await readPayload(req)));
       if (path === "/api/activity/clear") {
         await controls.clearLog();
         return json(res, 200, {});
@@ -185,12 +209,12 @@ export async function startStandalonePanel(controls: PanelControls, {
     return json(res, 404, { error: "Not found" });
   }
 
-  const server = createServer((req, res) => {
+  const server = applyHeaderLimits(createServer({ maxHeaderSize: MAX_HEADER_BYTES }, (req, res) => {
     void handle(req, res).catch((error: unknown) => {
       if (res.headersSent) res.destroy();
       else {
         const status = error instanceof PanelRequestError ? error.status
-          : error instanceof SettingsConflictError ? 409
+          : error instanceof SettingsConflictError || error instanceof SettingsBusyError ? 409
           : error instanceof SettingsValidationError ? 400
           : 500;
         json(res, status, {
@@ -199,6 +223,13 @@ export async function startStandalonePanel(controls: PanelControls, {
         });
       }
     });
+  }));
+  admitBeforeExpectations(server, {
+    admit,
+    expectationFailed: (res: ServerResponse) => {
+      res.setHeader("Connection", "close");
+      json(res, 417, { error: "Expectation failed" });
+    },
   });
   try {
     await new Promise<void>((resolveListen, rejectListen) => {

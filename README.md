@@ -37,8 +37,9 @@ Optional:
 
 - Auto start: start the server automatically when Eagle launches.
 - Password protection: require a username and password to access the viewer.
-- Public Network: allow access from other devices on the network.
-- HTTPS: use TLS when certificate paths are set.
+- Tailscale: encrypted access from your own devices, at home or away. See [Opening your library on your other devices](docs/remote-access.md).
+- Public Network: allow access from other devices on the network, without encryption.
+- Built-in HTTPS (being removed in the next version): use TLS when certificate paths are set.
 - Multiple users with Viewer, Editor, Editor + Upload, and Admin roles.
 - Library protection: share only the Eagle libraries you select.
 
@@ -109,21 +110,21 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The quick toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **HTTPS**.
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when another app uses the forwarded port; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
-Settings are locked while the server is running. Stop the server to edit them.
+Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch, and the HTTPS address when Tailscale runs from a Terminal command, can be changed while it runs.
 
 #### General
 
-Hostname and port.
+Hostname, Port, and the built-in HTTPS certificate paths.
 
 ![](docs/server_panel_general.png)
 
-Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the hostname under **Settings → General**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
+Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → General**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
 
-The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and enable **Public Network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
+The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Public Network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
 
 #### Access
 
@@ -131,7 +132,7 @@ Users and sign-in session settings.
 
 ![](docs/server_panel_access.png)
 
-Use this tab to choose which users can sign in to the viewer. To let other devices on the LAN open the viewer, turn on **Public Network** in Server Status. User roles define the available actions:
+Use this tab to choose which users can sign in to the viewer. Changing a user's password signs out that user's devices, for example a lost phone. To let other devices open the viewer, turn on **Tailscale** in Settings or **Public Network** in Server Status. User roles define the available actions:
 
 - Viewer: browse and preview media
 - Editor: edit rating, tags, categories, notes (annotation), and source URL from the preview panel
@@ -165,11 +166,17 @@ Like other settings, these are locked while the server is running and take effec
 
 Eagle's API doesn't support sorting items, so when the server starts it scans every item of the library open in Eagle into memory, in the background. It asks Eagle for the items 1,000 at a time, twice a second, so Eagle stays responsive: about 2.5 minutes for 300,000 items. Item files are opened only for items Eagle leaves out (those in the trash), so the scan hardly touches the disk or a NAS (on Windows, it doesn't keep Microsoft Defender busy either). Meanwhile the viewer can be used as usual; only the Sort menu is disabled ("Preparing sort…") until the scan is done, and the plugin panel shows its progress under Server Status. To avoid the scan, leave Advanced Sort off. Sorts are then quick, and changes made in Eagle show up within a few seconds. The memory is kept while the server runs, and given back when Eagle opens another library (which is then scanned) or when the server stops. The library itself is never changed. While a sort is on, search text matches item names only.
 
-#### Security
+#### Tailscale
 
-HTTPS/TLS settings.
+The Tailscale switch, its status, and a line for anything that needs your attention.
 
-![](docs/server_panel_security.png)
+![](docs/server_panel_tailscale.png)
+
+Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
+
+#### Built-in HTTPS (being removed)
+
+The certificate paths are under **Settings → General → Built-in HTTPS (being removed)**. Built-in HTTPS will be removed in the next version; [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https) explains the move.
 
 HTTPS protects the login password and session cookie on the network. For local/LAN use, `mkcert` is the recommended way to create a trusted development certificate.
 
@@ -265,6 +272,9 @@ npm run standalone -- --library ~/Pictures/Photos.library --library /Volumes/nas
 > - Run the same command in Command Prompt (cmd).
 > - Skip npm: `node bin/eagle-media-server.cjs -f`
 
+> [!NOTE]
+> **Linux:** run only one standalone server (one management panel) at a time for a settings file. On macOS and Windows, two windows that save the settings at the same moment take turns. On Linux they don't, and one of the two changes can be lost.
+
 For options, `standalone.json`, and the access log, see [Standalone server in DEVELOPMENT.md](docs/DEVELOPMENT.md#standalone-server-experimental). For how it works, see [the design doc](docs/design/standalone-server.md).
 
 </details>
@@ -276,6 +286,18 @@ See [EAGLE_PLUGIN_SPEC.md](docs/EAGLE_PLUGIN_SPEC.md) for plugin behavior, setti
 See [DEVELOPMENT.md](docs/DEVELOPMENT.md) for requirements, development, build, and verification.
 
 See [store_description.md](docs/promo/store_description.md) for the Eagle plugin store listing text.
+
+### Writing the panel's text
+
+These rules apply to the panel, the viewer, the guides, and this README. The Tailscale texts live in `plugin/remoteAccess.ts`.
+
+- Plain English, in short sentences. Say what the user can do next.
+- Don't name other products that are only used as a reference or a comparison.
+- Don't use middle dots as separators. Use commas or separate lines.
+- Confirmations use Eagle's own dialogs, titled with the plugin's name (**Media Preview Server**).
+- No keyboard shortcut hints in buttons or labels.
+- Don't repeat in the panel what is already visible there.
+- Claims about Tailscale's plans and rules go in [the guide](docs/remote-access.md), as links to Tailscale's pages and short neutral lines.
 
 ## Future Plans
 

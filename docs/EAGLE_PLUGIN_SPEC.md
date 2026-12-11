@@ -52,44 +52,35 @@ Defaults and how to change them:
 
 | Setting | Default | Changed by |
 | --- | --- | --- |
-| Viewer server host | `127.0.0.1` | **Public Network** toggle: on listens on `0.0.0.0`, off on `127.0.0.1` |
+| Viewer server host | `127.0.0.1` | **Public Network** toggle: on listens on `0.0.0.0`, off on `127.0.0.1`. **Tailscale** keeps `127.0.0.1` |
 | Viewer server port | `41532` | **Settings → General → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
-| HTTPS | disabled | **HTTPS** toggle, with TLS paths under **Settings → Security** |
+| Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → General** |
+| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle. Where the plugin can read Tailscale, each server start reads this Mac's name and saves `https://<name>` (port 443) here, so the file records the address in use; elsewhere the **HTTPS address** field (see [docs/remote-access.md](remote-access.md)) |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
-| Trust `X-Forwarded-For` from this computer | disabled | Not in the panel; set `"trustForwardedFor": true` in `settings.json` while the server is stopped (see [Tunnels and reverse proxies](#tunnels-and-reverse-proxies)) |
+| Device addresses (`trustForwardedFor`) | disabled | Not in the panel: always on for a Tailscale name; `trustForwardedFor` in `settings.json` for another address (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
 | Upload size limit per file | 2048 MB | Not in the panel; `uploadMaxSizeMB` in `settings.json` while the server is stopped |
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status stay available while it runs, and a change to Password, Public Network, or HTTPS restarts the running server.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Public Network, or Built-in HTTPS restarts the running server. The links on the forwarding lines (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
 
-### Tunnels and reverse proxies
+### Device addresses behind Tailscale
 
-The server identifies each visitor by the address of the connection it receives. A tunnel or reverse proxy running on the same computer as Eagle, such as Cloudflare Tunnel, ngrok, or nginx, opens that connection itself, so everyone who comes in through it appears as this computer (`127.0.0.1`). In **Activity**, those visitors share one Devices row, cannot be blocked one by one, and share the lockout after repeated failed sign-ins. Devices that connect directly over the LAN are shown and blocked by their own address.
+The server identifies each visitor by the address of the connection it receives. Tailscale Serve runs on this computer and opens that connection itself, so everyone who comes in through it appears as this computer (`127.0.0.1`). In **Activity**, those visitors share one Devices row, cannot be blocked one by one, and share the sign-in lockout per user name. Devices on the same network are shown and blocked by their own address.
 
-This is deliberate. A tunnel passes the visitor's address in the `X-Forwarded-For` header, but if the tunnel forwards that header exactly as the visitor sent it, a visitor can make up any address, get around a block, or appear as someone else in the log. The plugin cannot tell which kind of tunnel it is behind, so it ignores the header.
+For a Tailscale address (a `*.ts.net` name), the server reads the device's address from the `X-Forwarded-For` header that Tailscale Serve sets. For any other address, it does so only with `trustForwardedFor: true` in `settings.json`, which the panel doesn't show. In both cases:
 
-If your tunnel adds the visitor's address to `X-Forwarded-For` itself, by appending it or replacing the header, you can have the server use it. There is no switch in the panel for this:
+- only for requests on the Tailscale route: from this computer, for the configured Tailscale address (`externalUrl`);
+- only when the request has exactly one `X-Forwarded-For` line holding one IP address, without a port. Anything else falls back to this computer.
 
-1. Stop the server.
-2. Open `~/.eagle-media-preview-server/settings.json` and set `"trustForwardedFor": true`.
-3. Start the server. To turn it off again, set the value to `false`, or remove it, and restart.
+That address is then used for the Activity log, blocked addresses, and the sign-in lockout.
 
-When it is on, the server uses the last address in `X-Forwarded-For`, and only for requests that come from this computer. That address is used for the Activity log, blocked addresses, and the sign-in lockout.
+This works with a front end that replaces the header with the one address it saw, as Tailscale Serve does. A front end that adds its address to a header the device sent produces a list, which is never believed: everyone coming through it appears as this computer.
 
-To check your tunnel after turning it on:
-
-1. Open the viewer through the tunnel from a device on another network, such as a phone on mobile data. **Activity → Devices** should show that device's public address, not `127.0.0.1`.
-2. Send a request with a made-up address through the tunnel. `/api/auth/status` answers without signing in, so this works with password protection on:
-
-   ```bash
-   curl -s -o /dev/null -w "%{http_code}\n" -H "X-Forwarded-For: 203.0.113.99" https://your-tunnel.example.com/api/auth/status
-   ```
-
-   Make sure it prints `200`. With any other code, such as `403` when the address is blocked, this check cannot tell you anything. Then press **Refresh** in **Activity**. **Devices** should show your real public address, not `203.0.113.99`. If `203.0.113.99` appears, the tunnel passes the header through unchanged: set the value back to `false`.
+Other tunnels and reverse proxies on this computer are not supported. They use their own host names, which the server refuses (`421`), and a request from this computer that carries a forwarding header is not treated as the computer's own browser. A `"trustForwardedFor": true` saved by an older version without a Tailscale address has no effect, and Activity shows "Device addresses are now read only for Tailscale connections." once.
 
 ### Access log
 
@@ -162,7 +153,7 @@ Build output is created under `dist`:
 - Show the current server state
 - Start and stop the server
 - Toggle auto-start
-- Toggle Public Network access
+- Toggle Tailscale or Public Network access (exclusive), and Tailscale forwarding on this Mac
 - Configure the port
 - Configure Password protection
 - Configure multiple users with Viewer, Editor, and Admin roles
@@ -186,12 +177,14 @@ Build output is created under `dist`:
 - `Options`
   - Auto start
   - Password protection
-  - HTTPS
+  - Tailscale: the switch turns the forwarding on and off, and the connection is checked at each start
   - Public Network
+  - Built-in HTTPS (being removed)
 - `Settings`
   - Collapsible settings panel
+  - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
   - Port
-  - Hostname (optional hostname for access URLs, QR, and trusted same-origin writes)
+  - Tailscale HTTPS address
   - TLS certificate path
   - TLS key path
   - Users
@@ -239,7 +232,7 @@ A `sharedLibraries` entry with `access: "selected"` can be opened only by the us
 
 `blockedAddresses` holds single addresses or CIDR ranges, managed from **Activity → Blocked addresses**; changes apply to the running server without a restart. Entries that overlap loopback (`127.0.0.0/8`, `::1`) are rejected.
 
-`trustForwardedFor` defaults to `false` and is not shown in the panel; see [Tunnels and reverse proxies](#tunnels-and-reverse-proxies).
+`trustForwardedFor` defaults to `false` and isn't shown in the panel. A Tailscale address doesn't need it; see [Device addresses behind Tailscale](#device-addresses-behind-tailscale). `externalUrl` holds the Tailscale address, `https://<name>.ts.net` with an optional port; see [docs/remote-access.md](remote-access.md).
 
 `uploadMaxSizeMB` (a whole number, default `2048`, which is 2 GB) and `uploadTimeoutMinutes` (default `60`, up to 1440) are not shown in the panel either. A value that can't be read falls back to its default, and a timeout above its maximum is lowered to the maximum. `uploadTimeoutMinutes` is the time allowed to receive any whole request, so raise it along with a larger size limit: the default covers 2 GB at about 0.6 MB/s.
 
@@ -538,8 +531,8 @@ Main status fields:
 ### First-time setup
 
 1. Open the server management window in Eagle
-2. Enable `Public Network`
-3. If needed, add Viewer, Editor, or Admin users and enable `Password protection`
+2. Turn on `Tailscale` (see [docs/remote-access.md](remote-access.md)) or `Public Network`
+3. Add Viewer, Editor, or Admin users and enable `Password protection` (required for Tailscale)
 4. Confirm the Port setting
 5. Start the server with the power toggle
 6. Open the Endpoint URL or scan the QR code from a phone
@@ -608,7 +601,7 @@ npm run screenshot:activity
 npm run screenshot:frame -- <screenshot> docs/screenshot.png
 ```
 
-`npm run screenshot:settings` builds, then captures the General, Access, Libraries, and Security tabs into `docs/server_panel_general.png`, `docs/server_panel_access.png`, `docs/server_panel_libraries.png`, and `docs/server_panel_security.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the real plugin window and is still taken by hand. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
+`npm run screenshot:settings` builds, then captures the General, Access, Libraries, and Tailscale tabs into `docs/server_panel_general.png`, `docs/server_panel_tailscale.png`, `docs/server_panel_access.png`, and `docs/server_panel_libraries.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the plugin window and is not produced by these scripts. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
 
 `npm run screenshot:frame` places a landscape iPad Pro 13" screenshot (4:3, such as 2752x2064 from the device or the simulator) inside the iPad bezel and writes a transparent PNG. It needs macOS with Xcode, because the bezel comes from `/Library/Developer/DeviceKit/Chrome/tablet5.devicechrome`. Screenshots with another aspect ratio are refused.
 

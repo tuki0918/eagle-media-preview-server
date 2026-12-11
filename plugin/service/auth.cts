@@ -1,7 +1,7 @@
 const { createHash, createHmac, pbkdf2Sync, timingSafeEqual } = require("crypto");
-const { isIP } = require("net");
 
 import type { IncomingHttpHeaders, IncomingMessage } from "http";
+import type { EpochState } from "./sessionEpoch.cjs";
 
 type UserRole = "admin" | "editor" | "viewer";
 
@@ -20,10 +20,25 @@ interface AuthSession {
   username: string;
 }
 
+/**
+ * Where a session lives, by the route a request came in on (design §4.4). Each route reads only its
+ * own cookie and accepts only tokens signed for its own audience: no fallback between them.
+ */
+interface SessionRoute {
+  /** Signed into the token as `a`: "direct-http", "direct-https" or the Tailscale origin. */
+  audience: string;
+  cookieName: string;
+  secure: boolean;
+  /** The other direct cookie on the same host, cleared on sign-in and sign-out (an old login's). */
+  clears?: { name: string; secure: boolean };
+}
+
 interface AuthContext {
   authSessions: Map<string, AuthSession>;
+  /** The session epoch every token carries as `g`; any state but "ok" refuses every token. */
+  epoch: () => EpochState;
   revokedAuthSessions: Set<string>;
-  secureCookies?: boolean;
+  sessionRoute: SessionRoute;
   sessionMaxAgeSeconds?: number;
   sessionSecret: string;
   users: AuthUser[];
@@ -51,11 +66,12 @@ function isAuthorized(req: AuthenticatedRequest, auth: AuthContext) {
   return Boolean(authenticatedUser(req, auth));
 }
 
-function isTrustedUnsafeRequest(req: IncomingMessage, requestUrl: URL, customDomain = "") {
+// The request's route already limits which hosts are served (requestRoute.cts), so a write only has
+// to come from a page on that same origin.
+function isTrustedUnsafeRequest(req: IncomingMessage, authority: { origin: string }) {
   if (!isUnsafeMethod(req.method)) return true;
-  const expectedOrigin = `${requestUrl.protocol}//${requestUrl.host}`;
   const origin = headerValue(req.headers.origin);
-  return Boolean(origin) && origin === expectedOrigin && isTrustedOriginHost(requestUrl.hostname, customDomain);
+  return Boolean(origin) && origin === authority.origin;
 }
 
 function isUnsafeMethod(method: string | undefined) {
@@ -64,11 +80,6 @@ function isUnsafeMethod(method: string | undefined) {
 
 function headerValue(value: IncomingHttpHeaders[string]) {
   return Array.isArray(value) ? value[0] : String(value || "");
-}
-
-function isTrustedOriginHost(hostname: string, customDomain: string) {
-  const normalized = hostname.toLowerCase();
-  return normalized === "localhost" || isIP(normalized) !== 0 || Boolean(customDomain && normalized === customDomain);
 }
 
 function hasMetadataWriteAccess(req: AuthenticatedRequest, auth: AuthContext) {
@@ -96,7 +107,7 @@ function authenticatedUser(req: AuthenticatedRequest, auth: AuthContext): AuthSe
 
 function resolveAuthenticatedUser(req: IncomingMessage, auth: AuthContext): AuthSession | null {
   if (!authRequired(auth)) return null;
-  const token = authSessionTokenFromRequest(req, auth.secureCookies);
+  const token = authSessionTokenFromRequest(req, auth.sessionRoute);
   if (!token) return null;
   if (auth.revokedAuthSessions.has(token)) return null;
   const session = verifyAuthSessionToken(token, auth);
@@ -108,11 +119,23 @@ function resolveAuthenticatedUser(req: IncomingMessage, auth: AuthContext): Auth
   return session;
 }
 
-function authSessionTokenFromRequest(req: IncomingMessage, secureCookies = false) {
-  const cookies = parseCookies(req.headers.cookie || "");
-  const primaryName = authSessionCookieName(secureCookies);
-  const fallbackName = secureCookies ? "viewer_session_http" : "viewer_session";
-  return cookies[primaryName] || cookies[fallbackName];
+function authSessionTokenFromRequest(req: IncomingMessage, sessionRoute: SessionRoute) {
+  return parseCookies(req.headers.cookie || "")[sessionRoute.cookieName];
+}
+
+const DIRECT_HTTP_COOKIE = "viewer_session_http";
+const DIRECT_HTTPS_COOKIE = "viewer_session";
+
+/** `__Host-emps_<id>`: the id is derived from the origin, so two servers on one host never share it. */
+function externalSessionCookieName(externalOrigin: string) {
+  return `__Host-emps_${createHash("sha256").update(externalOrigin).digest("base64url").slice(0, 12)}`;
+}
+
+function sessionRouteFor(route: "external" | "local" | "lan", { externalOrigin = "", listenerScheme }: { externalOrigin?: string; listenerScheme: "http" | "https" }): SessionRoute {
+  if (route === "external") return { audience: externalOrigin, cookieName: externalSessionCookieName(externalOrigin), secure: true };
+  return listenerScheme === "https"
+    ? { audience: "direct-https", cookieName: DIRECT_HTTPS_COOKIE, secure: true, clears: { name: DIRECT_HTTP_COOKIE, secure: false } }
+    : { audience: "direct-http", cookieName: DIRECT_HTTP_COOKIE, secure: false, clears: { name: DIRECT_HTTPS_COOKIE, secure: true } };
 }
 
 function pruneAuthSessions(authSessions: Map<string, AuthSession>) {
@@ -128,10 +151,15 @@ function findPasswordUser(username: string, password: string, auth: AuthContext)
   return null;
 }
 
-function signedAuthSessionToken(session: AuthSession, auth: AuthContext) {
+/** Null when the epoch can't be read: no token is signed that a later read could misjudge. */
+function signedAuthSessionToken(session: AuthSession, auth: AuthContext): string | null {
+  const epoch = auth.epoch();
+  if (epoch.status !== "ok") return null;
   const user = auth.users.find((entry) => entry.username === session.username && entry.role === session.role);
   const payload = Buffer.from(JSON.stringify({
+    a: auth.sessionRoute.audience,
     e: session.expiresAt,
+    g: epoch.value,
     r: session.role,
     u: session.username,
     v: userAuthVersion(user),
@@ -149,6 +177,11 @@ function verifyAuthSessionToken(token: string, auth: AuthContext): AuthSession |
     const role = normalizeRole(session.r);
     const expiresAt = Number(session.e);
     if (!username || !Number.isFinite(expiresAt)) return null;
+    // Signed for this route, under the current epoch. A token without them (before release N) or
+    // with another route's audience is refused, and so is every token while the epoch is unreadable.
+    if (typeof session.a !== "string" || session.a !== auth.sessionRoute.audience) return null;
+    const epoch = auth.epoch();
+    if (epoch.status !== "ok" || typeof session.g !== "string" || session.g !== epoch.value) return null;
     if (auth.sessionMaxAgeSeconds && expiresAt > Date.now() + auth.sessionMaxAgeSeconds * 1000) return null;
     const user = auth.users.find((entry) => entry.username === username && entry.role === role);
     if (!user) return null;
@@ -238,28 +271,21 @@ function normalizeRole(value: unknown): UserRole {
   return value === "admin" || value === "editor" ? value : "viewer";
 }
 
-function authSessionCookie(token: string, maxAge = AUTH_SESSION_MAX_AGE_SECONDS, secure = false) {
-  return authNamedSessionCookie(authSessionCookieName(secure), token, maxAge, secure);
-}
-
-function expiredAuthSessionCookies(secure = false) {
+function expiredAuthSessionCookies(sessionRoute: SessionRoute) {
   return [
-    authNamedSessionCookie(authSessionCookieName(secure), "", 0, secure),
-    authNamedSessionCookie(authSessionCookieName(!secure), "", 0, !secure),
+    authNamedSessionCookie(sessionRoute.cookieName, "", 0, sessionRoute.secure),
+    ...(sessionRoute.clears ? [authNamedSessionCookie(sessionRoute.clears.name, "", 0, sessionRoute.clears.secure)] : []),
   ];
 }
 
-function loginAuthSessionCookies(token: string, secure = false, maxAge = AUTH_SESSION_MAX_AGE_SECONDS) {
+function loginAuthSessionCookies(token: string, sessionRoute: SessionRoute, maxAge = AUTH_SESSION_MAX_AGE_SECONDS) {
   return [
-    authSessionCookie(token, maxAge, secure),
-    authNamedSessionCookie(authSessionCookieName(!secure), "", 0, !secure),
+    authNamedSessionCookie(sessionRoute.cookieName, token, maxAge, sessionRoute.secure),
+    ...(sessionRoute.clears ? [authNamedSessionCookie(sessionRoute.clears.name, "", 0, sessionRoute.clears.secure)] : []),
   ];
 }
 
-function authSessionCookieName(secure = false) {
-  return secure ? "viewer_session" : "viewer_session_http";
-}
-
+// No Domain attribute and Path=/, as a `__Host-` name requires (with Secure).
 function authNamedSessionCookie(name: string, token: string, maxAge: number, secure = false) {
   return `${name}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 }
@@ -315,7 +341,7 @@ module.exports = {
   AUTH_SESSION_MAX_AGE_SECONDS,
   authRequired,
   expiredAuthSessionCookies,
-  authSessionCookie,
+  externalSessionCookieName,
   authSessionTokenFromRequest,
   authStatusResponse,
   authenticatedUser,
@@ -324,6 +350,7 @@ module.exports = {
   hasMetadataWriteAccess,
   hasRatingWriteAccess,
   isAuthorized,
+  sessionRouteFor,
   isTrustedUnsafeRequest,
   parseCookies,
   pruneAuthSessions,
@@ -332,3 +359,5 @@ module.exports = {
   signedAuthSessionToken,
   loginAuthSessionCookies,
 };
+
+export type { SessionRoute };

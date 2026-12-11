@@ -19,7 +19,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderButton(canUpload: boolean, selectedFolderId = "") {
+async function renderButton(canUpload: boolean, selectedFolderId = "", uploadViaTailscale = false) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: "http://localhost" });
   for (const name of ["window", "document", "navigator", "Node", "HTMLElement", "CustomEvent"] as const) {
     vi.stubGlobal(name, name === "window" ? dom.window : dom.window[name]);
@@ -30,6 +30,7 @@ async function renderButton(canUpload: boolean, selectedFolderId = "") {
     ...previousState,
     canUpload,
     selectedFolderId,
+    uploadViaTailscale,
     folders: [{ id: "F1", name: "Travel", depth: 0, imageCount: 2 }],
   });
   const { createRoot } = await import("react-dom/client");
@@ -90,7 +91,7 @@ test("files upload one at a time, and only failed ones are sent again", async ()
     sent.push(file.name);
     if (file.name === "b.png" && failNext) {
       failNext = false;
-      throw new Error("Eagle said no");
+      throw new api.ApiError(400, "Eagle said no");
     }
   });
   const finished = vi.spyOn(actions, "uploadsFinished").mockImplementation(() => {});
@@ -383,4 +384,39 @@ test("images and videos get a thumbnail that is released with the dialog, and ot
 
 test("parseUploadTags accepts both comma styles and drops blanks and repeats", () => {
   expect(parseUploadTags(" travel, family、travel, ,")).toEqual(["travel", "family"]);
+});
+
+// Design §4.11: before the whole file was sent, the message says what happened; after it, the
+// existing "adding" and "unknown" handling stays (see the tests above).
+test.each([
+  ["a dropped connection", new Error("The connection to the server was lost"), "The upload was interrupted before the file was sent. Try again, on Wi-Fi if you can."],
+  ["411", new api.ApiError(411, "Length Required"), "This upload couldn't start over this connection."],
+  ["413", new api.ApiError(413, "This file is larger than the 2 GiB upload limit"), "This file is larger than the 2 GiB upload limit"],
+])("before the file is sent, %s shows the §4.11 message", async (_name, failure, message) => {
+  vi.spyOn(actions, "uploadsFinished").mockImplementation(() => {});
+  vi.spyOn(api, "uploadFile").mockImplementation(async () => {
+    throw failure;
+  });
+  const ui = await renderButton(true);
+  await ui.open();
+  await ui.choose("a.png");
+  await ui.start();
+  expect(ui.statuses()).toEqual(["failed"]);
+  expect(ui.query("#uploadList li")!.textContent).toContain(message);
+  await ui.unmount();
+});
+
+test("the Wi-Fi line shows above the Upload button only when the page came through the Tailscale address", async () => {
+  const direct = await renderButton(true);
+  await direct.open();
+  await direct.choose("a.png");
+  expect(direct.query('[data-testid="uploadWifiLine"]')).toBeNull();
+  await direct.unmount();
+
+  const tailscale = await renderButton(true, "", true);
+  await tailscale.open();
+  expect(tailscale.query('[data-testid="uploadWifiLine"]')).toBeNull();
+  await tailscale.choose("a.png");
+  expect(tailscale.query('[data-testid="uploadWifiLine"]')!.textContent).toBe("Large files upload best on Wi-Fi.");
+  await tailscale.unmount();
 });

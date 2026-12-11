@@ -12,6 +12,16 @@ import { FolderOptionItems } from "./FolderOptions";
 import { settingsDialogClassName, settingsDialogCloseClassName, settingsDialogFieldClassName, settingsDialogFooterClassName, settingsDialogHeaderClassName, settingsDialogPanelClassName, settingsDialogPrimaryButtonClassName, settingsDialogSelectClassName, settingsDialogTitleClassName } from "./settingsDialogStyles";
 
 const RESULT_UNKNOWN_MESSAGE = "Eagle may have added this file. Check the library before choosing it again.";
+// Before the whole file was sent (design §4.11); after it, the result is unknown instead.
+const INTERRUPTED_MESSAGE = "The upload was interrupted before the file was sent. Try again, on Wi-Fi if you can.";
+const LENGTH_REQUIRED_MESSAGE = "This upload couldn't start over this connection.";
+const WIFI_LINE = "Large files upload best on Wi-Fi.";
+
+function notSentMessage(error: unknown) {
+  if (!(error instanceof ApiError)) return INTERRUPTED_MESSAGE;
+  if (error.status === 411) return LENGTH_REQUIRED_MESSAGE;
+  return errorMessage(error);
+}
 
 const secondaryButtonClassName = "h-11 flex-1 touch-manipulation rounded-full transition-colors";
 
@@ -80,7 +90,7 @@ export function parseUploadTags(value: string) {
 }
 
 export function UploadDialog({ onClose }: { onClose: () => void }) {
-  const { folders, selectedFolderId, uploadMaxBytes } = useSyncExternalStore(subscribeSearchControlsState, getSearchControlsState, getSearchControlsState);
+  const { folders, selectedFolderId, uploadMaxBytes, uploadViaTailscale } = useSyncExternalStore(subscribeSearchControlsState, getSearchControlsState, getSearchControlsState);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLButtonElement>(null);
@@ -174,7 +184,7 @@ export function UploadDialog({ onClose }: { onClose: () => void }) {
           mayHaveAdded += 1;
           continue;
         }
-        updateEntry(entry.id, { error: errorMessage(error), status: "failed" });
+        updateEntry(entry.id, { error: currentFileSentRef.current ? errorMessage(error) : notSentMessage(error), status: "failed" });
         if (uploadError(error)) break;
       }
     }
@@ -288,6 +298,7 @@ export function UploadDialog({ onClose }: { onClose: () => void }) {
             </section>
           ) : null}
         </div>
+        {uploadViaTailscale && (uploading || sendable) ? <p className="m-0 px-6 text-center text-xs text-muted-foreground" data-testid="uploadWifiLine">{WIFI_LINE}</p> : null}
         {uploading || sendable || showClose ? (
           <footer className={`${settingsDialogFooterClassName} flex gap-3`}>
             {uploading ? <Button id="uploadCancelButton" type="button" variant="outline" className={secondaryButtonClassName} disabled={stopping} onClick={requestClose}>{stopping ? "CANCELING" : "CANCEL"}</Button> : null}

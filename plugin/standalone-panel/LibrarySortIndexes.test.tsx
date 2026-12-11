@@ -27,7 +27,7 @@ test("summarizes multiple libraries and shows each library's status when expande
   ]);
   const details = doc.querySelector("details")!;
   expect(details.open).toBe(false);
-  expect(details.querySelector("summary")?.textContent).toContain("1 / 5 libraries ready · 1 scanning · 1 waiting · 1 failed · 1 unavailable");
+  expect(details.querySelector("summary")?.textContent).toContain("1 / 5 libraries ready, 1 scanning, 1 waiting, 1 failed, 1 unavailable");
   expect(details.querySelector("summary [role=progressbar]")).toBeNull();
   details.querySelector("summary")?.click();
   expect(details.open).toBe(true);

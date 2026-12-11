@@ -44,7 +44,7 @@ export function LibrarySortIndexes({ libraries }: { libraries: PanelLibrarySortI
     counts.waiting && `${counts.waiting} waiting`,
     counts.failed && `${counts.failed} failed`,
     counts.unavailable && `${counts.unavailable} unavailable`,
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).join(", ");
 
   return (
     <details className={`${frameStyle} group`}>

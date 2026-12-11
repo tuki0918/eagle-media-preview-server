@@ -18,6 +18,14 @@ const { createViewerServer, sha256 } = require("../../dist/.generated/plugin-ser
 const PASSWORD_HASH_PATTERN = /^pbkdf2\$sha256\$210000\$[^$]+\$[^$]+$/;
 const SESSION_SECRET_PATTERN = /^[A-Za-z0-9_-]{32,}$/;
 
+
+// The store's save takes the fields to set, or a function that computes them from the settings it
+// read (under the lock, in the real store).
+type FakeSettingsChange = Record<string, unknown> | ((current: never) => Record<string, unknown> | null);
+function changeInput(change: FakeSettingsChange, current: object): Record<string, unknown> {
+  return typeof change === "function" ? change({ ...current } as never) ?? {} : change;
+}
+
 test("generated CommonJS runtime loads with require for Eagle plugin windows", () => {
   assert.equal(normalizeSettings({}).port, DEFAULT_SETTINGS.port);
   assert.equal(normalizeSettings({}).host, "127.0.0.1");
@@ -582,7 +590,8 @@ test("generated server manager restarts after auth user roles change while runni
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         settings.allowMetadataEditing = settings.authUsers.some((user: { role: string }) => user.role === "admin" || user.role === "editor");
         calls.push(["save", settings.authUsers]);
@@ -639,7 +648,8 @@ test("generated server manager passes session duration and restarts when it chan
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         calls.push(["save", settings.sessionDurationDays]);
         return settings;
@@ -685,7 +695,8 @@ test("generated server manager does not trust X-Forwarded-For by default and res
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         return settings;
       },
@@ -725,7 +736,8 @@ test("generated server manager passes HTTPS settings and restarts when they chan
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         calls.push(["save", settings.httpsEnabled, settings.httpsCertPath, settings.httpsKeyPath]);
         return settings;
@@ -779,7 +791,8 @@ test("generated server manager can start and stop a viewer server", async () => 
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         Object.assign(settings, input);
         return settings;
       },
@@ -812,7 +825,8 @@ test("generated server manager passes the persisted session secret to the viewer
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         return settings;
       },
@@ -859,7 +873,8 @@ test("generated server manager accepts PBKDF2 password hashes for cookie login",
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         Object.assign(settings, input);
         return settings;
       },
@@ -907,7 +922,8 @@ test("generated server manager reports localhost URL when public network is disa
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         Object.assign(settings, input);
         return settings;
       },
@@ -933,7 +949,8 @@ test("generated server manager does not restart when only auto start changes whi
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         Object.assign(settings, input);
         calls.push(["save", settings.autoStart]);
         return settings;
@@ -980,7 +997,8 @@ test("generated server manager does not restart when inactive auth users change 
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         Object.assign(settings, input);
         calls.push(["save", settings.authUsers]);
         return settings;
@@ -1029,7 +1047,8 @@ test("generated server manager restarts after saving binding settings while runn
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         calls.push(["save", settings.port]);
         return settings;
@@ -1079,7 +1098,8 @@ test("generated server manager discards a failed viewer after its settings chang
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         calls.push(["save", settings.port]);
         return settings;
@@ -1125,8 +1145,9 @@ test("generated server manager discards a failed viewer after its settings chang
   assert.deepEqual(calls, [
     ["create", 41532],
     ["start", 41532],
-    ["save", 6123],
+    // A failed attempt is stopped at once and never reused.
     ["stop", 41532],
+    ["save", 6123],
     ["create", 6123],
     ["start", 6123],
   ]);
@@ -1178,7 +1199,8 @@ test("generated server manager passes per-library users only with both protectio
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = { ...settings, ...input };
         return settings;
       },
@@ -1207,7 +1229,8 @@ test("generated server manager passes shared libraries to the viewer when it sta
       async load() {
         return settings;
       },
-      async save(input: Record<string, unknown>) {
+      async save(change: FakeSettingsChange) {
+        const input = changeInput(change, settings);
         settings = normalizeSettings({ ...settings, ...input });
         return settings;
       },

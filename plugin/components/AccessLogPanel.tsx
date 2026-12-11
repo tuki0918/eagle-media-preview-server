@@ -79,10 +79,12 @@ const EVENT_LABELS: Record<string, string> = {
   address_unblocked: "Unblocked address",
   blocked: "Blocked",
   connect: "Connect failed",
+  forwarded_for_ignored: "Device addresses are now read only for Tailscale connections.",
   library_denied: "Library access denied",
   login_failure: "Sign-in failed",
   login_locked: "Sign-in locked",
   login_success: "Signed in",
+  misdirected: "Wrong address",
   library_changed: "Switched library",
   library_open: "Library open",
   log_cleared: "Cleared log",
@@ -91,6 +93,7 @@ const EVENT_LABELS: Record<string, string> = {
   server_start: "Server started",
   server_start_failed: "Server failed to start",
   server_stop: "Server stopped",
+  sessions_signed_out: "Signed out all devices",
   settings_changed: "Changed settings",
   star: "Changed rating",
   upload: "Uploaded file",
@@ -99,7 +102,7 @@ const EVENT_LABELS: Record<string, string> = {
   view_failed: "View failed",
 };
 
-const FAILED_EVENTS = new Set(["blocked", "library_denied", "login_failure", "login_locked", "server_start_failed"]);
+const FAILED_EVENTS = new Set(["blocked", "library_denied", "login_failure", "login_locked", "misdirected", "server_start_failed"]);
 
 // Saved setting names as the panel calls them; other logged fields (tags, folders, annotation, rating) read as they are.
 const FIELD_LABELS: Record<string, string> = {
@@ -594,7 +597,7 @@ function EventTable({ emptyText, entries, filters, libraryNames, searchedText, o
             </span>
             <span className="grid min-w-0" role="cell" title={entry.path}>
               <span className="truncate font-mono text-[10.5px] text-[#6b7079]"><Match query={searchedText} text={entry.itemId || entry.path || ""} /></span>
-              {details.length ? <span className="truncate text-[10px] leading-tight text-[#9a9ea6]">{details.map((detail, detailIndex) => <Fragment key={detailIndex}>{detailIndex ? " · " : ""}{detail}</Fragment>)}</span> : null}
+              {details.length ? <span className="truncate text-[10px] leading-tight text-[#9a9ea6]">{details.map((detail, detailIndex) => <Fragment key={detailIndex}>{detailIndex ? ", " : ""}{detail}</Fragment>)}</span> : null}
             </span>
             <span className="grid place-items-center" role="cell">
               {entry.itemId && onSelectItem ? (

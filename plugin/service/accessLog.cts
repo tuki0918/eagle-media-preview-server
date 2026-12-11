@@ -227,15 +227,15 @@ function createAccessLog({
     // Restores what an earlier run (or a previous plugin window) left in the history file.
     load,
 
-    record(input: Omit<AccessLogEntry, "at"> & { at?: number }) {
-      const entry = compactEntry({ ...input, at: input.at ?? now() });
-      entries.push(entry);
-      if (entries.length > maxEntries + 1000) prune();
-      // A refused request (blocked, failed sign-in, 4xx) is history, not proof the device is connected.
-      if (entry.type !== "system" && (entry.status ?? 0) < 400) touch(entry.ip, entry.user || "", entry.at);
-      pendingLines.push(`${JSON.stringify(entry)}\n`);
-      scheduleFlush();
-      return entry;
+    record,
+
+    // A notice the admin needs to see once: nothing is added while the log still holds one with
+    // the same event. Clearing the log, or the entry ageing out, shows it again; an entry past its
+    // age is dropped first, so it never holds back its replacement.
+    recordOnce(input: Omit<AccessLogEntry, "at"> & { at?: number }) {
+      prune();
+      if (entries.some((entry) => entry.event === input.event)) return null;
+      return record(input);
     },
 
     // Marks an address as connected without adding a log entry (status polls, thumbnails).
@@ -398,6 +398,17 @@ function createAccessLog({
     return addresses.size;
   }
 
+  function record(input: Omit<AccessLogEntry, "at"> & { at?: number }) {
+    const entry = compactEntry({ ...input, at: input.at ?? now() });
+    entries.push(entry);
+    if (entries.length > maxEntries + 1000) prune();
+    // A refused request (blocked, failed sign-in, 4xx) is history, not proof the device is connected.
+    if (entry.type !== "system" && (entry.status ?? 0) < 400) touch(entry.ip, entry.user || "", entry.at);
+    pendingLines.push(`${JSON.stringify(entry)}\n`);
+    scheduleFlush();
+    return entry;
+  }
+
   function touch(ip: string, user = "", at = now()) {
     if (!ip) return;
     const key = clientKey(ip, user);
@@ -462,7 +473,11 @@ function accessLogCsv(entries: AccessLogEntry[]) {
   return `${columns.join(",")}\n${rows.join("\n")}${rows.length ? "\n" : ""}`;
 }
 
+/** The upgrade notice of design §4.7, shown once in Activity. */
+const FORWARDED_FOR_IGNORED = "forwarded_for_ignored";
+
 module.exports = {
+  FORWARDED_FOR_IGNORED,
   accessLogCsv,
   createAccessLog,
   defaultAccessLogPath,
