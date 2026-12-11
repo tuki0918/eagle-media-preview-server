@@ -133,6 +133,7 @@ export function SettingsForm({
   onUpdateAuthUser,
   onUserPasswordDraftChange,
 }: SettingsFormProps) {
+  const networkNameDisabled = settingsInputDisabled || (!standalone && (settings.host || "127.0.0.1") !== "0.0.0.0");
   const libraryProtectionEnabled = Boolean(settings.libraryProtectionEnabled);
   // Checkboxes reflect the unsaved draft; the running server keeps the list it started with.
   const sharedLibraryPaths = new Set((settings.sharedLibraries || []).map((library) => library.path));
@@ -193,8 +194,9 @@ export function SettingsForm({
               autoCapitalize="none"
               autoComplete="off"
               spellCheck={false}
-              disabled={settingsInputDisabled || (!standalone && (settings.host || "127.0.0.1") !== "0.0.0.0")}
-              placeholder="studio-mac.local"
+              disabled={networkNameDisabled}
+              // Empty while disabled: a grey example reads like a saved value (Jelly S6b-3 2).
+              placeholder={networkNameDisabled ? undefined : "studio-mac.local"}
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
             />

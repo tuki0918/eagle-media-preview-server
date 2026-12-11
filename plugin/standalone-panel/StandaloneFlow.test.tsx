@@ -132,7 +132,7 @@ test("finding 1: first run in the standalone panel: run the command, paste and s
   const p = await standalone({ authEnabled: true, authUsers: USERS });
   // The order the panel gives is one the panel allows: the field is editable while stopped.
   assert.match(p.text(), /Run this in Terminal and keep the window open:/);
-  assert.match(p.text(), /Paste the https:\/\/….ts.net address it prints in HTTPS address, save, then start the server\./);
+  assert.match(p.text(), /Paste the https:\/\/….ts.net address it prints above, save, then start the server\./);
   assert.doesNotMatch(p.text(), /Start the server, then run this/);
   await p.type(p.address(), TAILSCALE);
   await p.save();
@@ -231,3 +231,26 @@ test("finding 7: Built-in HTTPS shows in the status row and in the form together
   const none = await standalone({});
   assert.deepEqual(shown(none), [false, false]);
 });
+
+// S6b code review round 3, finding 4: the combined B2 save with the last library removed in the same draft.
+test("S6b-3 finding 4: no library left: without a password user it is refused; with one, the address is saved for later and the text says no viewer runs", async () => {
+  for (const [settings, refused] of [[{}, true], [{ authEnabled: true, authUsers: USERS }, false]] as const) {
+    const p = await standalone({ ...settings, ...await builtInHttps() });
+    const before = await readFile(p.settingsPath, "utf8");
+    await act(async () => { p.container.querySelector<HTMLInputElement>('input[aria-label="Share Photos"]')!.click(); });
+    await p.type(p.address(), TAILSCALE);
+    await p.save();
+    if (refused) {
+      await p.waitFor(() => /Nothing was changed\. Add a user with a password in Settings → Access, and turn on Password protection\./.test(p.text()), "the refusal");
+      assert.equal(await readFile(p.settingsPath, "utf8"), before, "the file is untouched");
+    } else {
+      await p.waitFor(() => /Built-in HTTPS is off and the Tailscale address is saved for later\. No viewer is running: add a library, then start the server\./.test(p.text()), "saved for later");
+      assert.doesNotMatch(p.text(), /the server uses the Tailscale address/);
+      const file = await p.stored();
+      assert.deepEqual([file.httpsEnabled, file.externalUrl, file.sharedLibraries], [false, TAILSCALE, []]);
+      assert.equal((await p.status()).servers[0].state, "stopped");
+    }
+    await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
+    vi.resetModules();
+  }
+}, 30000);

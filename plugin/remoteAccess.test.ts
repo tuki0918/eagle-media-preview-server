@@ -113,7 +113,7 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   assert.doesNotMatch(JSON.stringify(help), /in place of/);
   // The standalone panel (Hammer S6b-2 1): run, paste and save, then start; the command doesn't need the server.
   const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true, standalone: true });
-  assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints in HTTPS address, save, then start the server."]);
+  assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints above, save, then start the server."]);
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
   // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });

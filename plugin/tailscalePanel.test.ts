@@ -898,3 +898,53 @@ test("Hammer S6b-2 4: Same network saves only the host; a port draft stays a dra
     p.close();
   }
 });
+
+// S6b code review round 3 (`code-review-s6b-3.md`).
+
+test("Hammer S6b-3 2: Tailscale mode off still shows a mapping to an older port with Change… and D8; an off line stays hidden", async () => {
+  const otherPort = view("other_port", { targetPort: 41532, port: 41600, offers: [offer("turn_off", { confirm: "D8", bound: { state: "other_port", targetPort: 41532, viewerPort: null } })] });
+  const forwarding = fakeForwarding(otherPort);
+  const p = await panel({ status: stoppedLocal({ port: 41600 }), forwarding, answers: ["Cancel"] });
+  try {
+    await waitFor(() => Boolean(p.button("Change…")));
+    assert.match(p.text(), /Tailscale forwards https:\/\/studio-mac\.tail1234\.ts\.net to port 41532 on this Mac\. This server uses port 41600\./);
+    p.button("Change…")!.click();
+    await waitFor(() => p.dialogs.length === 1);
+    assert.equal(p.dialogs[0].message, "Change the forwarding to port 41532?");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(forwarding.acts.length, 0, "Cancel sends nothing");
+  } finally {
+    p.close();
+  }
+});
+
+test("Hammer S6b-3 3: running with this server's mapping but HTTPS Certificates off: no encrypted route line, Turn off kept", async () => {
+  const mapped = { ...view("on", { offers: [offer("turn_off", { bound: { state: "on", targetPort: 41532 } })] }), httpsReady: false };
+  const p = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(mapped) });
+  try {
+    await waitFor(() => Boolean(p.doc.querySelector('[data-testid="httpsOff"]')) && Boolean(p.button("Turn off forwarding")));
+    assert.doesNotMatch(p.doc.querySelector('[data-testid="routeLine"]')?.textContent || "", /Via Tailscale/);
+    assert.match(p.text(), /Forwarding: on/);
+  } finally {
+    p.close();
+  }
+});
+
+test("Jelly S6b-3 2: the disabled Network name field shows no placeholder; enabled with Same network on, it shows the example", async () => {
+  const off = await panel({ status: stoppedLocal() });
+  try {
+    const field = off.doc.querySelector<HTMLInputElement>('[aria-label="Network name"]')!;
+    assert.equal(field.disabled, true);
+    assert.equal(field.getAttribute("placeholder"), null);
+  } finally {
+    off.close();
+  }
+  const on = await panel({ status: stoppedLocal({ host: "0.0.0.0" }) });
+  try {
+    const field = on.doc.querySelector<HTMLInputElement>('[aria-label="Network name"]')!;
+    assert.equal(field.disabled, false);
+    assert.equal(field.getAttribute("placeholder"), "studio-mac.local");
+  } finally {
+    on.close();
+  }
+});

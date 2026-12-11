@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ADMIN_DNS_URL, alsoForwardedLines, copyPathHelp, forwardingLine, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton } from "../remoteAccess";
 import type { View } from "../service/tailscaleForwarding.cjs";
 
-const FORWARDING_ON = new Set(["on", "on_stopped", "on_listener"]);
+const NOTHING_FORWARDED = new Set(["off", "null_config"]);
 const lineColors = { normal: "text-[#3a3f47]", warning: "text-[#8a5a00]", error: "text-[#b42318]" } as const;
 const buttonClassName = "h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
 const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2";
@@ -38,10 +38,11 @@ export function TailscaleDetails({ view, port, servePort, endpointOrigin, busy, 
   const appStoreCli = view && !view.available && view.reason === "app_store" ? view.commands.appStoreCli : null;
   const serve = view ? view.commands.serve : serveCommand(servePort, port);
   const command = serve ? withCli(serve, appStoreCli) : null;
-  // Tailscale mode off: only a forwarding that is on is shown, to turn it off (Jelly S6b-2 N2).
-  // HTTPS Certificates off: the admin console step comes first, nothing to forward yet (N4).
-  const forwardingOn = Boolean(view?.available && FORWARDING_ON.has(view.forwarding.code));
-  const showMain = !copyPath && Boolean(view?.available) && (forwardingOn || (tailscaleOn && Boolean(view?.available && view.httpsReady)));
+  // With nothing forwarded, the line only offers Turn on: hidden while Tailscale mode is off (Jelly
+  // S6b-2 N2) and while HTTPS Certificates are off (N4). Every mapping, including one to another
+  // port with Change… (D8), shows in every mode (decision 9; Hammer S6b-3 2).
+  const nothingForwarded = Boolean(view?.available && NOTHING_FORWARDED.has(view.forwarding.code));
+  const showMain = !copyPath && Boolean(view?.available) && !(nothingForwarded && (!tailscaleOn || !(view?.available && view.httpsReady)));
   const shownAlso = copyPath ? [] : tailscaleOn ? also : also.filter((entry) => entry.button);
   return (
     <div className="grid min-w-0 gap-1.5" data-testid="tailscaleDetails">
@@ -80,7 +81,7 @@ export function TailscaleDetails({ view, port, servePort, endpointOrigin, busy, 
 }
 
 /** §7.4: the setup command from the real ports, with the short help; the rest is in the guide. */
-export function CopyCommandsBlock({ command, firstRun, collapsed = false, standalone = false, windows = false, onCopy, onOpenConnection, onOpenGuide }: {
+export function CopyCommandsBlock({ command, firstRun, collapsed = false, standalone = false, windows = false, afterCommand = null, onCopy, onOpenConnection, onOpenGuide }: {
   command: string | null;
   firstRun: boolean;
   /** After setup the command is behind Show command (Jelly S6b-2 N5). */
@@ -88,6 +89,8 @@ export function CopyCommandsBlock({ command, firstRun, collapsed = false, standa
   /** The standalone panel saves only while stopped: run, paste and save, then start. */
   standalone?: boolean;
   windows?: boolean;
+  /** Placed between the command and the lines after it (the standalone address field: run, paste, save). */
+  afterCommand?: ReactNode;
   onCopy: (command: string) => void;
   onOpenConnection?: () => void;
   onOpenGuide: () => void;
@@ -112,6 +115,7 @@ export function CopyCommandsBlock({ command, firstRun, collapsed = false, standa
           <button className={buttonClassName} type="button" onClick={() => onCopy(help.command!)}>Copy</button>
         </div>
       ) : null}
+      {afterCommand}
       {help.keepOpen ? <span className={text}>{help.keepOpen}</span> : null}
       {help.paste ? (
         <div className="flex flex-wrap items-center gap-2">

@@ -229,8 +229,9 @@ function App() {
   // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet (Jelly S6b 2).
   const forwardingMissing = serverState === "running" && Boolean(verifiedView && FORWARDING_MISSING_CODES.has(verifiedView.forwarding.code));
   const endpointBase = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
-  // "Via Tailscale, encrypted" only while it is true: running with this server's forwarding on (Jelly S6b-2 N3).
-  const routeUnverified = Boolean(verifiedView) && !(serverState === "running" && verifiedView!.forwarding.code === "on");
+  // "Via Tailscale, encrypted" only while it is true: running with this server's forwarding on and
+  // HTTPS Certificates on (Jelly S6b-2 N3; Hammer S6b-3 3).
+  const routeUnverified = Boolean(verifiedView) && !(serverState === "running" && verifiedView!.forwarding.code === "on" && verifiedView!.httpsReady);
   const endpointRouted = routeUnverified && !endpointBase.blocked ? { ...endpointBase, routeLine: "" } : endpointBase;
   const endpoint = forwardingMissing ? { ...endpointRouted, caption: "Turn on forwarding to open this address." } : endpointRouted;
   // The address the Endpoint shows, for naming mappings on the forwarding line (Hammer S6b 5, Jelly 8).
@@ -433,6 +434,8 @@ function App() {
     const passwordDrafts = withUsers ? formPasswordDrafts : {};
     const keptDrafts = scoped ? draftsOutside(formSettings, settingsBase, patch) : null;
     const keptPasswordDrafts = withUsers ? {} : userPasswordsRef.current;
+    // The access lists of libraries unshared in the form, restored if they are shared again before Save.
+    const keptUnshared = scoped && !("sharedLibraries" in patch) ? new Map(unsharedLibrariesRef.current) : null;
     const effectiveAuthUsers = Array.isArray(patch.authUsers)
       ? patch.authUsers.map((user) => normalizeAuthUser(user as AuthUser))
       : scoped ? normalizedAuthUsers(source) : authUsers;
@@ -502,6 +505,7 @@ function App() {
     if (saved && keptDrafts && installCountRef.current !== installsBefore) {
       if (Object.keys(keptDrafts).length) updateSettings(keptDrafts);
       if (Object.keys(keptPasswordDrafts).length) replaceUserPasswordDrafts(keptPasswordDrafts);
+      if (keptUnshared) unsharedLibrariesRef.current = keptUnshared;
     }
     // The status badges follow the saved settings, so refresh them after every save.
     if (saved) void refreshLibraries();

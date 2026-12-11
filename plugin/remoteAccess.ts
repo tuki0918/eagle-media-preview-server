@@ -220,7 +220,7 @@ export const CONNECTION_HELP = {
   port: (defaultPort: number) => `The port on this computer. Default: ${defaultPort}.`,
   httpsAddressCopy: "Paste the https://….ts.net address that tailscale serve printed.",
   pasteAddress: "Paste the https://….ts.net address it prints in Settings, Connection.",
-  pasteAddressStandalone: "Paste the https://….ts.net address it prints in HTTPS address, save, then start the server.",
+  pasteAddressStandalone: "Paste the https://….ts.net address it prints above, save, then start the server.",
   forwarding: "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off.",
   hostname: "For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.",
   deviceAddresses: "Only for Tailscale. When off, Tailscale devices appear as this computer and can't be blocked one by one.",

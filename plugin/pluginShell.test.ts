@@ -2550,3 +2550,68 @@ test("a TLS file chosen after the window re-read new settings is not applied to 
   await waitFor(() => certPath() === "/picked/now.pem", { timeoutMs: 3000 });
   plugin.dom.window.close();
 });
+
+// S6b code review round 3, finding 1: a scoped toggle save keeps the access list of a library that
+// is unshared in the form, so sharing it again before Save restores the limit.
+test("S6b-3 finding 1: unshare a limited library, toggle Auto start, reshare: the access list comes back and is saved", async () => {
+  const bundle = await esbuild({
+    bundle: true,
+    define: { "process.env.NODE_ENV": JSON.stringify("test") },
+    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
+    format: "iife", platform: "browser", write: false,
+  });
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+    runScripts: "outside-only", url: "file:///tmp/eagle-plugin/plugin/index.html",
+  } as unknown as ConstructorParameters<typeof JSDOM>[1]);
+  const pluginWindow = dom.window as unknown as Window & { eval: (source: string) => unknown; require: (id: string) => unknown; eagle: unknown };
+  const saves: Record<string, unknown>[] = [];
+  let status: { settings: Record<string, unknown>; state: string; url: string } = {
+    settings: {
+      host: "127.0.0.1", port: 41532, authEnabled: true, libraryProtectionEnabled: true, autoStart: false,
+      authUsers: [
+        { username: "alice", role: "viewer", passwordHash: "x" },
+        { username: "owner", role: "admin", passwordHash: "x" },
+      ],
+      sharedLibraries: [{ name: "Work", path: "/Users/me/Work.library", access: "selected", users: ["alice"] }],
+    },
+    state: "stopped", url: "http://localhost:41532",
+  };
+  pluginWindow.eagle = { library: { name: "Work", path: "/Users/me/Work.library" } };
+  pluginWindow.require = (id: string) => id === "path" ? path : {
+    createServerManager: () => ({
+      async init() { return status; },
+      async status() { return status; },
+      async saveSettings(payload: Record<string, unknown>) {
+        saves.push(payload);
+        status = { ...status, settings: { ...status.settings, ...payload } };
+        return status;
+      },
+      async start() { return status; },
+      async stop() { return status; },
+      async libraries() {
+        return { current: { name: "Work", path: "/Users/me/Work.library" }, items: [{ name: "Work", path: "/Users/me/Work.library", current: true, shared: true }] };
+      },
+    }),
+  };
+  try {
+    pluginWindow.eval(bundle.outputFiles[0].text);
+    const doc = dom.window.document;
+    const input = (label: string) => doc.querySelector<HTMLInputElement>(`[aria-label="${label}"]`);
+    const trigger = () => doc.querySelector<HTMLButtonElement>('button[aria-label^="Who can open Work:"]');
+    await waitFor(() => trigger()?.getAttribute("aria-label") === "Who can open Work: 2 users");
+    input("Share Work")?.click();
+    await waitFor(() => trigger() === null);
+    input("Auto start")?.click();
+    await waitFor(() => saves.length === 1 && input("Auto start")?.disabled === false && input("Auto start")?.checked === true);
+    // The toggle saved the stored library list, not the unshare.
+    assert.deepEqual(JSON.parse(JSON.stringify(saves[0].sharedLibraries)), [{ name: "Work", path: "/Users/me/Work.library", access: "selected", users: ["alice"] }]);
+    await waitFor(() => trigger() === null && input("Share Work")?.checked === false);
+    input("Share Work")?.click();
+    await waitFor(() => trigger()?.getAttribute("aria-label") === "Who can open Work: 2 users");
+    doc.querySelector("form")?.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => saves.length === 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(saves[1].sharedLibraries)), [{ name: "Work", path: "/Users/me/Work.library", access: "selected", users: ["alice"] }]);
+  } finally {
+    dom.window.close();
+  }
+});

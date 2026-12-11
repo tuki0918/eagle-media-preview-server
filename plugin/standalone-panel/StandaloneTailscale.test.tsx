@@ -15,8 +15,15 @@ test("before an address: the command from the real viewer port and 443; run, pas
   const text = doc.body.textContent || "";
   // Hammer S6b-2 1: settings are saved only while stopped here, so the command comes first.
   expect(text).toContain("Run this in Terminal and keep the window open:");
-  expect(text).toContain("Paste the https://….ts.net address it prints in HTTPS address, save, then start the server.");
+  expect(text).toContain("Paste the https://….ts.net address it prints above, save, then start the server.");
   expect(text).not.toContain("Start the server, then");
+  // Jelly S6b-3 1: the paste instruction once, and the order run (command), paste (field), save.
+  expect(text.split("Paste the https://").length).toBe(2);
+  const order = ["Run this in Terminal", "tailscale serve --https=443", "HTTPS-ADDRESS-FIELD", "Paste the https://"];
+  const marked = (doc.querySelector('[data-testid="httpsAddressSection"]')!.innerHTML).replace(/<input[^>]*aria-label="HTTPS address"[^>]*>/, "HTTPS-ADDRESS-FIELD");
+  const positions = order.map((needle) => marked.indexOf(needle));
+  expect(positions.every((position) => position >= 0)).toBe(true);
+  expect([...positions].sort((a, b) => a - b)).toEqual(positions);
   expect(text).not.toMatch(/--bg/);
   expect(doc.querySelector('[aria-label="HTTPS address"]')).not.toBeNull();
 });

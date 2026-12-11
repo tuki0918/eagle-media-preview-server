@@ -728,10 +728,11 @@ async function runStandalone(argv: string[], {
           throw new SettingsValidationError(error.message, { cause: error });
         });
         // The old mode is given up only for settings every server can start with (Hammer S6b-2 2):
-        // the same start check startServer runs, on the settings this resolution would write.
+        // the same start check startServer runs, on the settings this resolution would write. A server
+        // with no library yet is checked too, so the saved address already meets its prerequisites
+        // (Hammer S6b-3 4).
         if (!dismiss) {
           for (const server of proposed.servers) {
-            if (!server.libraries.length) continue;
             const block = startBlock(planServer({
               externalUrl: server.externalUrl,
               host: server.host,

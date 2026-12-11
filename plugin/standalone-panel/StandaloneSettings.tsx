@@ -273,9 +273,11 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     const snapshot: PanelSnapshot = await response.json();
     onSnapshot(snapshot);
     await load();
-    const failed = snapshot.servers.find((entry) => entry.state === "error");
-    if (failed) showSettingsError(`Built-in HTTPS is off and the address is saved, but the server didn't start. ${failed.error}`);
-    else setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
+    // The text follows what the server does now (Hammer S6b-3 4).
+    const result = snapshot.servers.find((entry) => entry.index === server.index) ?? snapshot.servers[0];
+    if (result?.state === "error") showSettingsError(`Built-in HTTPS is off and the address is saved, but the server didn't start. ${result.error}`);
+    else if (result?.state === "running") setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
+    else setNotice({ message: "Settings saved. Built-in HTTPS is off and the Tailscale address is saved for later. No viewer is running: add a library, then start the server.", error: false });
   }
 
   function showSettingsError(message: string) {
