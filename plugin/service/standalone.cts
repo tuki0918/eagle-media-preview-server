@@ -121,22 +121,30 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
       index += 1;
       return next;
     };
+    // A path given on the command line must name something: an empty shell expansion
+    // (--settings "$UNSET", --settings=) would otherwise read as "not given" and fall back to the
+    // default settings file, or a blank folder to the working directory.
+    const pathValue = () => {
+      const path = value();
+      if (!path.trim()) throw new Error(`${flag} needs a path, not an empty value`);
+      return path;
+    };
     if (flag === "-h" || flag === "--help") target.help = true;
     else if (flag === "-f" || flag === "--follow") target.follow = true;
-    else if (flag === "--settings") target.settingsPath = value();
-    else if (flag === "--config") target.configPath = value();
-    else if (flag === "--access-log") target.accessLogPath = value();
+    else if (flag === "--settings") target.settingsPath = pathValue();
+    else if (flag === "--config") target.configPath = pathValue();
+    else if (flag === "--access-log") target.accessLogPath = pathValue();
     else if (command === "logs" && (flag === "-n" || flag === "--lines")) {
       const lines = Number(value());
       if (!Number.isInteger(lines) || lines < 0) throw new Error(`${flag} needs a number`);
       logs.lines = lines;
-    } else if (command === "serve" && flag === "--library") serve.libraries.push(value());
+    } else if (command === "serve" && flag === "--library") serve.libraries.push(pathValue());
     else if (command === "serve" && flag === "--panel" && inline === undefined) serve.panel = true;
     else if (command === "serve" && flag === "--panel-port") {
       const port = value();
       if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("--panel-port must be an integer from 0-65535");
       serve.panelPort = Number(port);
-    } else if (command === "serve" && flag === "--panel-state-dir") serve.panelStateDir = value();
+    } else if (command === "serve" && flag === "--panel-state-dir") serve.panelStateDir = pathValue();
     else if (command === "serve" && flag === "--port") serve.port = value();
     else if (command === "serve" && flag === "--host") serve.host = value();
     else if (command === "serve" && flag === "--external-url") serve.externalUrl = value();

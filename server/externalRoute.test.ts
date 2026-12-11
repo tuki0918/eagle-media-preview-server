@@ -784,7 +784,9 @@ tlsTest("epoch: a change saved in another process reaches a running viewer withi
   const pluginSavedAt = Date.now();
   assert.equal(saved.state, "running");
   await refusedWithin(() => directSignedIn(standaloneOrigin, `viewer_session_http=${standaloneToken}`), pluginSavedAt, "the standalone viewer");
-});
+  // Two 3 s windows, two child processes and their setup: more than Vitest's default 5 s. Each
+  // direction still fails on its own past 3 s (refusedWithin).
+}, 30_000);
 
 tlsTest("epoch: unreadable or corrupt refuses every token and every sign-in; a valid value is read again", async () => {
   const dir = await settingsDir();

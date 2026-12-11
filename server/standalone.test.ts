@@ -86,6 +86,39 @@ test("parses the serve options and the logs command", () => {
   assert.throws(() => parseArgs(["logs", "--library", "/a"]), /Unknown option: --library/);
 });
 
+test("the CLI refuses an empty or blank path option at startup instead of falling back to a default", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const home = await workspace();
+  // A default settings file that a fallback would read and the panel would write.
+  const defaultDir = join(home, ".eagle-media-preview-server");
+  await mkdir(defaultDir, { recursive: true });
+  const defaultSettings = join(defaultDir, "settings.json");
+  await writeFile(defaultSettings, JSON.stringify({ port: 41532, sessionSecret: SECRET }));
+  const before = await readFile(defaultSettings, "utf8");
+  const bin = join(process.cwd(), "bin", "eagle-media-server.cjs");
+  const cases: Array<[string, string[]]> = [
+    ["--panel-state-dir", ["--panel", "--panel-port", "0", "--panel-state-dir", ""]],
+    ["--panel-state-dir", ["--panel", "--panel-port", "0", "--panel-state-dir="]],
+    ["--panel-state-dir", ["--panel", "--panel-port", "0", "--panel-state-dir", "   "]],
+    ["--settings", ["--panel", "--panel-port", "0", "--settings", ""]],
+    ["--settings", ["--panel", "--panel-port", "0", "--settings="]],
+    ["--settings", ["--panel", "--panel-port", "0", "--settings= "]],
+    ["--settings", ["--settings", "", "--library", "/a.library"]],
+    ["--config", ["--config="]],
+    ["--access-log", ["--access-log", " ", "--library", "/a.library"]],
+    ["--library", ["--library="]],
+    ["--settings", ["logs", "--settings="]],
+  ];
+  for (const [name, argv] of cases) {
+    // Without the check the panel would start and keep running; the timeout ends it.
+    const result = spawnSync(process.execPath, [bin, ...argv], { cwd: home, encoding: "utf8", timeout: 5000, env: { ...process.env, HOME: home, USERPROFILE: home } });
+    assert.equal(result.status, 1, `${JSON.stringify(argv)} exited with ${result.status} (${result.signal ?? "no signal"})`);
+    assert.match(result.stderr, new RegExp(`${name} needs a path, not an empty value`), JSON.stringify(argv));
+  }
+  assert.equal(await readFile(defaultSettings, "utf8"), before);
+  await assert.rejects(stat(`${defaultSettings}.epoch`), { code: "ENOENT" });
+}, 120_000);
+
 test("lays out the status table in columns", () => {
   assert.deepEqual(renderTable(["PORT", "STATUS", "LIBRARY"], [["41532", "running", "Photos"], ["", "", "Work"]]), [
     "PORT    STATUS    LIBRARY",
