@@ -864,7 +864,9 @@ function createServerManager({
   }
 
   // Before design §4.7, the switch believed any proxy on this computer. It now applies only to the
-  // Tailscale address, so a switch left on without one does nothing, and Activity says so once.
+  // Tailscale address, so a switch left on without one does nothing, and Activity says so once. It
+  // is checked whenever settings are loaded here (opening the plugin, a start, a save), so the
+  // notice is there before any viewer listens, and also when none can.
   async function noteIgnoredForwardedFor(settings: PluginSettings) {
     if (!settings.trustForwardedFor || externalUrlIsSet(settings.externalUrl)) return;
     try {
@@ -936,6 +938,7 @@ function createServerManager({
 
   async function startNow() {
     const settings = await settingsStore.load();
+    await noteIgnoredForwardedFor(settings);
     if (viewer?.status().state === "running") return snapshot(settings);
     // A viewer that failed to start was built from older settings; it is never started again.
     await discardViewer();
@@ -959,7 +962,6 @@ function createServerManager({
       stateOverride = "running";
       lastError = "";
       logSystemEvent("server_start");
-      await noteIgnoredForwardedFor(settings);
       logOpenLibrary(attempt);
     } catch (error) {
       starting = null;
@@ -1051,6 +1053,7 @@ function createServerManager({
     init: () => serialized(async () => {
       await accessLog.load();
       const settings = await settingsStore.load();
+      await noteIgnoredForwardedFor(settings);
       if (settings.autoStart) return startNow();
       return snapshot(settings);
     }),
@@ -1076,6 +1079,7 @@ function createServerManager({
         if (!current) throw new Error("The settings store didn't report the settings it changed");
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
+        await noteIgnoredForwardedFor(settings);
         // A save may have written a new session epoch; this viewer refuses the old one at once.
         viewer?.refreshSessionEpoch?.();
         if (!serverRestartSettingsChanged(current, settings)) return snapshot(settings);

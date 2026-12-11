@@ -230,8 +230,10 @@ function createAccessLog({
     record,
 
     // A notice the admin needs to see once: nothing is added while the log still holds one with
-    // the same event. Clearing the log, or the entry ageing out, shows it again.
+    // the same event. Clearing the log, or the entry ageing out, shows it again; an entry past its
+    // age is dropped first, so it never holds back its replacement.
     recordOnce(input: Omit<AccessLogEntry, "at"> & { at?: number }) {
+      prune();
       if (entries.some((entry) => entry.event === input.event)) return null;
       return record(input);
     },

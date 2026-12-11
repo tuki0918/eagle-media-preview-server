@@ -259,6 +259,15 @@ async function runStandalone(argv: string[], {
     },
   };
 
+  // The switch applies to the Tailscale address only (design §4.7); a server without one ignores
+  // it, and Activity says so once. Checked whenever the settings are read (start-up, which opens the
+  // panel, a reload before a start, a save), so it never waits for a viewer to listen.
+  function noteIgnoredForwardedFor() {
+    if (!config.common.trustForwardedFor || config.servers.every((server) => externalUrlIsSet(server.externalUrl))) return;
+    recorder.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
+  }
+  noteIgnoredForwardedFor();
+
   // Why a server was refused by the start check, shown with its status.
   const blockFixes = new Map<number, string>();
 
@@ -332,10 +341,6 @@ async function runStandalone(argv: string[], {
       running.set(index, { url, viewer });
       serverStatus[index] = "running";
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
-      // The switch applies to the Tailscale address only (design §4.7); without one it does nothing.
-      if (config.common.trustForwardedFor && !externalUrlIsSet(server.externalUrl)) {
-        recorder.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
-      }
     } catch (error) {
       if (error instanceof StartBlockedError) {
         // The viewer's own check on what it was given (design §4.6): the same typed refusal.
@@ -529,6 +534,7 @@ async function runStandalone(argv: string[], {
     blockFixes.clear();
     libraryState.clear();
     rememberLibraryNames();
+    noteIgnoredForwardedFor();
   }
 
   function setPower(index: number, enabled: boolean) {
@@ -585,6 +591,7 @@ async function runStandalone(argv: string[], {
         serverStatus = config.servers.map(() => "stopped");
         libraryState.clear();
         rememberLibraryNames();
+        noteIgnoredForwardedFor();
       }
       if (fields.length) recorder.record({ type: "system", event: "settings_changed", ip: "this computer", fields });
       // A save may have written a new session epoch; the running viewers refuse the old one at once.

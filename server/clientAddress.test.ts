@@ -301,6 +301,45 @@ test("upgrade: the switch on without a Tailscale address shows a notice once in 
   assert.equal(second.accessLog.entries({ filters: [{ field: "event", value: NOTICE }] }).length, 1);
 });
 
+// A port something else already listens on, so a viewer there fails to start.
+async function occupiedPort() {
+  const holder = createServer();
+  await new Promise<void>((resolveListen) => holder.listen(0, "127.0.0.1", resolveListen));
+  cleanups.push(() => new Promise((resolveClose) => holder.close(resolveClose)));
+  return (holder.address() as { port: number }).port;
+}
+
+const notices = (recent: Entry[]) => recent.filter((entry) => entry.event === NOTICE);
+
+test("upgrade: the plugin shows the notice when it opens with Auto start off, before any start", async () => {
+  const dir = await tempDir();
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: SECRET, host: "127.0.0.1", port: await freePort(), autoStart: false, trustForwardedFor: true }));
+  const manager = createServerManager({ accessLog: createAccessLog({ filePath: join(dir, "access-log.jsonl") }), lanAddressProvider: () => [], settingsStore: createSettingsStore({ filePath }) });
+  cleanups.push(() => manager.stop());
+  const opened = await manager.init();
+  assert.equal(opened.state, "stopped");
+  // What Activity asks for when it first opens.
+  const activity = async () => notices((await manager.accessLogSummary({ type: "system" })).recent);
+  const [entry] = await activity();
+  assert.equal(entry?.ip, "this computer");
+  // Later starts keep the one entry.
+  assert.equal((await manager.start()).state, "running");
+  await manager.restart();
+  assert.equal((await activity()).length, 1);
+});
+
+test("upgrade: the plugin shows the notice when its viewer can't start", async () => {
+  const dir = await tempDir();
+  const filePath = join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: SECRET, host: "127.0.0.1", port: await occupiedPort(), autoStart: true, trustForwardedFor: true }));
+  const manager = createServerManager({ accessLog: createAccessLog({ filePath: join(dir, "access-log.jsonl") }), lanAddressProvider: () => [], settingsStore: createSettingsStore({ filePath }) });
+  cleanups.push(() => manager.stop());
+  assert.equal((await manager.init()).state, "error");
+  assert.equal((await manager.start()).state, "error");
+  assert.equal(notices((await manager.accessLogSummary({ type: "system" })).recent).length, 1);
+});
+
 test("upgrade: no notice when the switch is off or a Tailscale address is set (plugin)", async () => {
   for (const settings of [{ trustForwardedFor: false }, { trustForwardedFor: true, externalUrl: EXTERNAL_ORIGIN, authEnabled: true, authUsers: USERS }]) {
     const dir = await tempDir();
@@ -326,6 +365,71 @@ test("upgrade: the standalone server shows the same notice once", async () => {
     await running.stop();
     assert.equal(await noticeCount(logPath), 1, `run ${run + 1}`);
   }
+});
+
+async function standalonePanel(dir: string, settings: Record<string, unknown>) {
+  const libraryPath = await createLibrary(dir);
+  await writeFile(join(dir, "index.html"), "<title>Panel</title>");
+  await writeFile(join(dir, "app.js"), "");
+  await writeFile(join(dir, "settings.json"), JSON.stringify({ host: "127.0.0.1", sessionSecret: SECRET, trustForwardedFor: true, sharedLibraries: [{ path: libraryPath, name: "Photos" }], ...settings }));
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
+  cleanups.push(() => running.stop());
+  const url = new URL(running.panelUrl);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin };
+  return {
+    // What the panel's Activity view asks for when it opens.
+    activity: async () => notices((await (await fetch(`${url.origin}/api/activity?type=system`, { headers })).json()).recent),
+    power: async (on: boolean) => fetch(`${url.origin}/api/servers/0/${on ? "start" : "stop"}`, { method: "POST", headers }),
+    status: async () => (await fetch(`${url.origin}/api/status`, { headers })).json(),
+  };
+}
+
+test("upgrade: the standalone panel shows the notice when it opens with Auto start off, before any start", async () => {
+  const dir = await tempDir();
+  const panel = await standalonePanel(dir, { port: await freePort(), autoStart: false });
+  assert.notEqual((await panel.status()).servers[0].state, "running");
+  const [entry] = await panel.activity();
+  assert.equal(entry?.ip, "this computer");
+  // The Start button, a Stop and another Start keep the one entry.
+  assert.equal((await panel.power(true)).status, 200);
+  assert.equal((await panel.status()).servers[0].state, "running");
+  assert.equal((await panel.power(false)).status, 200);
+  assert.equal((await panel.power(true)).status, 200);
+  assert.equal((await panel.activity()).length, 1);
+});
+
+test("upgrade: the standalone server shows the notice when its viewer can't start", async () => {
+  const panel = await standalonePanel(await tempDir(), { port: await occupiedPort(), autoStart: true });
+  assert.notEqual((await panel.status()).servers[0].state, "running");
+  assert.equal((await panel.activity()).length, 1);
+  // The command line without the panel: no server starts, and the log file still has the notice.
+  const dir = await tempDir();
+  const libraryPath = await createLibrary(dir);
+  const settingsPath = join(dir, "settings.json");
+  const logPath = join(dir, "log.jsonl");
+  await writeFile(settingsPath, JSON.stringify({ port: await occupiedPort(), host: "127.0.0.1", sessionSecret: SECRET, trustForwardedFor: true }));
+  await assert.rejects(runStandalone(["--settings", settingsPath, "--access-log", logPath, "--library", libraryPath], { log: () => {}, lanAddresses: [] }));
+  assert.equal(await noticeCount(logPath), 1);
+});
+
+test("recordOnce: an entry past the log's age doesn't hold back a new one", async () => {
+  const dir = await tempDir();
+  const filePath = join(dir, "log.jsonl");
+  let clock = 1000;
+  const log = createAccessLog({ filePath, maxAgeMs: 1000, now: () => clock });
+  await log.load();
+  const notice = { type: "system", event: NOTICE, ip: "this computer" };
+  assert.ok(log.recordOnce(notice));
+  assert.equal(log.recordOnce(notice), null);
+  await log.flush();
+  // The first notice is now past its age; the same log adds the replacement at once.
+  clock = 2001;
+  const replacement = log.recordOnce(notice);
+  assert.equal(replacement?.at, 2001);
+  assert.deepEqual(log.entries({ filters: [{ field: "event", value: NOTICE }] }).map((entry: Entry) => entry.at), [2001]);
+  // Cleared: the next attempt adds it too.
+  await log.clear();
+  assert.ok(log.recordOnce(notice));
 });
 
 // The panel answers on its own port, on this computer only; a proxy never reaches it (design §4.10).
