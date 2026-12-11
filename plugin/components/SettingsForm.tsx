@@ -16,6 +16,8 @@ interface SettingsFormProps {
   onTrustForwardedForChange?: (checked: boolean) => void;
   /** Built-in HTTPS is held (design §5): the fields are shown read-only. */
   httpsHeld?: boolean;
+  /** The Built-in HTTPS section, only while it is on, has saved paths or is held (Jelly S6b 5). */
+  showBuiltInHttps?: boolean;
   libraryOptions?: ReactNode;
   standalone?: boolean;
   message: string;
@@ -98,6 +100,7 @@ export function SettingsForm({
   onSignOutAll,
   onTrustForwardedForChange,
   httpsHeld = false,
+  showBuiltInHttps = true,
   standalone = false,
   message,
   messageIsError,
@@ -210,6 +213,8 @@ export function SettingsForm({
               <button className={`inline-flex h-8 items-center rounded-full px-3 text-[12px] font-medium ${authActionButtonClassName}`} type="button" disabled={busy} onClick={onSignOutAll}>Sign out all devices</button>
             </SettingRow>
           ) : null}
+          {showBuiltInHttps ? (
+            <>
           <SectionTitle>Built-in HTTPS (being removed)</SectionTitle>
           <SettingRow label="TLS Cert" help={httpsHeld ? "Kept as it was. Built-in HTTPS was removed." : "PEM certificate file used when HTTPS is enabled."}>
             <FilePathInput
@@ -233,6 +238,8 @@ export function SettingsForm({
               onChoose={onChooseHttpsFile && !httpsHeld ? () => onChooseHttpsFile("key") : undefined}
             />
           </SettingRow>
+            </>
+          ) : null}
         </div>
 
         <div id="accessSettingsPanel" role="tabpanel" aria-labelledby="accessSettingsTab" hidden={settingsTab !== "access"}>

@@ -219,7 +219,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.doesNotMatch(app, /value=\{userPasswords/);
   assert.match(uiSource, /<button className=\{`ml-auto inline-flex h-8 items-center rounded-full px-4 text-\[12px\] font-semibold \$\{primaryButtonClassName\}`\} type="submit" disabled=\{settingsInputDisabled\}>/);
   assert.match(uiSource, />\s*Save settings\s*<\/button>/);
-  assert.match(app, /saveSettings\(\{ forceSave: true, successMessage: "Saved" \}\)/);
+  assert.match(app, /saveSettings\(\{ forceSave: !starting, patch: nextPatch, successMessage: starting \? "" : successMessage \}\)/);
   assert.doesNotMatch(uiSource, /onBlur=\{[^}]*saveSettings/);
   assert.doesNotMatch(app, /saveSettings\(\{ forceSave: true, patch: \{ port:/);
   // A row keeps its own help while the server runs; the lock is explained once, by the server status panel.
@@ -572,7 +572,7 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   const opened: string[] = [];
   const dialogs: Array<{ properties?: string[]; title?: string }> = [];
   let status = {
-    settings: { customDomain: "", host: "0.0.0.0", port: 41532 },
+    settings: { customDomain: "", host: "0.0.0.0", port: 41532, httpsCertPath: "/certs/old.pem" },
     state: "stopped", url: "http://localhost:41532",
   };
   pluginWindow.eagle = {
@@ -631,7 +631,8 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     assert.ok(copyButton instanceof dom.window.HTMLButtonElement);
     copyButton.click();
     const endpoint = doc.querySelector("#accessUrl");
-    assert.ok(endpoint instanceof dom.window.HTMLInputElement);
+    // A textarea, so a long address wraps at narrow widths (Hammer S6b 11).
+    assert.ok(endpoint instanceof dom.window.HTMLTextAreaElement);
     endpoint.click();
     await waitFor(() => copied.length === 1 && opened.length === 1);
     assert.deepEqual(copied, ["http://dummy.local:41532"]);
@@ -1781,14 +1782,14 @@ test("the Advanced Sort progress follows the new library's scan after Eagle swit
 
   pluginWindow.eval(bundle.outputFiles[0].text);
   const progressText = () => dom.window.document.querySelector("[role=progressbar]")?.getAttribute("aria-valuetext") || "";
-  await waitFor(() => progressText() === "Ready · 3 items");
+  await waitFor(() => progressText() === "Ready, 3 items");
   assert.ok(eagleEvents.libraryChanged);
   eagleEvents.libraryChanged("/Users/xxx/Other.library");
   await waitFor(() => progressText() === "Scanning library… 10 / 100 (10%)");
   // Following continues until the new scan is done.
   sortIndex = { status: "ready", loaded: 100, total: 100 };
   // The panel asks once a second while a scan runs.
-  await waitFor(() => progressText() === "Ready · 100 items", { timeoutMs: 3000 });
+  await waitFor(() => progressText() === "Ready, 100 items", { timeoutMs: 3000 });
 });
 
 test("the Advanced Sort progress keeps being asked for until the scan has started and finished", async () => {
@@ -1847,7 +1848,7 @@ test("the Advanced Sort progress keeps being asked for until the scan has starte
   pluginWindow.eval(bundle.outputFiles[0].text);
   const progressText = () => dom.window.document.querySelector("[role=progressbar]")?.getAttribute("aria-valuetext") || "";
   await waitFor(() => progressText() === "Scanning library…");
-  await waitFor(() => progressText() === "Ready · 10 items", { timeoutMs: 8000 });
+  await waitFor(() => progressText() === "Ready, 10 items", { timeoutMs: 8000 });
   // Once ready, it stops asking.
   const settled = calls;
   await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -2452,8 +2453,9 @@ function heldDialogs() {
   };
 }
 
-async function pluginWithHeldDialogs() {
+async function pluginWithHeldDialogs({ httpsCertPath = "" } = {}) {
   const { control, manager } = controlledManager({ port: 41532 });
+  control.httpsCertPath = httpsCertPath;
   control.users = [{ username: "alice", role: "viewer", hasPassword: true }, { username: "bob", role: "viewer", hasPassword: true }];
   const dialogs = heldDialogs();
   const host = fakeEagleHost({ dialog: dialogs.dialog });
@@ -2522,7 +2524,8 @@ test("while one Remove confirmation is open, another Remove doesn't ask, so two 
 });
 
 test("a TLS file chosen after the window re-read new settings is not applied to them", async () => {
-  const plugin = await pluginWithHeldDialogs();
+  // The Built-in HTTPS fields are shown only with saved paths (Jelly S6b 5).
+  const plugin = await pluginWithHeldDialogs({ httpsCertPath: "/saved/first.pem" });
   const { button, control, dialogs, host } = plugin;
   const certPath = () => plugin.find<HTMLInputElement>('input[aria-label="TLS certificate path"]')!.value;
   await waitFor(() => { if (!dialogs.asked.length) button("Choose certificate file").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });

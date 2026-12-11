@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
-- **Built-in HTTPS** (your own certificate files) will be removed in the next version. The panel shows a notice with **Set up Tailscale** and **Use without encryption…**. After moving to Tailscale, the viewer has a new address and QR code: add bookmarks and home-screen apps again, viewer preferences start fresh, and everyone signs in again. See [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
+- **Built-in HTTPS** (your own certificate files) will be removed in the next version. The panel shows a notice with **Set up Tailscale**, which opens **Settings → Connection** and turns built-in HTTPS off only when you save the Tailscale address there, and **Close**. In the next version a server that still uses it won't start, and the notice also offers **Use without encryption…**. After moving to Tailscale, the viewer has a new address and QR code: add bookmarks and home-screen apps again, viewer preferences start fresh, and everyone signs in again. See [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 
 ## [0.8.2] - 2026-12-04
 
@@ -99,7 +99,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Added an Activity panel to the server window, with connected devices, activity over time, and recent events you can filter and search.
 - The server now keeps an access log of sign-ins, refused requests, item edits (which fields, not their values), content views, failed requests, server start and stop, and settings changes, with the client address, user, and library id. Successful browsing isn't kept. The log can be exported as CSV or JSON Lines.
 - Added a blocked address list (single addresses or CIDR ranges) to the Activity panel. Blocks apply immediately, even while the server is running; loopback addresses cannot be blocked.
-- When visitors connect through a tunnel on this computer (such as Cloudflare Tunnel or ngrok), the Activity panel shows this computer's IP instead of theirs. If your tunnel sends the visitor's IP, set `"trustForwardedFor": true` in `settings.json` to show it; see [how to set it up](docs/EAGLE_PLUGIN_SPEC.md#tunnels-and-reverse-proxies).
+- When visitors connect through a tunnel on this computer (such as Cloudflare Tunnel or ngrok), the Activity panel shows this computer's IP instead of theirs. If your tunnel sends the visitor's IP, set `"trustForwardedFor": true` in `settings.json` to show it; see [how to set it up](https://github.com/tuki0918/eagle-media-preview-server/blob/v0.8.2/docs/EAGLE_PLUGIN_SPEC.md#tunnels-and-reverse-proxies) (this was replaced by [Device addresses behind Tailscale](docs/EAGLE_PLUGIN_SPEC.md#device-addresses-behind-tailscale)).
 
 ## [0.6.3] - 2026-11-01
 

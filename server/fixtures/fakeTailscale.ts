@@ -136,7 +136,7 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
       case "GET /localapi/v0/profiles/current":
         return send(res, 200, current ? { ID: current.id, Name: `${current.id}@example.com`, NodeID: current.nodeId } : { ID: "" });
       case "GET /localapi/v0/status?peers=false":
-        return send(res, 200, { ...state.status, Self: current ? { ID: current.nodeId, DNSName: `${current.dnsName}.`, TailscaleIPs: current.ips, HostName: "studio-mac" } : null, Version: state.version });
+        return send(res, 200, { ...(current ? { CertDomains: [current.dnsName] } : {}), ...state.status, Self: current ? { ID: current.nodeId, DNSName: `${current.dnsName}.`, TailscaleIPs: current.ips, HostName: "studio-mac" } : null, Version: state.version });
       case "GET /localapi/v0/serve-config": {
         const loaded = current ? current.config : null;
         const etag = state.mangleEtag ? state.mangleEtag(etagOf(loaded)) : etagOf(loaded);

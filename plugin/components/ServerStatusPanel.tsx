@@ -51,6 +51,10 @@ interface ServerStatusPanelProps {
   tailscale?: { checked: boolean; details: ReactNode; onChange: (checked: boolean) => void } | null;
   /** B1 or B2 (§7.5), above everything else. */
   banner?: ReactNode;
+  /** The Built-in HTTPS row, only while it is on, has saved paths or is held (Jelly S6b 5). */
+  showBuiltInHttps?: boolean;
+  /** The QR is shown faded: the address doesn't open yet (forwarding isn't on). */
+  qrMuted?: boolean;
 }
 
 export function ServerStatusPanel({
@@ -83,6 +87,8 @@ export function ServerStatusPanel({
   endpointNote,
   tailscale,
   banner,
+  showBuiltInHttps = true,
+  qrMuted = false,
 }: ServerStatusPanelProps) {
   const running = serverState === "running";
   const fieldValue = endpoint ? endpoint.value : url;
@@ -93,9 +99,7 @@ export function ServerStatusPanel({
       <div className="flex items-start justify-between gap-3">
         <div className="grid min-w-0 gap-2">
           <SectionHeading icon={<ServerIcon />}>Server Status</SectionHeading>
-          <p className="m-0 text-[11.5px] leading-snug text-[#7a7f88]">
-            {running ? "The viewer is available at the endpoint below." : "Start the server to open the viewer from your devices."}
-          </p>
+          {running ? <p className="m-0 text-[11.5px] leading-snug text-[#7a7f88]">The viewer is available at the endpoint below.</p> : null}
         </div>
         <div className="inline-flex shrink-0 items-center gap-2.5">
           <StatusBadge state={serverState} label={statusLabel} pending={statusPending} />
@@ -108,7 +112,7 @@ export function ServerStatusPanel({
           <div className="grid gap-1.5">
             <label className={fieldLabelClassName} htmlFor="accessUrl">Endpoint URL</label>
             <div className="grid grid-cols-[minmax(0,1fr)_40px] items-center gap-2">
-              <input id="accessUrl" className={`h-10 min-w-0 cursor-pointer rounded-xl border border-transparent bg-[#f4f4f6] px-3 text-[13px] font-medium outline-0 transition-colors placeholder:font-normal placeholder:text-[#9a9ea6] hover:bg-[#ececef] ${endpoint?.muted ? "text-[#9a9ea6]" : "text-[#171717]"}`} type="text" readOnly value={fieldValue} placeholder={endpoint?.blocked ? "" : "Start the server to get a URL"} title={fieldValue && running ? "Open in browser" : undefined} onClick={running || !endpoint ? onOpenEndpointUrl : undefined} />
+              <textarea id="accessUrl" className={`min-h-10 min-w-0 cursor-pointer resize-none break-all rounded-xl border border-transparent bg-[#f4f4f6] px-3 py-2.5 text-[13px] font-medium leading-tight outline-0 transition-colors [field-sizing:content] hover:bg-[#ececef] ${endpoint?.muted ? "text-[#9a9ea6]" : "text-[#171717]"}`} rows={1} readOnly value={fieldValue} title={fieldValue && running ? "Open in browser" : undefined} onClick={running || !endpoint ? onOpenEndpointUrl : undefined} />
               <button className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[#e6e6e9] bg-white p-0 text-[#3a3f47] transition-colors hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45" type="button" aria-label="Copy endpoint URL" title={urlCopied ? "Copied" : "Copy endpoint URL"} disabled={formDisabled || !fieldValue} onClick={onCopyAccessUrl}>
                 {urlCopied ? <CheckIcon className="h-[18px] w-[18px] text-[#178c35]" /> : <CopyIcon className="h-5 w-5" />}
               </button>
@@ -157,7 +161,7 @@ export function ServerStatusPanel({
               description={tailscale?.checked ? "Not needed for Tailscale." : "Devices on this Wi-Fi without Tailscale. Not encrypted."}
               onChange={onPublicNetworkChange}
             />
-            <OptionRow
+            {showBuiltInHttps ? <OptionRow
               checked={httpsEnabled}
               disabled={formDisabled}
               icon={<ShieldIcon />}
@@ -166,14 +170,14 @@ export function ServerStatusPanel({
               actionLabel="Read docs"
               onAction={onHttpsDocsOpen}
               onChange={onHttpsEnabledChange}
-            />
+            /> : null}
           </div>
         </div>
 
         <aside className="grid justify-items-center gap-1.5 max-[520px]:justify-items-start">
           <span className={`${fieldLabelClassName} block text-center`}>Quick Access (QR)</span>
           <div className="grid h-[124px] w-[124px] place-items-center overflow-hidden rounded-xl border border-[#e6e6e9] bg-white text-[#c8ccd4]" aria-label="QR code">
-            {qrSrc ? <img className="h-[112px] w-[112px]" src={qrSrc} alt={url || "QR code"} /> : <EmptyQrIcon className="h-9 w-9" />}
+            {qrSrc ? <img className={`h-[112px] w-[112px] ${qrMuted ? "opacity-25" : ""}`} data-muted={qrMuted ? "true" : undefined} src={qrSrc} alt={url || "QR code"} /> : <EmptyQrIcon className="h-9 w-9" />}
           </div>
           {caption ? <span className="max-w-[124px] text-center text-[10.5px] leading-snug text-[#9a9ea6]" data-testid="qrCaption">{caption}</span> : null}
         </aside>
@@ -197,9 +201,9 @@ export function SortIndexProgress({ sortIndex, libraryName }: { sortIndex: SortI
   const known = status === "building" && total > 0;
   const percent = status === "ready" ? 100 : known ? Math.min(100, Math.floor((loaded / total) * 100)) : 0;
   const detail = status === "ready"
-    ? `Ready · ${loaded.toLocaleString()} ${loaded === 1 ? "item" : "items"}`
+    ? `Ready, ${loaded.toLocaleString()} ${loaded === 1 ? "item" : "items"}`
     : status === "failed"
-    ? "Scan failed · retried when a viewer connects"
+    ? "Scan failed, retried when a viewer connects"
     : known
     ? `Scanning library… ${loaded.toLocaleString()} / ${total.toLocaleString()} (${percent}%)`
     : "Scanning library…";

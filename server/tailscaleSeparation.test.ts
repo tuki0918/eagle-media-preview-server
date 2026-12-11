@@ -97,7 +97,7 @@ test("forwarding on and the server stopped: warning; a listener on the port: err
   await manager.stop();
   const stopped = await forwarding.read();
   assert.equal(stopped.forwarding.code, "on_stopped");
-  assert.equal(stopped.forwarding.style, "warning");
+  assert.equal(stopped.forwarding.style, "normal"); // Jelly S6b 10: a normal stop is not a warning
   assert.equal(stopped.check, null);
   const requests = api.requests.length;
   // Another app takes the port; the server's start fails (D11) and the line shows the error.

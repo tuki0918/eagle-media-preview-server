@@ -32,6 +32,8 @@ export interface PanelServer {
   authEnabled: boolean;
   httpsEnabled: boolean;
   publicNetwork: boolean;
+  /** B2 before S7, B1 and the hold from S7 (design §5, §7.5). */
+  legacyHttps?: { value: unknown; held: boolean; notice: "removal_warning" | "removed" | null };
   libraries: Array<{ name: string; status: string }>;
   /** Advanced Sort progress by library; omitted while sort is off or the viewer is stopped. */
   sortIndexes?: PanelLibrarySortIndex[];

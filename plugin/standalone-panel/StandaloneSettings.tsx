@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { authUserKey, SettingsForm } from "../components/SettingsForm";
 import { ServerAlert, ServerStartAlert } from "../components/ServerAlert";
 import { ServerStatusPanel } from "../components/ServerStatusPanel";
+import { LegacyHttpsBanner } from "../components/LegacyHttpsBanner";
+import { dialogs } from "../remoteAccess";
+import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 import { createQrDataUrl } from "../qrCode";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
 import type { PanelSettings, PanelSettingSwitch } from "../service/standaloneSettings.cjs";
@@ -9,13 +12,15 @@ import type { AuthUser, LibraryCandidate, PluginSettings, SettingsTab, SharedLib
 import { errorMessage, PanelApiError, postJson, request } from "./panelApi";
 import { LibrarySortIndexes } from "./LibrarySortIndexes";
 
-function StandaloneServerStatus({ server, autoStart, pending, busy, onPower, onSwitch }: {
+export function StandaloneServerStatus({ server, autoStart, pending, busy, onPower, onSwitch, onLegacyHttps }: {
   server: PanelServer;
   autoStart?: boolean;
   pending: "Starting" | "Stopping" | "Restarting" | null;
   busy: boolean;
   onPower(checked: boolean): void;
   onSwitch?: (field: PanelSettingSwitch, checked: boolean) => void;
+  /** B1 and B2 (design §5, §7.5): Set up Tailscale opens Connection; the others act at once. */
+  onLegacyHttps?: (action: "set_up" | "http" | "dismiss") => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
@@ -42,6 +47,16 @@ function StandaloneServerStatus({ server, autoStart, pending, busy, onPower, onS
       {server.state === "error" && !pending && <ServerStartAlert message={server.error} port={server.port} />}
       {copyError && <ServerAlert title="Could not copy the endpoint URL" message={copyError} />}
       <ServerStatusPanel
+        banner={server.legacyHttps?.notice && onLegacyHttps ? (
+          <LegacyHttpsBanner
+            notice={server.legacyHttps.notice}
+            disabled={pending !== null || busy}
+            onSetUpTailscale={() => onLegacyHttps("set_up")}
+            onUseWithoutEncryption={() => onLegacyHttps("http")}
+            onClose={() => onLegacyHttps("dismiss")}
+          />
+        ) : null}
+        showBuiltInHttps={server.httpsEnabled || Boolean(server.legacyHttps?.held || server.legacyHttps?.notice)}
         authEnabled={server.authEnabled}
         formDisabled={pending !== null || busy}
         powerDisabled={!server.libraries.length}
@@ -229,8 +244,20 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             : library),
         },
       };
+      // A first address while built-in HTTPS is on: the other changes are saved, then the address
+      // is the explicit resolution of B1 or B2 (design §5; Hammer S6b 6, 7).
+      const newUrl = String(draft.externalUrl || "").trim();
+      const resolving = newUrl !== "" && !String(form.settings.externalUrl || "").trim() && Boolean(form.settings.httpsEnabled);
+      if (resolving) payload.settings = { ...payload.settings, externalUrl: form.settings.externalUrl || "" };
       const saved = await submitSettings("/api/settings", payload);
       if (!saved) return;
+      if (resolving) {
+        const response = await postJson("/api/settings/legacy-https", { action: "tailscale", externalUrl: newUrl, revision: saved.form.revision });
+        onSnapshot(await response.json());
+        await load();
+        setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
+        return;
+      }
       applyForm(saved.form);
       onSnapshot(saved.snapshot);
       setNotice({ message: "Settings saved. They apply when the viewer starts.", error: false });
@@ -254,7 +281,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       return;
     }
     if (checked && field === "httpsEnabled" && (!form.settings.httpsCertPath || !form.settings.httpsKeyPath)) {
-      showSettingsError("Save the certificate and key paths in Settings → Security before enabling HTTPS.");
+      showSettingsError("Save the certificate and key paths in Settings → Connection before enabling HTTPS.");
       return;
     }
     setSwitching(field);
@@ -272,8 +299,32 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     }
   }
 
+  async function legacyHttps(action: "set_up" | "http" | "dismiss") {
+    if (!form || busy) return;
+    if (action === "set_up") {
+      setExpanded(true);
+      setTab("connection");
+      return;
+    }
+    if (action === "http") {
+      const d6 = dialogs.d6();
+      if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
+    }
+    setBusy(true);
+    try {
+      const response = await postJson("/api/settings/legacy-https", action === "dismiss" ? { action } : { action, revision: form.revision });
+      onSnapshot(await response.json());
+      if (action !== "dismiss") await load();
+    } catch (error) {
+      showSettingsError(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const status = (
     <StandaloneServerStatus
+      onLegacyHttps={form ? (action) => void legacyHttps(action) : undefined}
       server={server}
       autoStart={form?.settings.autoStart}
       pending={pending || (switching && switching !== "autoStart" && running ? "Restarting" : null)}
@@ -299,6 +350,18 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       {status}
       <SettingsForm
         standalone
+        showBuiltInHttps={Boolean(form.settings.httpsEnabled || form.settings.httpsCertPath || form.settings.httpsKeyPath || server.legacyHttps?.held || server.legacyHttps?.notice)}
+        httpsHeld={Boolean(server.legacyHttps?.held)}
+        tailscaleSection={(
+          <StandaloneTailscaleSection
+            value={String(draft.externalUrl || "")}
+            saved={String(form.settings.externalUrl || "")}
+            port={Number(draft.port) || server.port}
+            disabled={locked}
+            onChange={(externalUrl) => update({ externalUrl })}
+            onCopy={(command) => void navigator.clipboard.writeText(command).catch((error) => showSettingsError(errorMessage(error)))}
+          />
+        )}
         authEnabled={Boolean(draft.authEnabled)}
         authUsers={users}
         busy={busy || switching !== null}

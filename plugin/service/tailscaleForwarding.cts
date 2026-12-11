@@ -122,6 +122,8 @@ type View =
     address: { host: string; servePort: number; origin: string };
     /** The address names this Mac. Turn on, Move and the check need it saved and matching. */
     addressMatches: boolean;
+    /** HTTPS Certificates are on for this Mac (§6 step 4'). Turn on and Move need it. */
+    httpsReady: boolean;
     addressSet: boolean;
     forwarding: ForwardingLine;
     alsoForwarded: Array<{ servePort: number; origin: string; offer: Offer | null }>;
@@ -141,7 +143,7 @@ type View =
 type ActResult =
   | { kind: "done"; view: View }
   | { kind: "stale"; view: View; reoffer: Offer | null }
-  | { kind: "refused"; reason: CopyReason | "port_in_use" | "port_unknown"; view: View }
+  | { kind: "refused"; reason: CopyReason | "port_in_use" | "port_unknown" | "https_off"; view: View }
   | { kind: "not_changed"; view: View }
   | { kind: "failed"; view: View }
   | { kind: "no_answer"; view: View }
@@ -303,7 +305,8 @@ function sendCheckRequest({ address, servePort, host, challenge, connect = tls.c
   });
 }
 
-interface Identity { profileId: string; nodeId: string; dnsName: string; ips: unknown }
+/** `httpsReady`: this Mac's name is in the status's CertDomains (HTTPS Certificates on, §6 step 4'). */
+interface Identity { profileId: string; nodeId: string; dnsName: string; ips: unknown; httpsReady: boolean }
 
 type ConsistentRead =
   | { ok: true; identity: Identity; parsed: ParsedServeConfig; etag: string | null }
@@ -335,7 +338,9 @@ async function readIdentity(api: LocalApi): Promise<Identity | { reason: CopyRea
   const self = status.Self;
   if (status.BackendState !== "Running" || !isRecord(self)) return { reason: "not_connected" };
   if (typeof self.ID !== "string" || !self.ID || typeof self.DNSName !== "string" || !self.DNSName) return { reason: "not_connected" };
-  return { profileId, nodeId: self.ID, dnsName: normalizeDnsName(self.DNSName), ips: self.TailscaleIPs };
+  const dnsName = normalizeDnsName(self.DNSName);
+  const certDomains = Array.isArray(status.CertDomains) ? status.CertDomains.filter((entry): entry is string => typeof entry === "string").map(normalizeDnsName) : [];
+  return { profileId, nodeId: self.ID, dnsName, ips: self.TailscaleIPs, httpsReady: certDomains.includes(dnsName) };
 }
 
 function sameIdentity(a: Identity, b: Identity) {
@@ -359,7 +364,7 @@ async function consistentRead(api: LocalApi): Promise<ConsistentRead> {
 
 function lineStyle(code: LineCode): ForwardingLine["style"] {
   if (code === "on_listener") return "error";
-  if (code === "on_stopped" || code === "other_port") return "warning";
+  if (code === "other_port") return "warning";
   return "normal";
 }
 
@@ -464,7 +469,9 @@ function createTailscaleForwarding({
     if (!read.ok) return { available: false, reason: read.reason, commands: commandsFor(server) };
     const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
-    const allowed = permissions(address, scope);
+    const permitted = permissions(address, scope);
+    // Nothing that creates a mapping is offered until HTTPS Certificates are on (§6 step 4').
+    const allowed = { ...permitted, canCreate: permitted.canCreate && read.identity.httpsReady };
     const forwarding = await lineFor(read, address.servePort, server, allowed, scope);
     const alsoForwarded: Extract<View, { available: true }>["alsoForwarded"] = [];
     if (read.parsed.ok) {
@@ -484,6 +491,7 @@ function createTailscaleForwarding({
       build,
       address: { host: address.host, servePort: address.servePort, origin: address.origin },
       addressMatches: address.addressMatches,
+      httpsReady: read.identity.httpsReady,
       addressSet: address.addressSet,
       forwarding,
       alsoForwarded,
@@ -548,7 +556,7 @@ function createTailscaleForwarding({
   }
 
   type Decision =
-    | { stage: "preflight"; result: "stale" | "refused"; reason?: CopyReason | "port_in_use" | "port_unknown"; server: ServerState }
+    | { stage: "preflight"; result: "stale" | "refused"; reason?: CopyReason | "port_in_use" | "port_unknown" | "https_off"; server: ServerState }
     | { stage: "answered"; status: number; expected: JsonObject }
     | { stage: "unanswered"; expected: JsonObject }
     | { stage: "refused_answer"; reason: CopyReason };
@@ -592,6 +600,8 @@ function createTailscaleForwarding({
           // Turn on and Move: to this server's port at the configured address, both as confirmed.
           && (!creates || (server.port === bound.viewerPort && configured.addressSet && configured.addressMatches && configured.servePort === bound.servePort));
         if (!matches) return { stage: "preflight", result: "stale", server };
+        // §6 step 4': no certificate for this Mac's name, nothing is written.
+        if (creates && !fresh.identity.httpsReady) return { stage: "preflight", result: "refused", reason: "https_off", server };
         // Turn on step 3, Move step 1: the port must be free when this server doesn't hold it now.
         if (creates && server.listeningPort !== bound.viewerPort) {
           const result = await probe(bound.viewerPort!);

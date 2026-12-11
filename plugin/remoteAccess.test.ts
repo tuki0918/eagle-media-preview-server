@@ -2,7 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { allTexts, checkCaption, copyPathHelp, d10For, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText } from "./remoteAccess";
+import { allTexts, checkCaption, copyPathHelp, d10For, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText } from "./remoteAccess";
 
 // S6 Shell rows (design §9): the words of §7.1, §7.3–§7.6 as the panel shows them.
 
@@ -19,6 +19,7 @@ function view(code: string, { targetPort = 41532 as number | null, offers = [] a
     build: null,
     address: { host: DNS, servePort: 443, origin: `https://${DNS}` },
     addressMatches: true,
+    httpsReady: true,
     addressSet: true,
     forwarding: { code, style: "normal", servePort: 443, targetPort, listener: null, offers },
     alsoForwarded: also,
@@ -30,8 +31,8 @@ function view(code: string, { targetPort = 41532 as number | null, offers = [] a
 test("the §7.1 forwarding line in each state, with its style and buttons", () => {
   const rows: Array<[string, Parameters<typeof view>[1], string, string, string[]]> = [
     ["off", { targetPort: null, offers: [offer("turn_on")] }, "Forwarding: off", "normal", ["Turn on forwarding"]],
-    ["on", { offers: [offer("turn_off")] }, `Forwarding: on, https://${DNS} → port 41532`, "normal", ["Turn off forwarding"]],
-    ["on_stopped", { offers: [offer("turn_off")] }, "Forwarding is on while the server is stopped. If another app uses port 41532, devices allowed to reach this Mac can reach it.", "warning", ["Turn off forwarding"]],
+    ["on", { offers: [offer("turn_off")] }, "Forwarding: on, to port 41532", "normal", ["Turn off forwarding"]],
+    ["on_stopped", { offers: [offer("turn_off")] }, "Forwarding is still on. Turn it off if you won't use the server for a while.", "normal", ["Turn off forwarding"]],
     ["on_listener", { offers: [offer("turn_off")] }, "Something is listening on port 41532, and Tailscale is set to forward to it.", "error", ["Turn off forwarding"]],
     ["other_port", { targetPort: 3000, offers: [offer("turn_off", { confirm: "D8" }), offer("move", { confirm: "D8" })] }, `Tailscale forwards https://${DNS} to port 3000 on this Mac. This server uses port 41600. This forwarding may belong to another app.`, "warning", ["Change…"]],
     ["null_config", { targetPort: null, offers: [offer("turn_on", { confirm: "D14" })] }, "Tailscale returned no Serve settings.", "normal", ["Turn on forwarding"]],
@@ -42,7 +43,7 @@ test("the §7.1 forwarding line in each state, with its style and buttons", () =
     ["other_settings", { targetPort: null }, "Port 443 has other Tailscale settings. The plugin doesn't change them. Check with tailscale serve status --json.", "normal", []],
   ];
   for (const [code, options, text, style, buttons] of rows) {
-    const line = forwardingLine(view(code, options), code === "other_port" ? 41600 : 41532);
+    const line = forwardingLine(view(code, options), code === "other_port" ? 41600 : 41532, `https://${DNS}`);
     assert.equal(line.text, text, code);
     assert.equal(line.style, style, code);
     assert.deepEqual(line.buttons.map((button) => button.label), buttons, code);
@@ -52,15 +53,21 @@ test("the §7.1 forwarding line in each state, with its style and buttons", () =
   assert.equal(forwardingLine(view("other_port", { targetPort: 3000, offers: [offer("turn_off", { confirm: "D8" })] }), 41532).buttons[0].kind, "change");
   // Tailscale can't be read: stopping the server doesn't turn it off, with the status command.
   const unreadable = forwardingLine({ available: false, reason: "unconfirmed", commands: copyCommands(443, 41532) } as any, 41532);
-  assert.equal(unreadable.text, "Tailscale can't be checked on this Mac. Stopping the server doesn't turn off Tailscale forwarding. Check with tailscale serve status --json.");
+  assert.equal(unreadable.text, "Stopping the server doesn't turn off Tailscale forwarding. Check with tailscale serve status --json.");
+  // Hammer S6b 5, Jelly 8: a mapping is named by the identity the classification used. At the
+  // Endpoint's address only the port; another configured name (B) or no Endpoint shows A's origin.
+  assert.equal(forwardingLine(view("on", { offers: [offer("turn_off")] }), 41532, null).text, `Forwarding: on, https://${DNS} to port 41532`);
+  const manual = { ...view("on", { offers: [offer("turn_off")] }), address: { host: "other-mac.tail1234.ts.net", servePort: 443, origin: "https://other-mac.tail1234.ts.net" }, addressMatches: false };
+  assert.equal(forwardingLine(manual, 41532, manual.address.origin).text, `Forwarding: on, https://${DNS} to port 41532`);
+  assert.match(forwardingLine({ ...view("other_port", { targetPort: 3000 }), address: manual.address }, 41532, manual.address.origin).text, new RegExp(`^Tailscale forwards https://${DNS.replace(/\./g, "\\.")} to port 3000`));
   assert.equal(unreadable.commands, true);
   // Also forwarded, with its own Turn off.
   const also = alsoForwardedLines(view("on", { also: [{ servePort: 8443, origin: `https://${DNS}:8443`, offer: offer("turn_off") }] }), 41532);
-  assert.deepEqual(also.map((entry) => [entry.text, entry.button?.label]), [[`Also forwarded: https://${DNS}:8443 → port 41532`, "Turn off forwarding"]]);
+  assert.deepEqual(also.map((entry) => [entry.text, entry.button?.label]), [[`Also forwarded: https://${DNS}:8443 to port 41532`, "Turn off forwarding"]]);
 });
 
 test("the status line from detection (§6 step 1, §8.0)", () => {
-  assert.equal(statusLine(view("off")), "Connected as studio-mac");
+  assert.equal(statusLine(view("off")), "Tailscale connected, this Mac is studio-mac.");
   assert.equal(statusLine({ available: false, reason: "not_installed", commands: copyCommands(443, 1) } as any), "Tailscale isn't installed.");
   assert.equal(statusLine({ available: false, reason: "not_connected", commands: copyCommands(443, 1) } as any), "Sign in to Tailscale.");
   assert.equal(statusLine(null), "Tailscale can't be checked on this Mac.");
@@ -80,26 +87,32 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
   ];
   for (const [input, expected] of rows) assert.deepEqual(endpointState(input), expected, JSON.stringify(input));
   assert.equal(checkCaption("ok"), "This Mac reached this server at this address.");
-  assert.equal(checkCaption("no_answer"), "No answer at this address.");
-  assert.equal(checkCaption("certificate"), "The address's certificate isn't valid yet.");
-  assert.equal(checkCaption("another_server"), "Another server answered at this address.");
-  assert.equal(checkCaption("address_mismatch"), "The address doesn't match this server's HTTPS address.");
+  assert.equal(checkCaption("no_answer"), "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.");
+  assert.equal(checkCaption("certificate"), "The address's certificate isn't ready yet. Try again in a minute.");
+  assert.equal(checkCaption("another_server"), "Another server answered at this address. Turn off the other forwarding, or use another port.");
+  assert.equal(checkCaption("address_mismatch"), "This address isn't the one saved in Connection. Use this address, or open Connection.");
+  // Hammer S6b 11: an invalid address shows the §7.3 detail with the refusal.
+  assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
   assert.equal(startBlockedMessage("remote_requires_loopback_bind").action?.label, "Fix automatically");
   assert.equal(startBlockedMessage("remote_and_lan").message, "Tailscale and Same network can't be on together.");
 });
 
 test("copy command from the real ports: --set-path=/, no --bg, the keep-open text; D3 says Control-C and closing the window", () => {
   const commands = copyCommands(8443, 41600);
-  const help = copyPathHelp(commands, 8443);
+  // The panel's own command (no service loaded) is the service's, character for character.
+  assert.equal(serveCommand(8443, 41600), commands.serve);
+  assert.equal(serveCommand(443, 41532), copyCommands(443, 41532).serve);
+  const help = copyPathHelp(commands.serve, { appStoreCli: commands.appStoreCli });
   assert.equal(help.command, "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
   assert.doesNotMatch(help.command!, /--bg/);
-  assert.equal(help.lines[0], "Start the server first. Then run this in Terminal and keep the window open while your devices connect.");
-  assert.match(help.lines[1], /^To stop, press Control-C in that window, then check that tailscale serve status --json shows port 8443 neither at the top level nor under Foreground\. Do this before you stop the server or change the port\. Closing the window also stops it, but you can't see the result\.$/);
-  assert.match(help.lines.join(" "), /Don't use tailscale funnel: it makes the library public\./);
-  assert.equal(help.appStore, "Using the App Store app? Use /Applications/Tailscale.app/Contents/MacOS/Tailscale in place of tailscale.");
-  assert.match(copyPathHelp(commands, 8443, { windows: true }).lines[0], /run this in a command window/);
+  assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
+  assert.equal(help.appStore, "With the App Store app, use /Applications/Tailscale.app/Contents/MacOS/Tailscale in place of tailscale.");
+  assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
+  // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
+  const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
+  assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints in Settings, Connection."]);
   // No off command on this path; the hand-made --bg off command is never part of the help.
-  assert.doesNotMatch(JSON.stringify(help), /off\b(?!.*Foreground)/);
+  assert.doesNotMatch(JSON.stringify(help) + JSON.stringify(first), /\boff\b/);
   const d3 = dialogs.d3(8443);
   assert.deepEqual([d3.id, d3.type, d3.message, d3.buttons], ["D3", "info", "Also stop Tailscale forwarding?", ["Done"]]);
   assert.match(d3.detail, /Press Control-C in the Terminal window running tailscale serve, then check that tailscale serve status --json shows port 8443 neither at the top level nor under Foreground\./);
@@ -117,8 +130,8 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
   expect(dialogs.d4(), "D4", "warning", "Devices on this Wi-Fi connect without encryption.", ["Cancel", "Turn on"]);
   expect(dialogs.d5(), "D5", "warning", "Sign out everyone?", ["Cancel", "Sign out all"]);
   expect(dialogs.d6(), "D6", "warning", "Use this server without encryption?", ["Cancel", "Use without encryption"]);
-  expect(dialogs.d7(origin, 443, 41532), "D7", "question", "Let the plugin change Tailscale settings?", ["Cancel", "Turn on"]);
-  assert.match(dialogs.d7(origin, 443, 41532).detail, new RegExp(`^It forwards ${origin.replace(/\./g, "\\.")} to this server's port 41532\\. .*only when port 443 is unused in Tailscale`));
+  expect(dialogs.d7(origin), "D7", "question", "Turn on Tailscale forwarding?", ["Cancel", "Turn on"]);
+  assert.equal(dialogs.d7(origin).detail, `Tailscale will send ${origin} to this server. It stays on, also when the server stops or Eagle quits, until you turn it off here.`);
   expect(dialogs.d8(origin, 3000, 41532, true), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding", "Move forwarding to port 41532"]);
   expect(dialogs.d8(origin, 3000, 41532, false), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding"]);
   expect(dialogs.d9(443, true), "D9", "info", "Port 443 is already used in Tailscale Serve.", ["Use port 8443", "Close"]);

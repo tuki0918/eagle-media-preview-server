@@ -22,10 +22,10 @@ From Tailscale's [pricing](https://tailscale.com/pricing), [free plans](https://
 
 - Tailscale's free Personal plan is for personal, non-commercial use. It allows up to 6 users and any number of your own devices. Tailscale lists no data limit.
 - Using this for work? Tailscale's free plan isn't meant for business use. Use **Same network** on your office network, as in the business example in the README, or a paid Tailscale plan.
-- Tailscale can suspend or close an account, with or without notice, for what its Acceptable Use Policy forbids. That includes illegal content, sharing material that infringes other people's rights (such as films or photos you don't own, shared with other people), malware, phishing, and putting an undue load on Tailscale's service. Tailscale describes no appeal process.
+- Tailscale can suspend or close an account, with or without notice, for what its Acceptable Use Policy forbids. That includes illegal content, sharing material that infringes other people's rights, malware, phishing, and putting an undue load on Tailscale's service. Tailscale describes no appeal process.
 - Tailscale says it doesn't monitor, and can't monitor, what you send. Your photos and videos are encrypted between your own devices.
 - Viewing your own library on your own devices is what this feature is for.
-- Don't use `tailscale funnel`: it makes the library public. The plugin refuses it.
+- Don't use `tailscale funnel`: it makes the library public. The plugin won't change a port that has Funnel settings, but it can't stop Funnel set up by hand; requests through it still need a user name and password.
 
 Read the linked pages for the full terms. They can change.
 
@@ -39,23 +39,25 @@ Read the linked pages for the full terms. They can change.
 
 On macOS, with the Tailscale app downloaded from Tailscale's website, the Tailscale row has **Turn on forwarding**. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The row then shows "Forwarding: on" with **Check connection**.
 
+If HTTPS Certificates are off, the row says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
+
 The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or when the plugin can't confirm Tailscale's settings. The row then says why, and shows the command instead.
 
 ### With the command
 
-The panel shows the command for your port, for example:
+When you turn on **Tailscale**, the row shows the command with the server's own port, for example with the default port 41532:
 
 ```bash
-tailscale serve --https=443 --set-path=/ http://127.0.0.1:41595
+tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
 ```
 
 1. Start the server.
 2. Run the command in Terminal. **Keep the Terminal window open while your devices connect.** Forwarding stops when the command stops.
-3. Enter the `https://` address that the command printed in the **HTTPS address** field in **Settings → Connection**.
+3. Enter the `https://` address that the command printed in the **HTTPS address** field in **Settings → Connection**, and save it. You can do this while the server runs; it restarts with the address.
 
 To stop it, press Control-C in that Terminal window. Closing the window also stops it, but you can't see the result.
 
-With the App Store app, run the command with the `tailscale` command-line tool that the app can install. See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
+With the App Store app, run the command with the app's own executable, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, in place of `tailscale`. See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
 
 ### Why the two differ
 
@@ -63,7 +65,9 @@ The switch's forwarding stays on until you turn it off, and the panel always sho
 
 ### Servers without a screen
 
-For the standalone server on a machine without a desktop, run the same command under the same service manager that runs the server, so it starts and stops with it. The standalone server prints the command for each server.
+For the standalone server on a machine without a desktop, run the same command under the same service manager that runs the server. The standalone server prints the command for each server, and its management panel shows it in **Settings → Connection**.
+
+To stop, stop the forwarding first, check with `tailscale serve status --json` that the port is gone (see below), and only then stop the server. Then no other program can take the server's port while Tailscale still forwards to it.
 
 ### What stays on
 
@@ -72,13 +76,13 @@ Forwarding stays on when you stop the server or quit Eagle, until you turn it of
 ### How to turn forwarding off
 
 - In the panel: **Turn off forwarding** in the Tailscale row.
-- Without the panel: first run `tailscale serve status --json` and check that the HTTPS port (443 unless your address has another port) has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account:
+- Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
-  tailscale serve --bg --https=443 --set-path=/ off
+  tailscale serve --bg --https=P --set-path=/ off
   ```
 
-  If the port has other mounts, they belong to something else. Leave them alone and use the panel.
+  For example, `tailscale serve --bg --https=8443 --set-path=/ off` for an address ending in `:8443`. If port `P` has other mounts, they belong to something else. Leave them alone.
 
 ### How to check that the command has stopped
 
@@ -86,8 +90,9 @@ Run `tailscale serve status --json`. The HTTPS port must appear neither at the t
 
 ### Limits
 
-- One `https://` address per server. Two servers need two ports, such as 443 and 8443.
-- The plugin changes only the forwarding it added, and only after you confirm. It never turns on `tailscale funnel`.
+- One `https://` address per server. Within one configuration (the plugin's settings and the standalone server's `standalone.json`), two servers can't use the same Tailscale name with different ports, because sign-ins don't tell ports apart: use the ports of one server, or separate configurations.
+- The switch changes a forwarding only after you confirm, and only one that has exactly the shape it makes: one mount at `/` to this server's port. It can't tell who made such a forwarding, so one made by hand with the same shape is treated the same way. It never turns on `tailscale funnel`.
+- Accounts: if this Mac switches to another Tailscale account while the plugin is changing forwarding, the change can land in that other account. Tailscale itself can switch accounts on its own and apply the change to the account it switched to. The plugin can't detect or prevent this; the `tailscale serve` command has the same limit. If the panel says the account changed, check `tailscale serve status --json` in each account.
 
 ## 4. Direct or relayed
 
@@ -115,10 +120,18 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 
 ## 7. Moving from built-in HTTPS
 
-Built-in HTTPS (your own certificate files) will be removed in the next version. The panel shows a notice with two choices:
+Built-in HTTPS (your own certificate files) will be removed in the next version.
 
-- **Set up Tailscale**: opens **Settings → Connection**. Follow this guide.
-- **Use without encryption…**: turns built-in HTTPS off. Devices on the same network connect over plain HTTP.
+**In this version**, the panel shows "Built-in HTTPS will be removed in the next version." with **Set up Tailscale** and **Close**:
+
+- **Set up Tailscale** opens **Settings → Connection**. Nothing changes until you enter or accept the Tailscale address there and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
+- **Close** hides the notice. Built-in HTTPS keeps working in this version.
+
+**In the next version**, a server that still uses built-in HTTPS doesn't start. The panel shows **Set up Tailscale**, **Use without encryption…** and **Close**:
+
+- **Set up Tailscale** works as above.
+- **Use without encryption…** asks first, then turns built-in HTTPS off. Devices on the same network connect over plain HTTP.
+- **Close** hides the notice; the server still doesn't start.
 
 After you move:
 
@@ -129,7 +142,7 @@ After you move:
 
 ## 8. Restoring settings from a backup
 
-After restoring `~/.eagle-media-preview-server/settings.json` from a backup, use **Sign out all devices** in **Settings → Connection → Advanced**. Devices signed in before the backup was taken could otherwise stay signed in.
+Sign-ins are tied to `~/.eagle-media-preview-server/settings.json.epoch`, beside the settings file. Restoring an old copy of that file brings back the sign-ins that were valid when it was copied. After restoring settings from a backup, use **Sign out all devices** in **Settings → Connection → Advanced**, so every device signs in again.
 
 ## 9. Device addresses
 

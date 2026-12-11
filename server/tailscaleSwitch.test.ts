@@ -384,7 +384,7 @@ test("display probe: on n, also an older port; the line turns to the error and b
   h.api.profile().config = mapping(443, older);
   const view = await h.forwarding.read();
   assert.equal(view.forwarding.code, "on_stopped");
-  assert.equal(view.forwarding.style, "warning");
+  assert.equal(view.forwarding.style, "normal");
   assert.deepEqual(h.probes, [older]);
   const requests = h.api.requests.length;
   // Something takes the port: the next 10 s probe shows the error line.

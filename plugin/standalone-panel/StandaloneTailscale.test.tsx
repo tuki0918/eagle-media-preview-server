@@ -1,0 +1,42 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
+import { expect, test } from "vitest";
+import type { PanelServer } from "../service/standalonePanel.cjs";
+import { StandaloneTailscaleSection } from "./StandaloneTailscale";
+
+// Hammer S6b finding 7: the standalone panel's copy path (design §4.9, §7.4) and the B2 notice.
+// No Serve switch here (owner decision 6).
+
+const render = (node: JSX.Element) => new JSDOM(renderToStaticMarkup(node)).window.document;
+
+test("before an address: the command from the real viewer port and 443, start, run, paste; no --bg", () => {
+  const doc = render(<StandaloneTailscaleSection value="" saved="" port={41533} disabled={false} onChange={() => {}} onCopy={() => {}} />);
+  expect(doc.querySelector('[data-testid="setupCommand"]')?.textContent).toBe("tailscale serve --https=443 --set-path=/ http://127.0.0.1:41533");
+  const text = doc.body.textContent || "";
+  expect(text).toContain("Start the server, then run this in Terminal and keep the window open:");
+  expect(text).toContain("Paste the https://….ts.net address it prints in Settings, Connection.");
+  expect(text).not.toMatch(/--bg/);
+  expect(doc.querySelector('[aria-label="HTTPS address"]')).not.toBeNull();
+});
+
+test("with a saved address on 8443: its port in the command and the keep-open text", () => {
+  const doc = render(<StandaloneTailscaleSection value="https://studio-mac.tail1234.ts.net:8443" saved="https://studio-mac.tail1234.ts.net:8443" port={41600} disabled onChange={() => {}} onCopy={() => {}} />);
+  expect(doc.querySelector('[data-testid="setupCommand"]')?.textContent).toBe("tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
+  expect(doc.body.textContent).toContain("Keep the Terminal window open while your devices connect. To stop, press Control-C.");
+});
+
+test("B2 in the standalone panel: the notice with Set up Tailscale and Close, and no Tailscale switch", async () => {
+  // The panel's API module reads the launch token from the page's address when it loads.
+  Object.assign(globalThis, { location: { hash: "", pathname: "/" }, sessionStorage: { getItem: () => null, setItem: () => {} }, history: { replaceState: () => {} } });
+  const { StandaloneServerStatus } = await import("./StandaloneSettings");
+  const server: PanelServer = {
+    index: 0, state: "stopped", error: "", url: "", port: 41533, authEnabled: true, httpsEnabled: true, publicNetwork: true,
+    legacyHttps: { value: true, held: false, notice: "removal_warning" }, libraries: [{ name: "Photos", status: "ok" }],
+  };
+  const doc = render(<StandaloneServerStatus server={server} pending={null} busy={false} onPower={() => {}} onSwitch={() => {}} onLegacyHttps={() => {}} />);
+  expect(doc.querySelector('[data-testid="bannerB2"]')?.textContent).toContain("Built-in HTTPS will be removed in the next version.");
+  const buttons = Array.from(doc.querySelectorAll('[data-testid="bannerB2"] button')).map((button) => button.textContent);
+  expect(buttons).toEqual(["Set up Tailscale", "Close"]);
+  expect(doc.querySelector('input[aria-label="Tailscale"]')).toBeNull();
+  expect(doc.querySelector('input[aria-label="Built-in HTTPS (being removed)"]')).not.toBeNull();
+});
