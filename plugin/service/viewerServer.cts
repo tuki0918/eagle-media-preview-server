@@ -6,6 +6,7 @@ const { createAddressBlockList, normalizeClientAddress } = require("./addressBlo
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, forwardedClientAddress, parseRequest } = require("./requestRoute.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { LEGACY_HTTPS_HOLD } = require("./legacyHttps.cjs");
 const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { createSessionEpochReader } = require("./sessionEpoch.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
@@ -54,6 +55,8 @@ interface ViewerServerOptions {
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
   /** Read the device address from X-Forwarded-For on the Tailscale route only (design §4.7). Off by default. */
   trustForwardedFor?: boolean;
+  /** Refuse built-in HTTPS instead of serving it (S7, design §5). Defaults to the release's mode. */
+  legacyHttpsHold?: boolean;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
   /** How long a sorted request waits for the index before answering with its progress. */
@@ -394,6 +397,7 @@ function createViewerServer({
   sharedLibraries = null,
   libraryUserRules = [],
   trustForwardedFor = false,
+  legacyHttpsHold = LEGACY_HTTPS_HOLD,
   experimentalSort = false,
   sortIndexWaitMs = SORT_INDEX_WAIT_MS,
   sortIndexStallMs = SORT_INDEX_STALL_MS,
@@ -416,7 +420,7 @@ function createViewerServer({
   const resolvedAuthUsers = resolveAuthUsers({ allowMetadataEditing, authUsers, basicAuthUsername, passwordHash, viewerPassword });
   // The start check again, on what this viewer was actually given (design §4.6). Callers check
   // first; this keeps a refused combination from ever reaching a listener.
-  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0 }));
+  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0, legacyHttpsHold }));
   if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
   // Valid here: the start check above refuses an invalid address.

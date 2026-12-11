@@ -7,6 +7,7 @@
 // only where it listens (port, host, hostname, HTTPS). Users stay those of settings.json, so a
 // library opened through Eagle or the standalone server lets in the same people.
 import type { PluginSettings } from "./runtime.cjs";
+import type { LegacyHttpsValue } from "./legacyHttps.cjs";
 
 const { readFile } = require("fs").promises;
 const { homedir } = require("os");
@@ -17,6 +18,7 @@ const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
 const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { legacyHttpsValue } = require("./legacyHttps.cjs");
 
 interface ServedLibrary {
   name: string;
@@ -31,8 +33,17 @@ interface ServerPlan {
   httpsCertPath: string;
   httpsEnabled: boolean;
   httpsKeyPath: string;
+  /** The effective httpsEnabled as stored, where it was stored, and how the hold reads it (§5). */
+  legacyHttps: LegacyHttpsSource;
   libraries: ServedLibrary[];
   port: number;
+}
+
+interface LegacyHttpsSource {
+  value: LegacyHttpsValue;
+  raw: unknown;
+  /** The file the value comes from: the server's own entry, else the settings file it inherits. */
+  source: string;
 }
 
 interface CliOverrides {
@@ -101,7 +112,9 @@ function normalizeLibraries(value: unknown, base: string, where: string): Served
   });
 }
 
-function serverFrom(base: Record<string, unknown>, override: Record<string, unknown>, libraries: ServedLibrary[], where: string, externalUrl = ""): ServerPlan {
+// The same precedence as every other server field: the server's own key, when present, wins over
+// the inherited settings.json value, so its `false` turns an inherited `true` off (design §5).
+function serverFrom(base: Record<string, unknown>, override: Record<string, unknown>, libraries: ServedLibrary[], where: string, externalUrl: string, inherited: LegacyHttpsSource, ownSource = where): ServerPlan {
   const merged: Record<string, unknown> = { ...base };
   for (const field of SERVER_FIELDS) if (override[field] !== undefined) merged[field] = override[field];
   const unknown = Object.keys(override).filter((key) => key !== "libraries" && key !== "name" && key !== "externalUrl" && !(SERVER_FIELDS as readonly string[]).includes(key));
@@ -121,6 +134,8 @@ function serverFrom(base: Record<string, unknown>, override: Record<string, unkn
     httpsCertPath: checked.httpsCertPath,
     httpsEnabled: checked.httpsEnabled,
     httpsKeyPath: checked.httpsKeyPath,
+    legacyHttps: override.httpsEnabled === undefined ? inherited
+      : { value: legacyHttpsValue(override.httpsEnabled), raw: override.httpsEnabled, source: ownSource },
     libraries,
     port: anyPort ? 0 : checked.port,
   };
@@ -134,23 +149,27 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   const settingsPath = cli.panel && cli.panelStateDir ? join(cli.panelStateDir, "settings.json")
     : cli.settingsPath ? expandPath(cli.settingsPath) : defaultSettingsPath();
   const configPath = cli.configPath ? expandPath(cli.configPath) : defaultConfigPath();
-  const settings = proposed ?? normalizeSettings(withLoadableCustomDomain(
-    (await readJsonFile(settingsPath, { optional: !cli.settingsPath || Boolean(cli.panel) })) ?? {},
-  ));
+  const rawSettings = proposed ? null : (await readJsonFile(settingsPath, { optional: !cli.settingsPath || Boolean(cli.panel) })) ?? {};
+  const settings = proposed ?? normalizeSettings(withLoadableCustomDomain(rawSettings));
   const base: Record<string, unknown> = {};
   for (const field of SERVER_FIELDS) base[field] = settings[field];
+  const inherited: LegacyHttpsSource = {
+    value: settings.legacyHttps,
+    raw: rawSettings && typeof rawSettings === "object" ? (rawSettings as Record<string, unknown>).httpsEnabled : settings.httpsEnabled,
+    source: settingsPath,
+  };
 
   let servers: ServerPlan[];
   let source: string;
   if (cli.panel) {
     // The panel's server is the settings file's own, so it uses that file's address.
-    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, settings.externalUrl)];
+    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, settings.externalUrl, inherited)];
     source = `${settingsPath} (shared libraries)`;
   } else if (cli.libraries?.length) {
     const override: Record<string, unknown> = {};
     if (cli.port) override.port = cli.port;
     if (cli.host) override.host = cli.host;
-    servers = [serverFrom(base, override, normalizeLibraries(cli.libraries, process.cwd(), "--library"), "--library", cli.externalUrl || "")];
+    servers = [serverFrom(base, override, normalizeLibraries(cli.libraries, process.cwd(), "--library"), "--library", cli.externalUrl || "", inherited)];
     source = "command line";
   } else {
     if (cli.port || cli.host || cli.externalUrl) throw new Error("--port, --host and --external-url go with --library; to change where a server in standalone.json listens, edit that file");
@@ -162,12 +181,12 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
       servers = entries.map((entry, index) => {
         const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
         const where = `${configPath}, server ${index + 1}`;
-        return serverFrom(base, record, normalizeLibraries(record.libraries, configBase, where), where, storedExternalUrl(record.externalUrl));
+        return serverFrom(base, record, normalizeLibraries(record.libraries, configBase, where), where, storedExternalUrl(record.externalUrl), inherited, configPath);
       });
       source = configPath;
     } else if (settings.libraryProtectionEnabled && settings.sharedLibraries.length) {
       // No standalone.json: the libraries the plugin shares, where the plugin listens.
-      servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath)];
+      servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, "", inherited)];
       source = `${settingsPath} (shared libraries)`;
     } else {
       throw new Error(
@@ -209,6 +228,8 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
       blockedAddresses: settings.blockedAddresses,
       // Advanced Sort is on or off as in the plugin (settings.json's experimentalSort).
       experimentalSort: settings.experimentalSort,
+      // The built-in HTTPS notice the admin closed (design §5); closing never resolves the hold.
+      legacyHttpsNoticeDismissed: settings.legacyHttpsNoticeDismissed,
       libraryUserRules: libraryUserRules(settings),
       sessionMaxAgeSeconds: settings.sessionDurationDays * 24 * 60 * 60,
       sessionSecret: settings.sessionSecret || randomBytes(32).toString("base64url"),

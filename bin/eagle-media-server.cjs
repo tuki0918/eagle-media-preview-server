@@ -22,5 +22,6 @@ runStandalone(process.argv.slice(2)).then((running) => {
   process.on("SIGTERM", stop);
 }, (error) => {
   console.error(`eagle-media-server: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
+  // 78 when every server is held by the removed built-in HTTPS (legacyHttps.cts).
+  process.exit(Number.isInteger(error?.exitCode) ? error.exitCode : 1);
 });

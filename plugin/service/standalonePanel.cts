@@ -59,6 +59,8 @@ interface PanelControls {
   clearLog(): Promise<void>;
   exportLog(): unknown[];
   getSettings(): Promise<PanelSettings>;
+  /** The legacy banner's actions (design §5): `{ action: "tailscale", externalUrl }`, `{ action: "http" }` or `{ action: "dismiss" }`. */
+  legacyHttpsAction(payload: Record<string, unknown>): Promise<PanelSnapshot>;
   saveSettings(payload: Record<string, unknown>, switchOnly: boolean): Promise<PanelSettings>;
   setBlockedAddress(address: unknown, blocked: boolean): Promise<void>;
   setPower(index: number, enabled: boolean): Promise<void>;
@@ -191,6 +193,7 @@ export async function startStandalonePanel(controls: PanelControls, {
         await controls.setBlockedAddress(address, path.endsWith("/block"));
         return json(res, 200, controls.snapshot());
       }
+      if (path === "/api/settings/legacy-https") return json(res, 200, await controls.legacyHttpsAction(await readPayload(req)));
       if (path === "/api/activity/clear") {
         await controls.clearLog();
         return json(res, 200, {});
