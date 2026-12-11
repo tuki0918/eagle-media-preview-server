@@ -77,6 +77,8 @@ export interface FakeLocalApi {
    * If-Match is compared with (an implicit profile switch upstream). Null: the current profile.
    */
   storeProfile: string | null;
+  /** The next GET serve-config answers 200 with this text as its body (a malformed config). */
+  serveBodyOnce: string | null;
   posts(): Recorded[];
   profile(id?: string): FakeProfile;
   close(): Promise<void>;
@@ -97,6 +99,7 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
     listCurrentOnly: false,
     headersOnly: null,
     storeProfile: null,
+    serveBodyOnce: null,
     posts() {
       return state.requests.filter((request) => request.method === "POST");
     },
@@ -137,6 +140,13 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
       case "GET /localapi/v0/serve-config": {
         const loaded = current ? current.config : null;
         const etag = state.mangleEtag ? state.mangleEtag(etagOf(loaded)) : etagOf(loaded);
+        if (state.serveBodyOnce !== null) {
+          const text = state.serveBodyOnce;
+          state.serveBodyOnce = null;
+          res.writeHead(200, { "Tailscale-Version": state.version, "Content-Type": "application/json", ...(etag === undefined ? {} : { Etag: etag }) });
+          res.end(text);
+          return;
+        }
         return send(res, 200, loaded, etag === undefined ? {} : { Etag: etag });
       }
       case "POST /localapi/v0/serve-config": {

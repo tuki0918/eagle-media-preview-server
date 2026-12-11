@@ -30,11 +30,24 @@ interface ServerState {
   externalUrl: string;
 }
 
+/** The saved settings the switch depends on. */
+interface SavedSettings {
+  port: number;
+  externalUrl: string;
+}
+
 /**
- * Runs the final decision and the POST while the server's settings and listener can't change (the
- * plugin's manager queue, S2). `current()` reads them at that moment.
+ * Runs `task` with the saved settings read under the shared settings lock, held until `task`
+ * returns: no settings store in any process saves meanwhile (design §4.4).
  */
-type Settled = <T>(task: (current: () => Promise<ServerState>) => Promise<T>) => Promise<T>;
+type Locked = <T>(task: (saved: SavedSettings) => Promise<T>) => Promise<T>;
+
+/**
+ * Runs the final decision and the POST while this server's listener can't change (the plugin's
+ * manager queue, S2). `current()` reads the settings and the listener at that moment; `locked`
+ * binds the saved settings to the POST's dispatch.
+ */
+type Settled = <T>(task: (current: () => Promise<ServerState>, locked: Locked) => Promise<T>) => Promise<T>;
 
 type ProbeResult = "accepted" | "refused" | "unknown";
 
@@ -158,7 +171,10 @@ interface CopyCommands {
 
 interface ForwardingOptions {
   serverState: () => Promise<ServerState>;
-  /** Default: no serialization, `current()` reads serverState again. The plugin passes the manager's queue. */
+  /**
+   * Default: no serialization; `current()` and `locked` read serverState again. The plugin passes
+   * the manager's queue and the settings lock (forwardingServerFromManager).
+   */
   settled?: Settled;
   access?: AccessOptions;
   /** Replaces openLocalApi (tests). */
@@ -198,9 +214,9 @@ function savedServePort(externalUrl: string): number | null {
 }
 
 /** The one source of the copy-path commands (§7.4): from the settings when they can be read. */
-function commandsFor(server: ServerState | null, servePort?: number): CopyCommands {
+function commandsFor(server: ServerState | null): CopyCommands {
   if (!server) return copyCommands(null, null);
-  return copyCommands(servePort ?? savedServePort(server.externalUrl), server.port);
+  return copyCommands(savedServePort(server.externalUrl), server.port);
 }
 
 /**
@@ -353,7 +369,7 @@ function originOf(host: string, servePort: number) {
 
 function createTailscaleForwarding({
   serverState,
-  settled = (task) => task(serverState),
+  settled = (task) => task(serverState, async (inner) => inner(await serverState())),
   access = {},
   openAccess,
   platform = process.platform,
@@ -472,7 +488,9 @@ function createTailscaleForwarding({
       forwarding,
       alsoForwarded,
       check,
-      commands: commandsFor(server, address.servePort),
+      // Port-specific commands only for an address that parses (savedServePort), as in an
+      // unavailable view: the 443 above is a display fallback for an invalid one.
+      commands: commandsFor(override?.externalUrl !== undefined ? { ...server, externalUrl: override.externalUrl } : server),
     };
   }
 
@@ -557,7 +575,7 @@ function createTailscaleForwarding({
     try {
       read = await consistentRead(api);
       const fresh = read;
-      decision = await settled(async (current): Promise<Decision> => {
+      decision = await settled(async (current, locked): Promise<Decision> => {
         // The server's settings and listener now, after the consistent read; they can't change
         // until the POST has its answer.
         const server = await current();
@@ -580,13 +598,29 @@ function createTailscaleForwarding({
           if (result !== "refused") return { stage: "preflight", result: "refused", reason: result === "accepted" ? "port_in_use" : "port_unknown", server };
         }
         const expected = planned(offer.action, (fresh.parsed as Extract<ParsedServeConfig, { ok: true }>).config, bound);
-        // The one POST of this click.
+        // The settings as saved now, under the settings lock, held until the POST's answer: another
+        // settings store (the panel, the CLI) may have saved during the probe, and none can save
+        // between this comparison and the POST. Nothing is sent when they differ from what the
+        // decision used, or when the lock can't be had (another window is saving).
+        let dispatched = false;
         try {
-          const response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
-          return { stage: "answered", status: response.status, expected };
+          return await locked(async (saved): Promise<Decision> => {
+            if (saved.port !== server.port || saved.externalUrl !== server.externalUrl) {
+              return { stage: "preflight", result: "stale", server: { ...server, port: saved.port, externalUrl: saved.externalUrl } };
+            }
+            dispatched = true;
+            // The one POST of this click.
+            try {
+              const response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
+              return { stage: "answered", status: response.status, expected };
+            } catch (error) {
+              if (error instanceof TailscaleAccessError) return { stage: "refused_answer", reason: refusalReason(error) };
+              return { stage: "unanswered", expected };
+            }
+          });
         } catch (error) {
-          if (error instanceof TailscaleAccessError) return { stage: "refused_answer", reason: refusalReason(error) };
-          return { stage: "unanswered", expected };
+          if (dispatched) throw error;
+          return { stage: "preflight", result: "stale", server };
         }
       });
     } catch (error) {
@@ -604,9 +638,10 @@ function createTailscaleForwarding({
     if (decision.stage === "unanswered") {
       // Only a trustworthy read of now may be shown; otherwise nobody knows.
       try {
+        // Trustworthy: the same kind of read as the decision's, with a Serve config it can parse.
         const after = await consistentRead(api);
-        if (after.ok) return { kind: "no_answer", view: await viewOf(after) };
-        return { kind: "unknown_applied", view: await unavailable(after.reason) };
+        if (after.ok && after.parsed.ok) return { kind: "no_answer", view: await viewOf(after) };
+        return { kind: "unknown_applied", view: await unavailable(after.ok ? "unconfirmed" : after.reason) };
       } catch (error) {
         return { kind: "unknown_applied", view: await unavailable(refusalReason(error)) };
       }
@@ -682,7 +717,7 @@ function createTailscaleForwarding({
 
 interface ManagerForForwarding {
   status(): Promise<{ state: string; port: number; settings: { port: number; externalUrl: string } }>;
-  whileSettled<T>(task: (current: () => Promise<ServerState>) => Promise<T>): Promise<T>;
+  whileSettled<T>(task: (current: () => Promise<ServerState>, locked: Locked) => Promise<T>): Promise<T>;
   beginConnectionCheck(target: { origin: string; port: number }): CheckHandle | null;
 }
 

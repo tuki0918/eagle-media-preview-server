@@ -109,6 +109,8 @@ interface SettingsStore {
   /** The settings as the file holds them, never writing; null when it must first be created or migrated. */
   peek?(): Promise<PluginSettings | null>;
   revisionFor?(settings: PluginSettings): string | undefined;
+  /** Runs `task` with the file's settings under the settings lock, held until it returns. */
+  whileLocked?<T>(task: (settings: PluginSettings) => Promise<T>): Promise<T>;
 }
 
 interface LanAddress {
@@ -381,6 +383,15 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       return withRevision(next, written);
     })),
     revisionFor: (settings: PluginSettings): string | undefined => revisions.get(settings),
+    /**
+     * Runs `task` with the settings as the file holds them under the settings lock, and keeps the
+     * lock until `task` returns: no store, in this process or another (the panel, the CLI), saves
+     * meanwhile (design §4.4). It reads the resolved path the lock is named after and never migrates
+     * or writes, and it isn't in this store's queue, so it can't wait on itself or on a migration.
+     * The caller bounds how long `task` runs: other writers wait at most LOCK_WAIT_MS, then get
+     * SettingsBusyError. For the Tailscale switch's final decision and its one POST (§8.3).
+     */
+    whileLocked: <T,>(task: (settings: PluginSettings) => Promise<T>): Promise<T> => withSettingsLock(filePath, async (resolved: string) => task((await readCurrent(resolved)).settings)),
     peek: (): Promise<PluginSettings | null> => queued(async () => {
       const text = await readText();
       const current = settingsFromText(text);
@@ -1198,15 +1209,28 @@ function createServerManager({
     },
 
     // The Tailscale switch's final decision and its one POST (design §8.3) run here, in this queue:
-    // no save, start or stop can change the port or the listener between the moment `current()`
-    // reads them and the POST's answer. The task holds the queue for at most a probe and one
-    // LocalAPI request, each with its own deadline.
-    whileSettled<T>(task: (current: () => Promise<{ port: number; listeningPort: number | null; externalUrl: string }>) => Promise<T>) {
-      return serialized(() => task(async () => {
-        const settings = await settingsStore.load();
-        const status = viewer?.status();
-        return { port: settings.port, listeningPort: status?.state === "running" ? status.port : null, externalUrl: settings.externalUrl };
-      }));
+    // no save, start or stop through this manager can change the port or the listener between the
+    // moment `current()` reads them and the POST's answer. `locked` binds the saved settings too:
+    // it re-reads them under the settings lock and holds it until the POST's answer, so the
+    // standalone panel and the CLI (§4.4) can't save a new port or address before the POST is sent.
+    // The task holds this queue for at most a probe (1 s), the lock wait (2 s) and one LocalAPI
+    // request (5 s), and the lock for one file read and that request.
+    whileSettled<T>(task: (
+      current: () => Promise<{ port: number; listeningPort: number | null; externalUrl: string }>,
+      locked: <R>(inner: (saved: { port: number; externalUrl: string }) => Promise<R>) => Promise<R>,
+    ) => Promise<T>) {
+      return serialized(() => task(
+        async () => {
+          const settings = await settingsStore.load();
+          const status = viewer?.status();
+          return { port: settings.port, listeningPort: status?.state === "running" ? status.port : null, externalUrl: settings.externalUrl };
+        },
+        (inner) => {
+          const saved = (settings: PluginSettings) => inner({ port: settings.port, externalUrl: settings.externalUrl });
+          // A store without a file (tests) has no lock and no other writer.
+          return settingsStore.whileLocked ? settingsStore.whileLocked(saved) : settingsStore.load().then(saved);
+        },
+      ));
     },
 
     // Sign out all devices (design §4.4): a new epoch for this settings file. This viewer refuses
