@@ -448,8 +448,9 @@ async function prepareSettings(current: PluginSettings, change: SettingsInput, {
     throw new Error("Password is required for every enabled user");
   }
   // Built-in HTTPS is checked only while it still works (release N), and not by a save that only
-  // closes its notice. While held, its fields are left as they are and no certificate is read (§5).
-  const closesNotice = Object.keys(input).length > 0 && Object.keys(input).every((field) => field === "legacyHttpsNoticeDismissed");
+  // closes its notice (sets a notice name; clearing it is an ordinary save). While held, its fields are left as they are and no certificate is read (§5).
+  const closesNotice = isLegacyHttpsNotice(input.legacyHttpsNoticeDismissed)
+    && Object.keys(input).every((field) => field === "legacyHttpsNoticeDismissed");
   const checkHttps = !legacyHttpsHold && next.httpsEnabled && !closesNotice;
   if (checkHttps && (!next.httpsCertPath || !next.httpsKeyPath)) {
     throw new Error("HTTPS requires certificate and key paths");

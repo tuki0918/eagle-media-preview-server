@@ -660,3 +660,36 @@ test("finding 6: the release-N CLI line shows for a server that uses built-in HT
     "  Server 1: built-in HTTPS will be removed in the next version. Set up Tailscale before you update.",
   ]);
 });
+
+// Review round 2 (code-review-s5-2.md).
+
+test("round 2 finding 1: a panel resolution checks the forwarded-address switch like start-up, reload and save do", async () => {
+  const ignored = async (panel: Awaited<ReturnType<typeof standalonePanel>>) =>
+    ((await panel.get("/api/activity?type=system")).recent as { event: string }[]).filter((entry) => entry.event === "forwarded_for_ignored").length;
+  for (const host of ["127.0.0.1", "0.0.0.0"]) {
+    const dir = await tempDir();
+    const panel = await standalonePanel(dir, { port: await freePort(), host, externalUrl: TAILSCALE, trustForwardedFor: true, authEnabled: true, authUsers: USERS, httpsEnabled: true }, HELD);
+    assert.equal(await ignored(panel), 0, `${host}: the Tailscale address is set at start-up`);
+    // D6 clears the address, so the switch no longer applies: Activity says so at once.
+    const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).revision });
+    assert.equal(reply.status, 200, await reply.clone().text());
+    assert.equal((await reply.json()).servers[0].state, "running", host);
+    assert.equal(await ignored(panel), 1, `${host}: after the resolution`);
+    assert.equal((await panel.post("/api/servers/0/stop")).status, 200);
+    assert.equal((await panel.post("/api/servers/0/start")).status, 200);
+    assert.equal((await panel.get("/api/status")).servers[0].state, "running", host);
+    assert.equal(await ignored(panel), 1, `${host}: after a restart`);
+  }
+});
+
+test("round 2 finding 2: in release N, clearing the Close is an ordinary save and checks the certificate files", async () => {
+  const dir = await tempDir();
+  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") });
+  const manager = pluginManager(filePath, WARNING);
+  assert.equal((await manager.dismissLegacyHttpsNotice()).legacyHttps.notice, null);
+  const closed = await readFile(filePath, "utf8");
+  const { settingsRevision } = await manager.status();
+  await assert.rejects(manager.saveSettings({ revision: settingsRevision, legacyHttpsNoticeDismissed: "" }), /not readable/);
+  assert.equal(await readFile(filePath, "utf8"), closed);
+  assert.equal((await manager.status()).legacyHttps.notice, null);
+});

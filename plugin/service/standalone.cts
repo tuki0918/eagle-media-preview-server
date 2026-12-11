@@ -280,7 +280,6 @@ async function runStandalone(argv: string[], {
     if (!config.common.trustForwardedFor || config.servers.every((server) => externalUrlIsSet(server.externalUrl))) return;
     recorder.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
   }
-  noteIgnoredForwardedFor();
 
   function heldByLegacyHttps(index: number) {
     return /^blocked: legacy_https_/.test(serverStatus[index] || "");
@@ -288,6 +287,18 @@ async function runStandalone(argv: string[], {
 
   // Why a server was refused by the start check, shown with its status.
   const blockFixes = new Map<number, string>();
+
+  // Every config the panel or CLI uses comes through here (start-up, a reload before a start, a
+  // save, a legacy HTTPS resolution), so each one gets the same checks. No server is running.
+  function adoptConfig(next: StandaloneConfig) {
+    config = next;
+    serverStatus = config.servers.map(() => "stopped");
+    blockFixes.clear();
+    libraryState.clear();
+    rememberLibraryNames();
+    noteIgnoredForwardedFor();
+  }
+  adoptConfig(config);
 
   async function startServer(index: number) {
     if (running.has(index)) return;
@@ -564,12 +575,7 @@ async function runStandalone(argv: string[], {
     } catch (error) {
       throw new PanelRequestError(`The settings can't be used: ${error instanceof Error ? error.message : String(error)}`, 409);
     }
-    config = next;
-    serverStatus = config.servers.map(() => "stopped");
-    blockFixes.clear();
-    libraryState.clear();
-    rememberLibraryNames();
-    noteIgnoredForwardedFor();
+    adoptConfig(next);
   }
 
   function setPower(index: number, enabled: boolean) {
@@ -621,13 +627,7 @@ async function runStandalone(argv: string[], {
         || config.servers[0].httpsEnabled !== result.servers[0].httpsEnabled;
       const restart = switchOnly && switchChanged && running.has(0);
       if (restart) await stopServer(0);
-      if (!running.size) {
-        config = result;
-        serverStatus = config.servers.map(() => "stopped");
-        libraryState.clear();
-        rememberLibraryNames();
-        noteIgnoredForwardedFor();
-      }
+      if (!running.size) adoptConfig(result);
       if (fields.length) recorder.record({ type: "system", event: "settings_changed", ip: "this computer", fields });
       // A save may have written a new session epoch; the running viewers refuse the old one at once.
       for (const { viewer } of running.values()) viewer.refreshSessionEpoch();
@@ -704,11 +704,7 @@ async function runStandalone(argv: string[], {
       const fields = changedSettingFields(before, settings);
       if (fields.length) recorder.record({ type: "system", event: "settings_changed", ip: "this computer", fields });
       await Promise.all([...running.keys()].map(stopServer));
-      config = result;
-      serverStatus = config.servers.map(() => "stopped");
-      blockFixes.clear();
-      libraryState.clear();
-      rememberLibraryNames();
+      adoptConfig(result);
       for (const [index, server] of config.servers.entries()) {
         if (server.libraries.length) await startServer(index);
       }
