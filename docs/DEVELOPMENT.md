@@ -49,7 +49,7 @@ For use cases:
 - Title: `CASE: short description`, e.g. `FAMILY: a home media library on a NAS`. Do not use `·` as a separator.
 - Three columns, left to right: client devices, `HOST MACHINE (<where>)` (server above Eagle), and storage.
 - One box per person, titled `WHO (Role) ── Device`, e.g. `PARTNER (Editor) ── Phone`, then a concrete activity such as `Rate and tag favorite photos`. Use `PC`, `Phone`, `Tablet` or `Tablet or TV` for the device. The PNG script puts the text after `──` on the right end of the top border.
-- Settings go only in the server box, as `✓` lines with the exact UI names, in this order: Public Network, HTTPS, Password protection, Share only selected libraries, Auto start. Put case details in parentheses, e.g. `Password protection (3 users)`. List only what the case turns on, then a sample endpoint URL in italic with the default port 41532: `*e.g. https://media-server.lan:41532*` with HTTPS (a hostname, since the certificate must match it), or `*e.g. http://192.168.1.20:41532*` without HTTPS (a private IP address). Use the hostname examples from the README (`studio-mac.local`, `media-server.lan`). The client arrow label names the protocol, e.g. `HTTPS` or `HTTP (office LAN)`.
+- Settings go only in the server box, as `✓` lines with the exact UI names, in this order: Public Network, Tailscale, Password protection, Share only selected libraries, Auto start. Put case details in parentheses, e.g. `Password protection (3 users)`. List only what the case turns on, then a sample endpoint URL in italic with the default port 41532: `*e.g. https://media-server.tail1234.ts.net*` with Tailscale (its HTTPS address, without a port), or `*e.g. http://192.168.1.20:41532*` with Public Network (a private IP address). Use the machine names from the README (`studio-mac`, `media-server`). The client arrow label names the protocol, e.g. `HTTPS` or `HTTP (office LAN)`.
 - The Eagle box says which library to keep open. Each library box ends with `✓ shared` or `✕ not shared`.
 - Do not draw setup steps (how-to) in the diagram. The README text explains them.
 - Arrow labels in lowercase: `HTTPS` (or the network) from clients, `library info, edits` (`library info` for Viewer only, `import` for uploads) to Eagle, `opens` (or `saves`) to the library.
@@ -74,7 +74,7 @@ npm run standalone -- -f                                 # and stream the access
 npm run standalone -- logs -f                            # or follow it from another terminal
 ```
 
-It reads the plugin's `~/.eagle-media-preview-server/settings.json` (read only without `--panel`) for users, sign-in, HTTPS, port, and hostname, so it answers at the plugin's address with the same sign-ins. `~/.eagle-media-preview-server/standalone.json` lists the servers to run; each may change only where it listens:
+It reads the plugin's `~/.eagle-media-preview-server/settings.json` (read only without `--panel`) for users, sign-in, port, and hostname, so it answers at the plugin's address with the same sign-ins. `~/.eagle-media-preview-server/standalone.json` lists the servers to run; each may change only where it listens:
 
 ```jsonc
 {

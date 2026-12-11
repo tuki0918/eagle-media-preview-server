@@ -23,7 +23,6 @@ import {
   RefreshCw,
   Server,
   Settings,
-  ShieldCheck,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -59,7 +58,6 @@ export const PowerIcon = iconComponent(Power);
 export const RefreshIcon = iconComponent(RefreshCw);
 export const ServerIcon = iconComponent(Server);
 export const SettingsIcon = iconComponent(Settings);
-export const ShieldIcon = iconComponent(ShieldCheck);
 
 export function ChevronIcon({ className }: { className?: string }) {
   return <ChevronDown className={className} aria-hidden="true" strokeWidth={2} />;

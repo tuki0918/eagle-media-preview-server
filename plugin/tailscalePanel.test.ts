@@ -447,7 +447,7 @@ test("S6e fix 2 (finding 1): after a failed write the rollback goes onto the rev
   const proxyView = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 443, origin: proxy } };
   const flows: Array<[string, Json, Json, string, (p: Awaited<ReturnType<typeof panel>>) => void]> = [
     ["switch", stoppedLocal(), view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
-    ["B2", { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
+    ["B2", { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
     ["Use this address", stoppedTailscale({ externalUrl: proxy }), proxyView, proxy, (p) => p.button("Use this address")!.click()],
   ];
   for (const [name, status, initial, previous, click] of flows) {
@@ -913,23 +913,21 @@ test("S6e 3: Same network on the verified path: D2 is the question, so the forwa
   }
 });
 
-test("B2 in this release: its text, Set up Tailscale and Close; B1 with the hold: Use without encryption… asks D6", async () => {
-  const b2 = await panel({ status: { ...stoppedLocal({ httpsEnabled: true }), legacyHttps: { value: "on", held: false, notice: "removal_warning" } } });
+test("the built-in HTTPS banner: its text, Close hides it, and Use without encryption… asks D6", async () => {
+  const closed = await panel({ status: { ...stoppedLocal({ httpsEnabled: true }), legacyHttps: { value: "on", held: true, notice: "removed" } } });
   try {
-    assert.equal(b2.doc.querySelector('[data-testid="bannerB2"]')?.firstChild?.textContent, "Built-in HTTPS will be removed in the next version.");
-    assert.equal(b2.button("Use without encryption…"), undefined);
-    b2.button("Close")!.click();
-    await waitFor(() => b2.calls.some(([name]) => name === "dismiss"));
-    await waitFor(() => !b2.doc.querySelector('[data-testid="bannerB2"]'));
+    closed.button("Close")!.click();
+    await waitFor(() => closed.calls.some(([name]) => name === "dismiss"));
+    await waitFor(() => !closed.doc.querySelector('[data-testid="bannerB1"]'));
   } finally {
-    b2.close();
+    closed.close();
   }
   const b1 = await panel({ status: { ...stoppedLocal({ httpsEnabled: true }), settingsRevision: "r1", legacyHttps: { value: "on", held: true, notice: "removed" } }, answers: ["Use without encryption"] });
   try {
     assert.match(b1.text(), /This server used built-in HTTPS, which was removed\. It won't start until you choose how devices connect\./);
     assert.match(b1.text(), /Bookmarks, home-screen apps and sign-ins on your devices need to be set up again\./);
-    // While held, the certificate fields are read-only.
-    assert.equal(b1.doc.querySelector<HTMLInputElement>('[aria-label="TLS certificate path"]')?.disabled, true);
+    // The removed built-in HTTPS has no settings left in the panel.
+    assert.equal(b1.doc.querySelector('[aria-label="TLS certificate path"]'), null);
     b1.button("Use without encryption…")!.click();
     await waitFor(() => b1.calls.some(([name]) => name === "resolve"));
     assert.equal(b1.dialogs[0].message, "Use this server without encryption?");
@@ -1174,7 +1172,7 @@ test("Hammer 4: D15 Keep saves, reads Tailscale again and shows the new line; a 
 
 test("Hammer 6, S6e fix 1 (finding 3): B2 Set up Tailscale opens Settings, Tailscale without resolving; turning Tailscale on asks D7, resolves with this Mac's address, then creates the forwarding", async () => {
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), { act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }) });
-  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, forwarding, answers: ["Cancel", "Turn on"] });
+  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Cancel", "Turn on"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     p.button("Set up Tailscale")!.click();
@@ -1202,7 +1200,7 @@ test("Hammer 6, S6e fix 1 (finding 3): B2 Set up Tailscale opens Settings, Tails
 test("S6e fix 1 (finding 3): B2's switch whose write fails clears the address again with one line; the switch stays off", async () => {
   const turnOn = offer("turn_on");
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), { act: async () => ({ kind: "failed", view: view("off", { targetPort: null, offers: [turnOn] }) }) });
-  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, forwarding, answers: ["Turn on"] });
+  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Turn on"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     p.toggle("Tailscale").click();
@@ -1954,7 +1952,7 @@ test("S6d fix 1 (finding 4): turning Tailscale on reads the name again and saves
 
 test("S6d fix 1 (finding 4): B2's switch also saves the name read now", async () => {
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false }));
-  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, forwarding, answers: ["Turn on"] });
+  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Turn on"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     const renamed = "studio-mac-2.tail1234.ts.net";

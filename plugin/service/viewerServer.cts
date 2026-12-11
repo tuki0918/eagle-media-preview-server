@@ -1,12 +1,9 @@
-const { readFileSync } = require("fs");
 const { createServer: createHttpServer } = require("http");
-const { createServer: createHttpsServer } = require("https");
 const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, forwardedClientAddress, parseRequest } = require("./requestRoute.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
-const { LEGACY_HTTPS_HOLD } = require("./legacyHttps.cjs");
 const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { createSessionEpochReader } = require("./sessionEpoch.cjs");
 const { EagleRequestError, createEagleClient, normalizeStringArray, parseRatingFilter } = require("./eagleClient.cjs");
@@ -40,9 +37,9 @@ const {
   signedAuthSessionToken,
 } = require("./auth.cjs");
 
-import type { IncomingMessage, RequestListener, ServerResponse } from "http";
+import type { IncomingMessage, ServerResponse } from "http";
 import type { Server as NetServer, Socket } from "net";
-import type { ListenerScheme, ParsedRequest, Route } from "./requestRoute.cjs";
+import type { ParsedRequest, Route } from "./requestRoute.cjs";
 import type { SessionRoute } from "./auth.cjs";
 import type { EpochState } from "./sessionEpoch.cjs";
 
@@ -56,8 +53,6 @@ interface ViewerServerOptions {
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
   /** Read the device address from X-Forwarded-For on the Tailscale route only (design §4.7). Off by default. */
   trustForwardedFor?: boolean;
-  /** Refuse built-in HTTPS instead of serving it (S7, design §5). Defaults to the release's mode. */
-  legacyHttpsHold?: boolean;
   /** How long a connection-check challenge stays valid (design §8.2). */
   connectionCheckLifetimeMs?: number;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
@@ -97,9 +92,8 @@ interface ViewerServerOptions {
   backends?: LibraryBackend[];
   eagleClient?: EagleClient;
   host?: string;
-  httpsCertPath?: string;
+  /** The removed built-in HTTPS, as stored: when true, the server is held and never listens. */
   httpsEnabled?: boolean;
-  httpsKeyPath?: string;
   passwordHash?: string;
   port?: number;
   publicDir?: string;
@@ -394,15 +388,12 @@ function createViewerServer({
   passwordHash = "",
   basicAuthUsername = "eagle",
   httpsEnabled = false,
-  httpsCertPath = "",
-  httpsKeyPath = "",
   sessionMaxAgeSeconds = AUTH_SESSION_MAX_AGE_SECONDS,
   sessionSecret = "",
   sessionEpochFile = "",
   sharedLibraries = null,
   libraryUserRules = [],
   trustForwardedFor = false,
-  legacyHttpsHold = LEGACY_HTTPS_HOLD,
   connectionCheckLifetimeMs,
   experimentalSort = false,
   sortIndexWaitMs = SORT_INDEX_WAIT_MS,
@@ -426,7 +417,7 @@ function createViewerServer({
   const resolvedAuthUsers = resolveAuthUsers({ allowMetadataEditing, authUsers, basicAuthUsername, passwordHash, viewerPassword });
   // The start check again, on what this viewer was actually given (design §4.6). Callers check
   // first; this keeps a refused combination from ever reaching a listener.
-  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0, legacyHttpsHold }));
+  const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0 }));
   if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
   // Valid here: the start check above refuses an invalid address.
@@ -642,12 +633,11 @@ function createViewerServer({
 
   // The connection check's one pending challenge (design §8.2): this viewer's memory only.
   const connectionChecks = createConnectionCheckRegistry(connectionCheckLifetimeMs ? { lifetimeMs: connectionCheckLifetimeMs } : {});
-  const listenerScheme: ListenerScheme = httpsEnabled ? "https" : "http";
   // Before anything else reads the request: only a well-formed request to an address this server
   // serves gets further, whatever its method and whether or not it is signed in. Refused requests
   // are answered here.
   const admitRequest = (req: IncomingMessage, res: ServerResponse): (ParsedRequest & { peer: string; route: Route }) | null => {
-    const parsed = parseRequest(req, listenerScheme);
+    const parsed = parseRequest(req, "http");
     if (!parsed.ok) {
       refuseRequest(res, parsed.status);
       return null;
@@ -700,7 +690,7 @@ function createViewerServer({
           // A sign-in never depends on its log entry.
         }
       };
-      const sessionRoute = sessionRouteFor(route, { externalOrigin: external?.origin, listenerScheme });
+      const sessionRoute = sessionRouteFor(route, { externalOrigin: external?.origin });
       const auth = { authSessions, clientAddress: requestAddress, epoch: route === "external" ? externalEpoch : sessionEpoch.current, loginFailures, recordAuth, revokedAuthSessions, sessionRoute, sessionMaxAgeSeconds, sessionSecret: resolvedSessionSecret, users: resolvedAuthUsers, readOnly: !currentSession.write };
       // A refused upload must not make this server read the rest of a large body before moving on.
       if (url.pathname === UPLOAD_PATH) res.setHeader("Connection", "close");
@@ -781,16 +771,15 @@ function createViewerServer({
     }
   };
   const openSockets = new Set<Socket>();
-  // Built on the first start, so the certificate files are read only when the server starts.
+  // Built on the first start.
   let server: NetServer | null = null;
   const buildServer = () => {
-    const built = createProtocolServer({ httpsCertPath, httpsEnabled, httpsKeyPath }, handleRequest);
+    const built = applyHeaderLimits(createHttpServer({ maxHeaderSize: MAX_HEADER_BYTES }, handleRequest));
     admitBeforeExpectations(built, {
       admit: (req: IncomingMessage, res: ServerResponse) => Boolean(admitRequest(req, res)),
       expectationFailed: (res: ServerResponse) => refuseRequest(res, 417),
     });
     (built as NetServer & { requestTimeout?: number }).requestTimeout = uploadRequestTimeoutMs;
-    // The raw TCP socket is reported for both HTTP and HTTPS, so destroying it also ends TLS sessions.
     built.on("connection", (socket: Socket) => {
       const remote = socket.remoteAddress || "";
       if (blockList.isBlocked(remote)) {
@@ -1022,24 +1011,6 @@ function createLogCooldown(intervalMs: number, maxEntries: number) {
     loggedAt.set(key, at);
     return true;
   };
-}
-
-function createProtocolServer({ httpsCertPath = "", httpsEnabled = false, httpsKeyPath = "" }: {
-  httpsCertPath?: string;
-  httpsEnabled?: boolean;
-  httpsKeyPath?: string;
-}, handler: RequestListener): NetServer {
-  if (!httpsEnabled) return applyHeaderLimits(createHttpServer({ maxHeaderSize: MAX_HEADER_BYTES }, handler));
-  const keyPath = String(httpsKeyPath || "").trim();
-  const certPath = String(httpsCertPath || "").trim();
-  if (!keyPath || !certPath) {
-    throw new Error("HTTPS requires both certificate and key paths");
-  }
-  return applyHeaderLimits(createHttpsServer({
-    cert: readFileSync(certPath),
-    key: readFileSync(keyPath),
-    maxHeaderSize: MAX_HEADER_BYTES,
-  }, handler));
 }
 
 // Item metadata for Advanced Sort's index, from Eagle. An index belongs to one library, and Eagle

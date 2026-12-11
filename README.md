@@ -39,7 +39,6 @@ Optional:
 - Password protection: require a username and password to access the viewer.
 - Tailscale: encrypted access from your own devices, at home or away. See [Opening your library on your other devices](docs/remote-access.md).
 - Public Network: allow access from other devices on the network, without encryption.
-- Built-in HTTPS (being removed in the next version): use TLS when certificate paths are set.
 - Multiple users with Viewer, Editor, Editor + Upload, and Admin roles.
 - Library protection: share only the Eagle libraries you select.
 
@@ -52,7 +51,7 @@ Experimental:
 <details>
 <summary><strong>PWA Installation</strong></summary>
 
-Install **Media Library** as a progressive web app (PWA) from a supported browser. For access over your LAN, use HTTPS with a certificate your device trusts. On the host, `localhost` also works.
+Install **Media Library** as a progressive web app (PWA) from a supported browser. On other devices, use the HTTPS address from Tailscale. On the host, `localhost` also works.
 
 The PWA caches the app interface. Browsing the library still requires a connection to the server.
 
@@ -110,7 +109,7 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when another app uses the forwarded port; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, and **Public Network**. In Tailscale mode, a line under the URL appears only when you need to act, for example when another app uses the forwarded port; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
@@ -118,13 +117,13 @@ Settings are locked while the server is running. Stop the server to edit them. T
 
 #### General
 
-Hostname, Port, and the built-in HTTPS certificate paths.
+Hostname and Port.
 
 ![](docs/server_panel_general.png)
 
-Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → General**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
+Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → General**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured port. Clear the field to return to the automatic localhost/LAN IP URL.
 
-The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Public Network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
+The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Public Network** to connect from other devices.
 
 #### Access
 
@@ -174,16 +173,7 @@ The Tailscale switch, its status, and a line for anything that needs your attent
 
 Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
-#### Built-in HTTPS (being removed)
-
-The certificate paths are under **Settings → General → Built-in HTTPS (being removed)**. Built-in HTTPS will be removed in the next version; [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https) explains the move.
-
-HTTPS protects the login password and session cookie on the network. For local/LAN use, `mkcert` is the recommended way to create a trusted development certificate.
-
-See [HTTPS and mkcert CA Operations](docs/https-mkcert.md) for setup, plugin HTTPS settings, Windows/macOS/iOS/Android CA trust steps, and private-key cautions.
-
-- `TLS Cert`: the certificate file
-- `TLS Key`: the matching private key file
+Built-in HTTPS (your own certificate files) was removed. A server whose settings still use it doesn't start until you choose Tailscale or plain HTTP; see [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 
 #### Activity
 
@@ -205,7 +195,7 @@ To open the viewer on another device, use the URL or scan the QR code shown in *
 
 #### Personal: browse your own library from your laptop and phone
 
-With **HTTPS** set up, you can install the viewer as a **PWA** and open it like an app.
+With **Tailscale** set up, you can install the viewer as a **PWA** and open it like an app.
 
 ![Use case: personal](docs/use_case_personal.png)
 
@@ -241,7 +231,7 @@ The standalone server lets the viewer browse Eagle libraries **without Eagle run
 <summary><strong>Overview and usage</strong></summary>
 
 - **Read only.** Starring, editing, and uploading need the plugin in Eagle.
-- **Same users and address as the plugin.** It uses the plugin's `settings.json` for users, sign-in, HTTPS, port, and hostname. Use the optional management panel to edit those settings. A server whose port is in use, by the running plugin for example, is skipped.
+- **Same users and address as the plugin.** It uses the plugin's `settings.json` for users, sign-in, port, and hostname. Use the optional management panel to edit those settings. A server whose port is in use, by the running plugin for example, is skipped.
 - **Limits.** Smart folders aren't shown, each start reads the whole library (about 16 s per 300,000 items), and it runs with Node.js from this repository; there's no app or installer yet.
 
 ```sh

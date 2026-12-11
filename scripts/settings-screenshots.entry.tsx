@@ -23,8 +23,6 @@ const libraries: LibraryList = {
   ],
 };
 const settings: PluginSettings = {
-  httpsCertPath: "/Users/xxx/127.0.0.1+2.pem",
-  httpsKeyPath: "/Users/xxx/127.0.0.1+2-key.pem",
   libraryProtectionEnabled: true,
   // Advanced Sort is shown off, its default.
   experimentalSort: false,
@@ -60,7 +58,6 @@ createRoot(root).render(
     authEnabled
     authUsers={authUsers}
     busy={false}
-    httpsEnabled
     libraries={libraries}
     message=""
     messageIsError={false}
@@ -91,10 +88,7 @@ createRoot(root).render(
     )}
     userPasswords={{}}
     onAddAuthUser={noop}
-    onChooseHttpsFile={noop}
     onCustomDomainChange={noop}
-    onHttpsCertPathChange={noop}
-    onHttpsKeyPathChange={noop}
     onLibraryProtectionChange={noop}
     onLibrarySharedChange={noop}
     onLibraryUsersChange={noop}

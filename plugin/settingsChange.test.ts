@@ -6,9 +6,6 @@ const baseSettings = {
   authUsers: [{ username: "eagle", passwordHash: "", role: "viewer" }],
   autoStart: false,
   host: "127.0.0.1",
-  httpsCertPath: "",
-  httpsEnabled: false,
-  httpsKeyPath: "",
   port: 41532,
   sessionDurationDays: 7,
 };
@@ -62,7 +59,6 @@ describe("settingsChange", () => {
   test("requires a restart for listener and session settings", () => {
     expect(serverRestartSettingsChanged(baseSettings, { host: "0.0.0.0" })).toBe(true);
     expect(serverRestartSettingsChanged(baseSettings, { port: 41533 })).toBe(true);
-    expect(serverRestartSettingsChanged(baseSettings, { httpsEnabled: true })).toBe(true);
     expect(serverRestartSettingsChanged(baseSettings, { sessionDurationDays: 14 })).toBe(true);
   });
 

@@ -294,7 +294,7 @@ Superseded by [Configuration and operation](#configuration-and-operation-as-buil
 
 This replaces the `--config` file of P2, which was the plugin's settings format plus `libraries`.
 
-**settings.json supplies the shared defaults.** Users, roles, sign-in, the session secret, the block list, library protection (shared libraries and per-library users), and the default port, host, hostname, and HTTPS come from the plugin's `~/.eagle-media-preview-server/settings.json` (`--settings` for another). The CLI reads it on startup. With `--panel`, the management panel can also save shared settings using the plugin's format. Panel mode uses the default settings file and its shared libraries for a single viewer server. Terminal mode can load separate server definitions from `standalone.json`.
+**settings.json supplies the shared defaults.** Users, roles, sign-in, the session secret, the block list, library protection (shared libraries and per-library users), and the default port, host, and hostname come from the plugin's `~/.eagle-media-preview-server/settings.json` (`--settings` for another). The CLI reads it on startup. With `--panel`, the management panel can also save shared settings using the plugin's format. Panel mode uses the default settings file and its shared libraries for a single viewer server. Terminal mode can load separate server definitions from `standalone.json`.
 
 Sharing the session secret is what makes switching seamless: sign-in cookies and library ids are both derived from it, so a viewer stays signed in and keeps its library when the plugin answers instead of the standalone server, or the other way round. To edit a library, stop the standalone server for it, open Eagle, and use the same URL.
 
@@ -311,7 +311,7 @@ Sharing the session secret is what makes switching seamless: sign-in cookies and
 ```
 
 - Each server is one listener. With one library, that library has its own URL; with several, the viewer's picker chooses among them (P2).
-- A server may set only `port`, `host`, `customDomain`, `httpsEnabled`, `httpsCertPath`, `httpsKeyPath`; anything else (users, say) is refused, so whoever may open a library is the same through Eagle or here. `port: 0` takes any free port.
+- A server may set only `port`, `host`, `customDomain`, and `externalUrl` (the removed built-in HTTPS fields are still read, so an older file holds that server with a message instead of failing); anything else (users, say) is refused, so whoever may open a library is the same through Eagle or here. `port: 0` takes any free port.
 - Paths may start with `~/`; relative paths are relative to standalone.json.
 - Without standalone.json, the libraries the plugin shares (with library protection on) are served on settings.json's port. With neither, the command explains what to write and exits.
 - `--library` (with `--port`, `--host`) replaces the servers with one, for a quick run. Only a network `--host` given this way needs sign-in or `--allow-anonymous-lan`: an address in settings.json was chosen in the plugin (its Public Network switch), and is shown as a warning instead.

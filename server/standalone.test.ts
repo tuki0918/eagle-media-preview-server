@@ -290,28 +290,6 @@ test("prints the last entries of the log file, then new ones as they are written
   await stat(filePath);
 });
 
-test("a server whose HTTPS certificate can't be read is skipped; the others run", async () => {
-  const dir = await workspace();
-  const photos = await createLibrary(dir, "Photos");
-  const work = await createLibrary(dir, "Work", "invoice");
-  const settingsPath = await writeSettings(dir);
-  const configPath = await writeConfig(dir, {
-    servers: [
-      { libraries: [photos], port: 0, httpsEnabled: true, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") },
-      { libraries: [work], port: 0 },
-    ],
-  });
-  const lines: string[] = [];
-  const running = await runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] });
-  try {
-    assert.equal(running.servers.length, 1);
-    assert.match(lines.join("\n"), /Server 1: not started: .*missing-cert\.pem/);
-    assert.match(lines.join("\n"), /running\s+http:\/\/localhost:\d+\s+Work/);
-  } finally {
-    await running.stop();
-  }
-});
-
 test("the local management panel stays available through listener failures and stop/start", async () => {
   const dir = await workspace();
   const first = await createLibrary(dir, "Photos");
@@ -534,9 +512,10 @@ test("the management panel saves shared settings, preserves editable drafts and 
     // Tailscale route in the two "a block or unblock in the panel reaches the running viewer" tests.
 
     const revisionAfterSave = saved.form.revision;
+    // Built-in HTTPS was removed: the panel has no switch for it.
     const invalidHttps = await post("/api/settings/switch", { revision: revisionAfterSave, field: "httpsEnabled", checked: true });
     assert.equal(invalidHttps.status, 400);
-    assert.match((await invalidHttps.json()).error, /certificate and key/);
+    assert.match((await invalidHttps.json()).error, /Unknown settings switch/);
     assert.equal((await (await direct()).json()).required, true);
 
     const passwordOff = await post("/api/settings/switch", {
@@ -947,19 +926,6 @@ async function freePort() {
   return port;
 }
 
-async function freshCertificate() {
-  const { execFileSync } = await import("node:child_process");
-  const dir = await workspace();
-  const httpsCertPath = join(dir, "cert.pem");
-  const httpsKeyPath = join(dir, "key.pem");
-  try {
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-keyout", httpsKeyPath, "-out", httpsCertPath], { stdio: "ignore" });
-  } catch {
-    return null;
-  }
-  return { httpsCertPath, httpsKeyPath };
-}
-
 test("standalone externalUrl: per server, not inherited, one port per host name, a fixed port", async () => {
   const dir = await workspace();
   const photos = await createLibrary(dir, "Photos");
@@ -992,7 +958,7 @@ test("standalone externalUrl: per server, not inherited, one port per host name,
   assert.equal((await resolve([{ libraries: [photos], port: 41600, externalUrl: "http://work" }])).servers[0].externalUrl, "http://work");
 });
 
-const STANDALONE_CODES = ["remote_requires_password", "remote_url_invalid", "remote_requires_loopback_bind", "remote_with_builtin_https", "remote_and_lan"] as const;
+const STANDALONE_CODES = ["remote_requires_password", "remote_url_invalid", "remote_requires_loopback_bind", "remote_and_lan"] as const;
 
 test("the CLI refuses every start-check code before listening, from settings.json, standalone.json and flags", async () => {
   for (const code of STANDALONE_CODES) {
@@ -1000,9 +966,7 @@ test("the CLI refuses every start-check code before listening, from settings.jso
     const photos = await createLibrary(dir, "Photos");
     const port = await freePort();
     const signedIn = { authEnabled: true, authUsers: REMOTE_USERS };
-    const settings = code === "remote_requires_password" ? {}
-      : code === "remote_with_builtin_https" ? { ...signedIn, httpsEnabled: true, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" }
-      : signedIn;
+    const settings = code === "remote_requires_password" ? {} : signedIn;
     const settingsPath = await writeSettings(dir, { port, ...settings });
     const flags = code === "remote_url_invalid" ? ["--external-url", "http://mac.tail1234.ts.net"]
       : code === "remote_requires_loopback_bind" ? ["--external-url", REMOTE_URL, "--host", "::1"]
@@ -1069,7 +1033,6 @@ test("panel power refuses every start-check code from settings.json, and a fixed
     const blocking = code === "remote_requires_password" ? { authEnabled: false }
       : code === "remote_url_invalid" ? { externalUrl: "http://mac.tail1234.ts.net" }
       : code === "remote_requires_loopback_bind" ? { host: "::1" }
-      : code === "remote_with_builtin_https" ? { httpsEnabled: true, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" }
       : { host: "0.0.0.0" };
     const panel = await startPanel({ ...PANEL_VALID, ...blocking });
     try {
@@ -1088,14 +1051,12 @@ test("panel power refuses every start-check code from settings.json, and a fixed
 });
 
 test("a panel switch that restarts the running server is refused by the start check", async () => {
-  const certificate = await freshCertificate();
-  const cases: Array<[string, boolean, string, Record<string, unknown>]> = [
-    ["authEnabled", false, "remote_requires_password", {}],
-    ["host", true, "remote_and_lan", {}],
-    ...(certificate ? [["httpsEnabled", true, "remote_with_builtin_https", certificate] as [string, boolean, string, Record<string, unknown>]] : []),
+  const cases: Array<[string, boolean, string]> = [
+    ["authEnabled", false, "remote_requires_password"],
+    ["host", true, "remote_and_lan"],
   ];
-  for (const [field, checked, code, extra] of cases) {
-    const panel = await startPanel({ ...PANEL_VALID, ...extra });
+  for (const [field, checked, code] of cases) {
+    const panel = await startPanel(PANEL_VALID);
     try {
       assert.equal((await panel.power(true)).servers[0].state, "running", code);
       const response = await panel.toggle(field, checked);
@@ -1128,19 +1089,6 @@ test("panel power starts from settings.json as it is now, edited while the panel
     assert.equal(response.status, 409);
     assert.match((await response.json()).error, /The settings can't be used/);
     assert.equal(panel.running.servers.length, 0);
-  } finally {
-    await panel.running.stop();
-  }
-});
-
-test("a panel switch save with a Tailscale address refuses built-in HTTPS by its code, before reading certificate files", async () => {
-  const panel = await startPanel({ ...PANEL_VALID, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" });
-  try {
-    assert.equal((await panel.power(true)).servers[0].state, "running");
-    const response = await panel.toggle("httpsEnabled", true);
-    assert.equal(response.status, 200, await response.clone().text());
-    const { snapshot } = await response.json();
-    assert.equal(snapshot.servers[0].error, "blocked: remote_with_builtin_https");
   } finally {
     await panel.running.stop();
   }

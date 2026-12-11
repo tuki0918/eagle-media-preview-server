@@ -1,5 +1,5 @@
 const { readFile, stat, writeFile } = require("fs").promises;
-const { createHash, createPrivateKey, createPublicKey, pbkdf2Sync, randomBytes, X509Certificate } = require("crypto");
+const { createHash, pbkdf2Sync, randomBytes } = require("crypto");
 const { dirname, join } = require("path");
 const { homedir, networkInterfaces } = require("os");
 const { createEagleLibrarySwitcher } = require("./eagleClient.cjs");
@@ -14,7 +14,7 @@ const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs")
 const { resolveAuthUsers } = require("./auth.cjs");
 const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
-const { LEGACY_HTTPS_FIELDS, LEGACY_HTTPS_HOLD, isLegacyHttpsNotice, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsValue } = require("./legacyHttps.cjs");
+const { LEGACY_HTTPS_FIELDS, isLegacyHttpsNotice, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsValue } = require("./legacyHttps.cjs");
 
 import type { StartBlock } from "./startPlan.cjs";
 import type { LegacyHttpsNotice, LegacyHttpsResolution, LegacyHttpsValue } from "./legacyHttps.cjs";
@@ -82,12 +82,11 @@ export type SettingsInput = Partial<Omit<PluginSettings, "port">> & {
 };
 
 /**
- * How a write treats built-in HTTPS (design §5). While held, the HTTPS fields are read-only: kept as
- * stored, never validated, their files never read. Only a resolution changes them, and it also
- * signs everyone out with a new epoch.
+ * How a write treats the removed built-in HTTPS. Its fields are read-only: kept as stored, never
+ * validated, their files never read. Only a resolution changes them, and it also signs everyone out
+ * with a new epoch.
  */
 interface LegacyHttpsWrite {
-  legacyHttpsHold?: boolean;
   resolveLegacyHttps?: boolean;
 }
 
@@ -170,17 +169,13 @@ interface ServerManagerOptions {
   librarySwitcher?: { switchLibrary(libraryPath: string): Promise<unknown> };
   lanAddressProvider?: () => LanAddress[];
   defaultEagleUserDataPath?: () => string;
-  /** Hold a server that uses built-in HTTPS (S7) instead of starting it with a warning (design §5). */
-  legacyHttpsHold?: boolean;
   settingsStore?: SettingsStore;
   viewerServerFactory?: (settings: {
     customDomain: string;
     externalUrl: string;
     authUsers: AuthUser[];
     host: string;
-    httpsCertPath: string;
     httpsEnabled: boolean;
-    httpsKeyPath: string;
     port: number;
     sessionMaxAgeSeconds: number;
     sessionSecret: string;
@@ -193,7 +188,6 @@ interface ServerManagerOptions {
     experimentalSort?: boolean;
     uploadMaxBytes?: number;
     uploadRequestTimeoutMs?: number;
-    legacyHttpsHold?: boolean;
   }) => ManagedViewer;
 }
 
@@ -303,7 +297,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
     }
   }
 
-  // Resolving built-in HTTPS changes how devices reach the server, so everyone signs in again (§5).
+  // Resolving built-in HTTPS changes how devices reach the server, so everyone signs in again.
   async function writeEpoch(resolved: string, before: PluginSettings, after: PluginSettings, legacy: LegacyHttpsWrite) {
     if (legacy.resolveLegacyHttps) await writeFileAtomic(epochPathFor(resolved), newEpoch());
     else await writeEpochIfNeeded(resolved, before, after);
@@ -320,7 +314,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       const current = settingsFromText(lockedText);
       if (!current.write) return withRevision(current.settings, lockedText);
       await writeEpochIfNeeded(resolved, null, current.settings);
-      const written = serializeSettings(current.settings, {}, storedLegacyHttpsFields(current.raw, current.settings, current.settings, LEGACY_HTTPS_HOLD));
+      const written = serializeSettings(current.settings, {}, storedLegacyHttpsFields(current.raw, current.settings, current.settings));
       await replaceSettings(resolved, written);
       return withRevision(current.settings, written);
     });
@@ -370,7 +364,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
         // A writer without the lock (an older version) may have replaced the file meanwhile.
         if ((await readCurrent(resolved)).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
         await writeEpoch(resolved, current.settings, next, legacy);
-        await replaceSettings(resolved, serializeSettings(next, retained, storedLegacyHttpsFields(raw, current.settings, next, legacy.legacyHttpsHold ?? LEGACY_HTTPS_HOLD)));
+        await replaceSettings(resolved, serializeSettings(next, retained, storedLegacyHttpsFields(raw, current.settings, next)));
         return { before: current.settings, settings: next, result };
       }));
     },
@@ -389,7 +383,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       if (change === null) return withRevision(current, text);
       const next = await prepareSettings(current, change, legacy);
       await writeEpoch(resolved, current, next, legacy);
-      const written = serializeSettings(next, {}, storedLegacyHttpsFields(raw, current, next, legacy.legacyHttpsHold ?? LEGACY_HTTPS_HOLD));
+      const written = serializeSettings(next, {}, storedLegacyHttpsFields(raw, current, next));
       await replaceSettings(resolved, written);
       return withRevision(next, written);
     })),
@@ -435,23 +429,21 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
  * The start check (design §4.6) on plugin settings. Users count as the viewer counts them: a row
  * without a password hash signs no one in.
  */
-function startBlockFor(settings: PluginSettings, legacyHttpsHold: boolean = LEGACY_HTTPS_HOLD): StartBlock | null {
+function startBlockFor(settings: PluginSettings): StartBlock | null {
   return startBlock(planServer({
     externalUrl: settings.externalUrl,
     host: settings.host,
     httpsEnabled: settings.httpsEnabled,
     hasUsers: settings.authEnabled && resolveAuthUsers({ authUsers: settings.authUsers }).length > 0,
     legacyHttps: settings.legacyHttps,
-    legacyHttpsHold,
   }));
 }
 
-async function prepareSettings(current: PluginSettings, change: SettingsInput, { legacyHttpsHold = LEGACY_HTTPS_HOLD, resolveLegacyHttps = false }: LegacyHttpsWrite = {}) {
-  // While held, only a resolution changes the HTTPS fields; any other save keeps them as stored.
-  const readOnly = legacyHttpsHold && !resolveLegacyHttps;
-  const input: SettingsInput = readOnly
-    ? Object.fromEntries(Object.entries(change).filter(([field]) => !(LEGACY_HTTPS_FIELDS as readonly string[]).includes(field)))
-    : change;
+async function prepareSettings(current: PluginSettings, change: SettingsInput, { resolveLegacyHttps = false }: LegacyHttpsWrite = {}) {
+  // Only a resolution changes the HTTPS fields; any other save keeps them as stored.
+  const input: SettingsInput = resolveLegacyHttps
+    ? change
+    : Object.fromEntries(Object.entries(change).filter(([field]) => !(LEGACY_HTTPS_FIELDS as readonly string[]).includes(field)));
   if (resolveLegacyHttps && input.httpsEnabled !== false) throw new Error("A resolution turns built-in HTTPS off");
   validateAuthUsersInput(input.authUsers);
   const next = withSessionSecret(normalizeSettings({ ...current, ...input }));
@@ -470,19 +462,6 @@ async function prepareSettings(current: PluginSettings, change: SettingsInput, {
 
   if (next.authEnabled && authUsersMissingPassword(next.authUsers)) {
     throw new Error("Password is required for every enabled user");
-  }
-  // Built-in HTTPS is checked only while it still works (release N), and not by a save that only
-  // closes its notice (sets a notice name; clearing it is an ordinary save). While held, its fields are left as they are and no certificate is read (§5).
-  const closesNotice = isLegacyHttpsNotice(input.legacyHttpsNoticeDismissed)
-    && Object.keys(input).every((field) => field === "legacyHttpsNoticeDismissed");
-  const checkHttps = !legacyHttpsHold && next.httpsEnabled && !closesNotice;
-  if (checkHttps && (!next.httpsCertPath || !next.httpsKeyPath)) {
-    throw new Error("HTTPS requires certificate and key paths");
-  }
-  // Certificates are read only for settings that could start: a refused plan reports its code on
-  // the next start, before any file is read (design §4.6).
-  if (checkHttps && !startBlockFor(next, legacyHttpsHold)) {
-    await validateHttpsCredentials(next.httpsCertPath, next.httpsKeyPath);
   }
   if (!next.authEnabled) {
     if (input.allowMetadataEditing === true) {
@@ -505,11 +484,10 @@ function serializeSettings(settings: PluginSettings, retained: Record<string, un
 }
 
 /**
- * The HTTPS fields a write keeps exactly as the file had them (design §5): each one the save didn't
- * change. So a hand-edited `"httpsEnabled": "false"` stays the marker that holds the server, and a
+ * The HTTPS fields a write keeps exactly as the file had them: each one the save didn't change. So a hand-edited `"httpsEnabled": "false"` stays the marker that holds the server, and a
  * path is never rewritten.
  */
-function storedLegacyHttpsFields(raw: unknown, before: PluginSettings, after: PluginSettings, legacyHttpsHold: boolean) {
+function storedLegacyHttpsFields(raw: unknown, before: PluginSettings, after: PluginSettings) {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const kept: Record<string, unknown> = {};
   // A field the save changed is written as the save normalized it. httpsEnabled also counts as
@@ -518,9 +496,8 @@ function storedLegacyHttpsFields(raw: unknown, before: PluginSettings, after: Pl
     && (field !== "httpsEnabled" || before.legacyHttps === after.legacyHttps);
   for (const field of LEGACY_HTTPS_FIELDS as LegacyHttpsField[]) {
     if (!unchanged(field)) continue;
-    // While held, a field the file doesn't have stays absent: undefined is left out of the JSON.
-    if (Object.prototype.hasOwnProperty.call(record, field)) kept[field] = record[field];
-    else if (legacyHttpsHold) kept[field] = undefined;
+    // A field the file doesn't have stays absent: undefined is left out of the JSON.
+    kept[field] = Object.prototype.hasOwnProperty.call(record, field) ? record[field] : undefined;
   }
   return kept;
 }
@@ -664,43 +641,6 @@ function withSessionSecret(settings: PluginSettings) {
 
 function generateSessionSecret() {
   return randomBytes(32).toString("base64url");
-}
-
-async function validateHttpsCredentials(certPath: string, keyPath: string) {
-  const certPem = await readTlsFile(certPath, "certificate");
-  const keyPem = await readTlsFile(keyPath, "private key");
-  let certificate: InstanceType<typeof X509Certificate>;
-  try {
-    certificate = new X509Certificate(certPem);
-  } catch {
-    throw new Error("HTTPS certificate file must contain a valid TLS certificate");
-  }
-  let privateKey: ReturnType<typeof createPrivateKey>;
-  try {
-    privateKey = createPrivateKey(keyPem);
-  } catch {
-    throw new Error("HTTPS key file must contain a valid private key");
-  }
-  const now = Date.now();
-  if (Date.parse(certificate.validFrom) > now) {
-    throw new Error("HTTPS certificate is not valid yet");
-  }
-  if (Date.parse(certificate.validTo) <= now) {
-    throw new Error("HTTPS certificate has expired");
-  }
-  const certPublicKey = certificate.publicKey.export({ type: "spki", format: "pem" });
-  const keyPublicKey = createPublicKey(privateKey).export({ type: "spki", format: "pem" });
-  if (certPublicKey !== keyPublicKey) {
-    throw new Error("HTTPS certificate and key do not match");
-  }
-}
-
-async function readTlsFile(filePath: string, label: string) {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch {
-    throw new Error(`HTTPS ${label} file is not readable: ${filePath}`);
-  }
 }
 
 function isServerStatus(value: unknown): value is ServerStatus {
@@ -871,19 +811,18 @@ function getLanAddresses() {
   return output;
 }
 
-function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0", httpsEnabled = false, port = 41532, lanAddresses = [] }: {
+function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0", port = 41532, lanAddresses = [] }: {
   customDomain?: string;
   /** In remote mode the Tailscale address is the one URL to give out, without the viewer's port (§4.5). */
   externalUrl?: string;
   host?: string;
-  httpsEnabled?: boolean;
   lanAddresses?: LanAddress[];
   port?: number;
 } = {}) {
   const external = externalOrigin(externalUrl);
   if (external) return external;
   const address = normalizeCustomDomain(customDomain) || selectLanAddress({ lanAddresses, host });
-  return `${httpsEnabled ? "https" : "http"}://${address}:${port}`;
+  return `http://${address}:${port}`;
 }
 
 /** A saved address whose host is a Tailscale name (`*.ts.net`): S6d derives it at each start. */
@@ -943,7 +882,6 @@ function createServerManager({
   viewerServerFactory = createViewerServer,
   lanAddressProvider = getLanAddresses,
   defaultEagleUserDataPath = defaultEagleUserDataDir,
-  legacyHttpsHold = LEGACY_HTTPS_HOLD,
   tailscaleName,
 }: ServerManagerOptions = {}) {
   let viewer: ManagedViewer | null = null;
@@ -975,7 +913,6 @@ function createServerManager({
         customDomain: served.customDomain,
         externalUrl: served.externalUrl,
         host: served.host,
-        httpsEnabled: served.httpsEnabled,
         port: status.port || served.port,
         lanAddresses,
       }),
@@ -991,8 +928,8 @@ function createServerManager({
       configuredOrigin: configured.origin,
       configuredTailscaleName: configured.tailscaleName,
       configuredServePort: configured.servePort,
-      // B2 before S7, B1 and the hold from S7 (design §5, §7.5); the banner itself is S6's.
-      legacyHttps: legacyHttpsStatus(loadedSettings.legacyHttps, legacyHttpsHold, loadedSettings.legacyHttpsNoticeDismissed),
+      // The built-in HTTPS banner and the hold.
+      legacyHttps: legacyHttpsStatus(loadedSettings.legacyHttps, loadedSettings.legacyHttpsNoticeDismissed),
       // Sent back with a save from the form showing these settings (see SettingsStore.save).
       settingsRevision: settingsStore.revisionFor?.(loadedSettings),
     };
@@ -1072,7 +1009,7 @@ function createServerManager({
         const next = change(current.blockedAddresses);
         changed = next !== null;
         return next && { blockedAddresses: next };
-      }, { legacyHttpsHold });
+      });
       if (!changed) return snapshot(settings);
       viewer?.setBlockedAddresses?.(settings.blockedAddresses);
       logSystemEvent(event, { path: address });
@@ -1097,7 +1034,7 @@ function createServerManager({
   async function planStart(loaded: PluginSettings): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
     let settings = loaded;
     for (let attempt = 0; ; attempt += 1) {
-      const block = startBlockFor(settings, legacyHttpsHold);
+      const block = startBlockFor(settings);
       if (block) return { block, settings };
       if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
       const answered: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
@@ -1116,11 +1053,11 @@ function createServerManager({
         // Fields another writer saved during the read are checked like any start, before anything is
         // written: a refused start leaves the address and the session epoch as they are (review s6d-2
         // finding 1).
-        blockedNow = startBlockFor(now, legacyHttpsHold);
+        blockedNow = startBlockFor(now);
         if (blockedNow || read.kind !== "name" || externalOrigin(now.externalUrl) === read.origin) return null;
         derived = true;
         return { externalUrl: read.origin };
-      }, { legacyHttpsHold });
+      });
       if (!observed || (observed as PluginSettings).externalUrl !== readFor) {
         if (attempt >= 1) throw new SettingsConflictError("Settings changed while the server was starting. Start the server again.");
         settings = current;
@@ -1129,7 +1066,7 @@ function createServerManager({
       if (blockedNow) return { block: blockedNow, settings: current };
       if (derived) logSystemEvent("settings_changed", { fields: ["externalUrl"] });
       // The derived address itself is checked like any start too.
-      const after = startBlockFor(current, legacyHttpsHold);
+      const after = startBlockFor(current);
       if (after) return { block: after, settings: current };
       return { settings: current, served: read.kind === "unusable" ? { ...current, externalUrl: "" } : current, read };
     }
@@ -1156,7 +1093,7 @@ function createServerManager({
     if ("block" in plan) return refuse(plan.block, plan.settings);
     const { settings, served, read: nameRead } = plan;
     // The viewer without its external route listens as the saved settings allow (checked above).
-    const block = startBlockFor(served, legacyHttpsHold);
+    const block = startBlockFor(served);
     if (block) return refuse(block, settings);
     // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
     // doesn't hold up the start.
@@ -1240,9 +1177,7 @@ function createServerManager({
       customDomain: settings.customDomain,
       externalUrl: settings.externalUrl,
       host: settings.host,
-      httpsCertPath: settings.httpsCertPath,
       httpsEnabled: settings.httpsEnabled,
-      httpsKeyPath: settings.httpsKeyPath,
       port: settings.port,
       sessionMaxAgeSeconds: settings.sessionDurationDays * 24 * 60 * 60,
       sessionSecret: settings.sessionSecret,
@@ -1255,7 +1190,6 @@ function createServerManager({
       experimentalSort: settings.experimentalSort,
       uploadMaxBytes: settings.uploadMaxSizeMB * BYTES_PER_MB,
       uploadRequestTimeoutMs: settings.uploadTimeoutMinutes * 60 * 1000,
-      legacyHttpsHold,
     });
     builtFrom.set(created, settings);
     return created;
@@ -1289,7 +1223,7 @@ function createServerManager({
         const settings = await settingsStore.save((before) => {
           current = before;
           return input;
-        }, { ...(typeof revision === "string" ? { revision } : {}), legacyHttpsHold });
+        }, typeof revision === "string" ? { revision } : {});
         if (!current) throw new Error("The settings store didn't report the settings it changed");
         const changedFields = changedSettingFields(current, settings);
         if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
@@ -1371,7 +1305,7 @@ function createServerManager({
 
     // Sign out all devices (design §4.4): a new epoch for this settings file. This viewer refuses
     // every earlier token at once; another process's viewer within its read interval.
-    // The legacy banner's Set up Tailscale and Use without encryption (design §5, D6). It writes
+    // The legacy banner's Set up Tailscale and Use without encryption. It writes
     // the resolution under the settings lock with a new epoch, then starts the server: the hold
     // was all that kept it from starting. The certificate files are never read or touched.
     // It applies only to the settings the banner was shown for: `revision` is that snapshot's
@@ -1382,11 +1316,11 @@ function createServerManager({
       const change = legacyHttpsResolutionChange(resolution);
       let current: PluginSettings | null = null;
       const settings = await settingsStore.save((before) => {
-        const refusal = legacyHttpsResolutionRefusal(before.legacyHttps, legacyHttpsHold, resolution);
+        const refusal = legacyHttpsResolutionRefusal(before.legacyHttps);
         if (refusal) throw new SettingsConflictError(refusal);
         current = before;
         return change;
-      }, { revision, legacyHttpsHold, resolveLegacyHttps: true });
+      }, { revision, resolveLegacyHttps: true });
       const changedFields = current ? changedSettingFields(current, settings) : [];
       if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
       for (const target of new Set([viewer, starting, ...draining])) target?.refreshSessionEpoch?.();
@@ -1394,12 +1328,12 @@ function createServerManager({
       return startNow();
     }),
 
-    // The banner's Close: hides this notice only; the hold and the HTTPS fields stay (design §5).
+    // The banner's Close: hides this notice only; the hold and the HTTPS fields stay.
     dismissLegacyHttpsNotice: () => serialized(async () => {
       const settings = await settingsStore.save((current) => {
-        const notice = legacyHttpsNotice(current.legacyHttps, legacyHttpsHold);
+        const notice = legacyHttpsNotice(current.legacyHttps);
         return notice && current.legacyHttpsNoticeDismissed !== notice ? { legacyHttpsNoticeDismissed: notice } : null;
-      }, { legacyHttpsHold });
+      });
       return snapshot(settings);
     }),
 

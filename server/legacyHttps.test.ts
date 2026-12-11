@@ -4,15 +4,14 @@ import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
 import { afterEach, test } from "vitest";
 
-// Design §5: the legacy HTTPS hold. The code is in place in release N, which stays in warning mode;
-// S7 turns the hold on by flipping LEGACY_HTTPS_HOLD. Each test says which mode it runs.
+// The hold for settings that still use the removed built-in HTTPS: no listener, no certificate
+// read, the fields kept as stored, and the ways to resolve it.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
-const { LEGACY_HTTPS_EXIT_CODE, LEGACY_HTTPS_HOLD } = require(`${GENERATED}/legacyHttps.cjs`);
+const { LEGACY_HTTPS_EXIT_CODE } = require(`${GENERATED}/legacyHttps.cjs`);
 const { createServerManager, createSettingsStore, hashPassword } = require(`${GENERATED}/runtime.cjs`);
 const { createAccessLog } = require(`${GENERATED}/accessLog.cjs`);
 const { resolveStandaloneConfig } = require(`${GENERATED}/standaloneConfig.cjs`);
@@ -73,8 +72,6 @@ j9au/Rn/iKVsbCyRku14oFc=
 const SECRET = "legacy-https-test-secret-0123456789abcdef";
 const USERS = [{ username: "admin", passwordHash: hashPassword("correct horse"), role: "admin" }];
 const TAILSCALE = "https://mac.tail1234.ts.net";
-const HELD = { legacyHttpsHold: true };
-const WARNING = { legacyHttpsHold: false };
 
 const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
@@ -135,23 +132,16 @@ async function settingsFile(dir: string, settings: Record<string, unknown>) {
 const stored = async (filePath: string) => JSON.parse(await readFile(filePath, "utf8"));
 const epochOf = async (filePath: string) => readFile(epochPathFor(await resolveSettingsPath(filePath)), "utf8");
 
-function pluginManager(filePath: string, mode: { legacyHttpsHold: boolean }, extra: Record<string, unknown> = {}) {
+function pluginManager(filePath: string, extra: Record<string, unknown> = {}) {
   const manager = createServerManager({
     accessLog: createAccessLog({ filePath: `${filePath}.log` }),
     lanAddressProvider: () => [],
     settingsStore: createSettingsStore({ filePath }),
-    ...mode,
     ...extra,
   });
   cleanups.push(() => manager.stop());
   return manager;
 }
-
-test("release N is the deprecation release: the hold is off until S7 flips LEGACY_HTTPS_HOLD", () => {
-  // S7 changes this to true, with the removal of the TLS listener (design §5.1).
-  assert.equal(LEGACY_HTTPS_HOLD, false);
-  assert.equal(LEGACY_HTTPS_EXIT_CODE, 78);
-});
 
 test("the effective value per source: settings, standalone.json, an inherited true with a server's false, a string", async () => {
   const dir = await tempDir();
@@ -171,7 +161,7 @@ test("the effective value per source: settings, standalone.json, an inherited tr
     { value: "invalid", raw: "false", source: configPath },
     { value: "on", raw: true, source: configPath },
   ]);
-  // Today's reading is unchanged in release N: "false" is on.
+  // The boolean reading stays as it was: "false" reads as on.
   assert.deepEqual(config.servers.map((server: { httpsEnabled: boolean }) => server.httpsEnabled), [true, false, true, true]);
 
   // The same rule in the plugin's settings.
@@ -187,7 +177,7 @@ test("held: settings true, a string, and missing certificate files give their co
     const port = await freePort();
     // Neither path exists: a read would fail the start with ENOENT instead of the hold's code.
     const filePath = await settingsFile(dir, { port, httpsEnabled, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") });
-    const manager = pluginManager(filePath, HELD);
+    const manager = pluginManager(filePath);
     const status = await manager.start();
     assert.equal(status.state, "blocked", String(httpsEnabled));
     assert.equal(status.startBlock.code, code);
@@ -196,35 +186,13 @@ test("held: settings true, a string, and missing certificate files give their co
   }
 });
 
-test("warning mode: the same settings still use built-in HTTPS, with the removal notice", async () => {
-  const dir = await tempDir();
-  const { certPath, keyPath, untouched } = await certificates(dir);
-  const port = await freePort();
-  const filePath = await settingsFile(dir, { port, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath });
-  const manager = pluginManager(filePath, WARNING);
-  const status = await manager.start();
-  assert.equal(status.state, "running");
-  assert.match(status.url, /^https:/);
-  assert.deepEqual(status.legacyHttps, { value: "on", held: false, notice: "removal_warning" });
-  // The default is this release's mode.
-  await manager.stop();
-  const byDefault = pluginManager(filePath, {} as { legacyHttpsHold: boolean });
-  assert.equal((await byDefault.start()).state, "running");
-  await byDefault.stop();
-  await untouched();
-  // A missing certificate is still an error in release N: the file is read when the server starts.
-  await writeFile(filePath, JSON.stringify({ ...(await stored(filePath)), httpsCertPath: join(dir, "missing.pem") }));
-  const missing = await pluginManager(filePath, WARNING).start();
-  assert.equal(missing.state, "error");
-});
-
 test("held: Auto start skips the server; a fixed file starts it at the next start", async () => {
   const dir = await tempDir();
   const port = await freePort();
   const filePath = await settingsFile(dir, { port, autoStart: true, httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
   const factoryCalls: unknown[] = [];
   const { createViewerServer } = require(`${GENERATED}/viewerServer.cjs`);
-  const manager = pluginManager(filePath, HELD, {
+  const manager = pluginManager(filePath, {
     viewerServerFactory: (options: Record<string, unknown>) => {
       factoryCalls.push(options);
       return createViewerServer(options);
@@ -248,7 +216,7 @@ test("held: saves in the plugin keep the marker, related or not, and read no cer
   const dir = await tempDir();
   const marker = { httpsEnabled: "false", httpsCertPath: "  ~/certs/cert.pem ", httpsKeyPath: "/nowhere/key.pem" };
   const filePath = await settingsFile(dir, { port: await freePort(), ...marker });
-  const manager = pluginManager(filePath, HELD);
+  const manager = pluginManager(filePath);
   const { settingsRevision } = await manager.status();
   // The form sends every field, HTTPS ones included; while held they are read-only.
   await manager.saveSettings({ revision: settingsRevision, port: await freePort(), httpsEnabled: true, httpsCertPath: "/other/cert.pem", httpsKeyPath: "" });
@@ -268,52 +236,15 @@ test("held: saves in the plugin keep the marker, related or not, and read no cer
   assert.equal((await manager.start()).startBlock.code, "legacy_https_invalid");
 });
 
-// A certificate valid today: a save in release N still checks the files (the fixture has expired).
-function freshCertificates(dir: string) {
-  const certPath = join(dir, "fresh-cert.pem");
-  const keyPath = join(dir, "fresh-key.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-days", "2", "-keyout", keyPath, "-out", certPath], { stdio: "ignore" });
-  return { certPath, keyPath };
-}
-
-const hasOpenssl = (() => {
-  try {
-    execFileSync("openssl", ["version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-test.skipIf(!hasOpenssl)("warning mode: an unrelated plugin save keeps the stored value as it was", async () => {
+test("held: Close hides the notice and resolves nothing; the previous release's closed notice doesn't hide it", async () => {
   const dir = await tempDir();
-  const { certPath, keyPath } = freshCertificates(dir);
-  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: "false", httpsCertPath: certPath, httpsKeyPath: keyPath });
-  const manager = pluginManager(filePath, WARNING);
-  const { settingsRevision, settings } = await manager.status();
-  // The form shows HTTPS as on (today's reading) and sends that back with another change.
-  await manager.saveSettings({ ...settings, revision: settingsRevision, port: await freePort() });
-  assert.equal((await stored(filePath)).httpsEnabled, "false");
-  await manager.blockAddress("203.0.113.5");
-  assert.equal((await stored(filePath)).httpsEnabled, "false");
-  // Turning HTTPS off is still a normal save in release N.
-  const next = await manager.status();
-  await manager.saveSettings({ ...next.settings, revision: next.settingsRevision, httpsEnabled: false });
-  assert.equal((await stored(filePath)).httpsEnabled, false);
-  assert.equal((await manager.status()).legacyHttps.value, "off");
-});
-
-test("held: Close hides the notice and resolves nothing; a closed B2 doesn't hide B1", async () => {
-  const dir = await tempDir();
-  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
-  // Closed in release N.
-  const warned = pluginManager(filePath, WARNING);
-  assert.equal((await warned.dismissLegacyHttpsNotice()).legacyHttps.notice, null);
-  assert.equal((await stored(filePath)).legacyHttpsNoticeDismissed, "removal_warning");
+  // The previous release's "will be removed" notice, closed there.
+  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem", legacyHttpsNoticeDismissed: "removal_warning" });
   // After the update, the hold's own notice shows.
-  const manager = pluginManager(filePath, HELD);
+  const manager = pluginManager(filePath);
   assert.deepEqual((await manager.status()).legacyHttps, { value: "on", held: true, notice: "removed" });
-  const epoch = await epochOf(filePath).catch(() => "");
+  // Close doesn't sign anyone out: the epoch stays.
+  const epoch = await createSettingsStore({ filePath }).ensureEpoch();
   const closed = await manager.dismissLegacyHttpsNotice();
   assert.deepEqual(closed.legacyHttps, { value: "on", held: true, notice: null });
   const file = await stored(filePath);
@@ -331,7 +262,7 @@ test("held: resolve to Tailscale or to plain HTTP (D6) starts the server, signs 
     const { certPath, keyPath, untouched } = await certificates(dir);
     const port = await freePort();
     const filePath = await settingsFile(dir, { port, host: "0.0.0.0", authEnabled: true, authUsers: USERS, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath });
-    const manager = pluginManager(filePath, HELD);
+    const manager = pluginManager(filePath);
     assert.equal((await manager.start()).state, "blocked");
     // A held start creates no epoch: none exists until the resolution writes a new one.
     const epoch = await epochOf(filePath).catch(() => "");
@@ -354,12 +285,12 @@ test("held: resolve to Tailscale or to plain HTTP (D6) starts the server, signs 
   }
 });
 
-async function standalonePanel(dir: string, settings: Record<string, unknown>, mode: { legacyHttpsHold: boolean }) {
+async function standalonePanel(dir: string, settings: Record<string, unknown>) {
   const photos = await createLibrary(dir);
   await writeFile(join(dir, "index.html"), "<title>Panel</title>");
   await writeFile(join(dir, "app.js"), "");
   const settingsPath = await settingsFile(dir, { sharedLibraries: [{ path: photos, name: "Photos" }], ...settings });
-  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [], ...mode });
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
   cleanups.push(() => running.stop());
   const url = new URL(running.panelUrl);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
@@ -374,7 +305,7 @@ test("held: the panel's Auto start skips the server; saves keep the marker; Clos
     const { certPath, keyPath, untouched } = await certificates(dir);
     const port = await freePort();
     const marker = { httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath };
-    const panel = await standalonePanel(dir, { port, autoStart: true, authEnabled: true, authUsers: USERS, ...marker }, HELD);
+    const panel = await standalonePanel(dir, { port, autoStart: true, authEnabled: true, authUsers: USERS, ...marker });
     const server = async () => (await panel.get("/api/status")).servers[0];
     assert.equal((await server()).error, "blocked: legacy_https_unresolved");
     assert.deepEqual((await server()).legacyHttps, { value: "on", held: true, notice: "removed" });
@@ -405,24 +336,13 @@ test("held: the panel's Auto start skips the server; saves keep the marker; Clos
   }
 });
 
-test("warning mode: the panel still starts built-in HTTPS, with the removal notice", async () => {
-  const dir = await tempDir();
-  const { certPath, keyPath, untouched } = await certificates(dir);
-  const panel = await standalonePanel(dir, { port: await freePort(), autoStart: true, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }, WARNING);
-  const server = (await panel.get("/api/status")).servers[0];
-  assert.equal(server.state, "running");
-  assert.match(server.url, /^https:/);
-  assert.deepEqual(server.legacyHttps, { value: "on", held: false, notice: "removal_warning" });
-  await untouched();
-});
-
-async function cli(dir: string, servers: Array<Record<string, unknown>>, mode: { legacyHttpsHold: boolean }, settings: Record<string, unknown> = {}) {
+async function cli(dir: string, servers: Array<Record<string, unknown>>, settings: Record<string, unknown> = {}) {
   const photos = await createLibrary(dir);
   const settingsPath = await settingsFile(dir, { port: await freePort(), ...settings });
   const configPath = join(dir, "standalone.json");
   await writeFile(configPath, JSON.stringify({ servers: servers.map((server) => ({ libraries: [photos], ...server })) }));
   const lines: string[] = [];
-  const run = runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [], ...mode });
+  const run = runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] });
   return { configPath, lines, run, settingsPath };
 }
 
@@ -430,7 +350,7 @@ test("held CLI: one held server among several is skipped with what to change; th
   const dir = await tempDir();
   const { certPath, keyPath, untouched } = await certificates(dir);
   const [first, second] = [await freePort(), await freePort()];
-  const { configPath, lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }], HELD);
+  const { configPath, lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }]);
   const running = await run;
   cleanups.push(() => running.stop());
   assert.equal(await listening(first), true);
@@ -452,7 +372,7 @@ test("held CLI: every server held exits with the documented code and one message
   const dir = await tempDir();
   const [first, second] = [await freePort(), await freePort()];
   // The first inherits true from settings.json; the second has its own string.
-  const { lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: "false" }], HELD, { httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
+  const { lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: "false" }], { httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
   const error = await run.then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
   assert.ok(error);
   assert.equal(error.exitCode, LEGACY_HTTPS_EXIT_CODE);
@@ -468,39 +388,20 @@ test("held CLI: every server held exits with the documented code and one message
 test("held CLI: an inherited true with the server's own false starts that server", async () => {
   const dir = await tempDir();
   const port = await freePort();
-  const { run } = await cli(dir, [{ port, httpsEnabled: false }], HELD, { httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
+  const { run } = await cli(dir, [{ port, httpsEnabled: false }], { httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" });
   const running = await run;
   cleanups.push(() => running.stop());
   assert.equal(await listening(port), true);
 });
 
-test("warning-mode CLI: built-in HTTPS starts, with one line about its removal", async () => {
-  const dir = await tempDir();
-  const { certPath, keyPath, untouched } = await certificates(dir);
-  const [first, second] = [await freePort(), await freePort()];
-  const { lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }], WARNING);
-  const running = await run;
-  cleanups.push(() => running.stop());
-  assert.equal(await listening(first), true);
-  assert.equal(await listening(second), true);
-  const warnings = lines.filter((line) => line.includes("built-in HTTPS will be removed"));
-  assert.deepEqual(warnings, ["  Server 2: built-in HTTPS will be removed in the next version. Set up Tailscale before you update."]);
-  assert.ok(!lines.join("\n").includes("was not started"));
-  await untouched();
-});
-
-// Review round 1 (code-review-s5-1.md). Each repro runs through both management paths: the plugin
-// manager and the standalone panel.
-
-type Mode = { legacyHttpsHold: boolean };
 type Resolution = { to: "tailscale"; externalUrl: string } | { to: "http" };
 
 // One management path on a settings file: resolve as the banner would, with the revision of the
 // settings it was shown for, and what the server is doing.
-async function managementPath(kind: "plugin" | "panel", dir: string, settings: Record<string, unknown>, mode: Mode) {
+async function managementPath(kind: "plugin" | "panel", dir: string, settings: Record<string, unknown>) {
   if (kind === "plugin") {
     const filePath = await settingsFile(dir, settings);
-    const manager = pluginManager(filePath, mode);
+    const manager = pluginManager(filePath);
     await manager.status();
     return {
       filePath,
@@ -517,7 +418,7 @@ async function managementPath(kind: "plugin" | "panel", dir: string, settings: R
       saveAutoStart: async () => manager.saveSettings({ revision: (await manager.status()).settingsRevision, autoStart: true }),
     };
   }
-  const panel = await standalonePanel(dir, { autoStart: false, ...settings }, mode);
+  const panel = await standalonePanel(dir, { autoStart: false, ...settings });
   return {
     filePath: panel.settingsPath,
     revision: async () => (await panel.get("/api/settings")).revision as string,
@@ -545,7 +446,7 @@ test("finding 1: a resolution writes false and reads off, also for a stored null
       for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
         const label = `${kind} ${JSON.stringify(httpsEnabled)} ${resolution.to}`;
         const dir = await tempDir();
-        const path = await managementPath(kind, dir, { port: await freePort(), authEnabled: true, authUsers: USERS, httpsEnabled }, HELD);
+        const path = await managementPath(kind, dir, { port: await freePort(), authEnabled: true, authUsers: USERS, httpsEnabled });
         const result = await path.resolve(resolution, await path.revision());
         assert.ok(result.ok, `${label}: ${result.error}`);
         assert.equal(result.state, "running", label);
@@ -562,7 +463,7 @@ test("finding 2: a stale, repeated or unconfirmed resolution writes nothing, kee
   for (const kind of PATHS) {
     const dir = await tempDir();
     const port = await freePort();
-    const path = await managementPath(kind, dir, { port, authEnabled: true, authUsers: USERS, httpsEnabled: true }, HELD);
+    const path = await managementPath(kind, dir, { port, authEnabled: true, authUsers: USERS, httpsEnabled: true });
     const shown = await path.revision();
     const stateBefore = await path.state();
     // Another window resolves the same file to another address first.
@@ -591,29 +492,13 @@ test("finding 2: a stale, repeated or unconfirmed resolution writes nothing, kee
   }
 });
 
-test("finding 2: Use without encryption (D6) is refused before HTTPS is removed", async () => {
-  for (const kind of PATHS) {
-    const dir = await tempDir();
-    const port = await freePort();
-    const path = await managementPath(kind, dir, { port, httpsEnabled: true, httpsCertPath: "/nowhere/cert.pem", httpsKeyPath: "/nowhere/key.pem" }, WARNING);
-    const before = await readFile(path.filePath, "utf8");
-    const epoch = await epochOf(path.filePath).catch(() => "");
-    const result = await path.resolve({ to: "http" }, await path.revision());
-    assert.equal(result.ok, false, kind);
-    assert.match(String(result.error), /offered only once built-in HTTPS is removed/);
-    assert.equal(await readFile(path.filePath, "utf8"), before, kind);
-    assert.equal(await epochOf(path.filePath).catch(() => ""), epoch, kind);
-    assert.equal(await listening(port), false, kind);
-  }
-});
-
 test("finding 3: D6 clears a saved Tailscale address and keeps where the server listens", async () => {
   for (const kind of PATHS) {
     for (const host of ["127.0.0.1", "0.0.0.0"]) {
       const label = `${kind} ${host}`;
       const dir = await tempDir();
       const port = await freePort();
-      const path = await managementPath(kind, dir, { port, host, externalUrl: TAILSCALE, authEnabled: true, authUsers: USERS, httpsEnabled: true }, HELD);
+      const path = await managementPath(kind, dir, { port, host, externalUrl: TAILSCALE, authEnabled: true, authUsers: USERS, httpsEnabled: true });
       const result = await path.resolve({ to: "http" }, await path.revision());
       assert.ok(result.ok, `${label}: ${result.error}`);
       assert.equal(result.state, "running", label);
@@ -630,7 +515,7 @@ test("finding 3: D6 clears a saved Tailscale address and keeps where the server 
 test("finding 4: a held save keeps certificate fields the file doesn't have out of it", async () => {
   for (const kind of PATHS) {
     const dir = await tempDir();
-    const path = await managementPath(kind, dir, { port: await freePort(), httpsEnabled: true }, HELD);
+    const path = await managementPath(kind, dir, { port: await freePort(), httpsEnabled: true });
     await path.saveAutoStart();
     const file = await stored(path.filePath);
     assert.equal(file.autoStart, true, kind);
@@ -640,27 +525,6 @@ test("finding 4: a held save keeps certificate fields the file doesn't have out 
   }
 });
 
-test("finding 5: in release N an empty save still checks the certificate files; only Close skips that", async () => {
-  const dir = await tempDir();
-  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") });
-  await assert.rejects(createSettingsStore({ filePath }).save(), /not readable/);
-  await assert.rejects(createSettingsStore({ filePath }).save({}), /not readable/);
-  const closed = await pluginManager(filePath, WARNING).dismissLegacyHttpsNotice();
-  assert.equal(closed.legacyHttps.notice, null);
-  assert.equal((await stored(filePath)).legacyHttpsNoticeDismissed, "removal_warning");
-});
-
-test("finding 6: the release-N CLI line shows for a server that uses built-in HTTPS even when it can't start", async () => {
-  const dir = await tempDir();
-  const port = await freePort();
-  const { lines, run } = await cli(dir, [{ port, httpsEnabled: true, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") }], WARNING);
-  await assert.rejects(run, /No server could start$/);
-  assert.ok(lines.some((line) => line.startsWith("  Server 1: not started:")), lines.join("\n"));
-  assert.deepEqual(lines.filter((line) => line.includes("built-in HTTPS will be removed")), [
-    "  Server 1: built-in HTTPS will be removed in the next version. Set up Tailscale before you update.",
-  ]);
-});
-
 // Review round 2 (code-review-s5-2.md).
 
 test("round 2 finding 1: a panel resolution checks the forwarded-address switch like start-up, reload and save do", async () => {
@@ -668,7 +532,7 @@ test("round 2 finding 1: a panel resolution checks the forwarded-address switch 
     ((await panel.get("/api/activity?type=system")).recent as { event: string }[]).filter((entry) => entry.event === "forwarded_for_ignored").length;
   for (const host of ["127.0.0.1", "0.0.0.0"]) {
     const dir = await tempDir();
-    const panel = await standalonePanel(dir, { port: await freePort(), host, externalUrl: TAILSCALE, trustForwardedFor: true, authEnabled: true, authUsers: USERS, httpsEnabled: true }, HELD);
+    const panel = await standalonePanel(dir, { port: await freePort(), host, externalUrl: TAILSCALE, trustForwardedFor: true, authEnabled: true, authUsers: USERS, httpsEnabled: true });
     assert.equal(await ignored(panel), 0, `${host}: the Tailscale address is set at start-up`);
     // D6 clears the address, so the switch no longer applies: Activity says so at once.
     const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).revision });
@@ -680,16 +544,4 @@ test("round 2 finding 1: a panel resolution checks the forwarded-address switch 
     assert.equal((await panel.get("/api/status")).servers[0].state, "running", host);
     assert.equal(await ignored(panel), 1, `${host}: after a restart`);
   }
-});
-
-test("round 2 finding 2: in release N, clearing the Close is an ordinary save and checks the certificate files", async () => {
-  const dir = await tempDir();
-  const filePath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, httpsCertPath: join(dir, "missing-cert.pem"), httpsKeyPath: join(dir, "missing-key.pem") });
-  const manager = pluginManager(filePath, WARNING);
-  assert.equal((await manager.dismissLegacyHttpsNotice()).legacyHttps.notice, null);
-  const closed = await readFile(filePath, "utf8");
-  const { settingsRevision } = await manager.status();
-  await assert.rejects(manager.saveSettings({ revision: settingsRevision, legacyHttpsNoticeDismissed: "" }), /not readable/);
-  assert.equal(await readFile(filePath, "utf8"), closed);
-  assert.equal((await manager.status()).legacyHttps.notice, null);
 });

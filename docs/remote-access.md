@@ -169,18 +169,25 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 
 ## 7. Moving from built-in HTTPS
 
-Built-in HTTPS (your own certificate files) will be removed in the next version.
+Built-in HTTPS (your own certificate files, for example made with mkcert) was removed. A server whose settings still turn it on doesn't start: nothing listens on its port, and the certificate and key files are not read. The settings keep `httpsEnabled`, `httpsCertPath` and `httpsKeyPath` as they are until you choose one of the ways below, and the files themselves are never changed or deleted.
 
-**In this version**, the panel shows "Built-in HTTPS will be removed in the next version." with **Set up Tailscale** and **Close**:
+**In the plugin and the standalone panel**, Server Status shows "This server used built-in HTTPS, which was removed. It won't start until you choose how devices connect." with **Set up Tailscale**, **Use without encryption…** and **Close**:
 
-- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address. With the switch, the forwarding is added right after: if it can't be added, the switch stays off, and built-in HTTPS stays off too, so the server opens only on this computer until you turn **Tailscale** on again.
-- **Close** hides the notice. Built-in HTTPS keeps working in this version.
-
-**In the next version**, a server that still uses built-in HTTPS doesn't start. The panel shows **Set up Tailscale**, **Use without encryption…** and **Close**:
-
-- **Set up Tailscale** works as above.
-- **Use without encryption…** asks first, then turns built-in HTTPS off. Devices on the same network connect over plain HTTP.
+- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server starts with the Tailscale address. With the switch, the forwarding is added right after: if it can't be added, the switch stays off, and built-in HTTPS stays off too, so the server opens only on this computer until you turn **Tailscale** on again.
+- **Use without encryption…** asks first, then turns built-in HTTPS off and starts the server. Devices on the same network connect over plain HTTP. A saved Tailscale address is cleared; where the server listens stays as it was.
 - **Close** hides the notice; the server still doesn't start.
+
+**In the standalone CLI**, a server that still uses built-in HTTPS is skipped with a message that says which file to change and how; the other servers start. When every server is skipped, the CLI exits with code 78. For example:
+
+```
+Server 2 (port 41533, from ~/.eagle-media-preview-server/standalone.json) was not started:
+it uses the removed built-in HTTPS.
+  For Tailscale: set "host": "127.0.0.1", add "externalUrl": "https://<name>.ts.net",
+    set "httpsEnabled": false, and turn on password protection in the plugin.
+  For unencrypted access on this network: set "httpsEnabled": false.
+```
+
+A value of `httpsEnabled` that is neither `true` nor `false` (such as the string `"false"`) is treated the same way. A server's own `"httpsEnabled": false` in `standalone.json` overrides a `true` in `settings.json`.
 
 After you move:
 

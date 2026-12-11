@@ -67,7 +67,7 @@ async function standalone(settings: Record<string, unknown>, between: (path: str
     sharedLibraries: [{ path: await library(dir), name: "Photos" }],
     ...settings,
   }, null, 2));
-  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [], legacyHttpsHold: false });
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
   cleanups.push(() => running.stop());
   const url = new URL(running.panelUrl);
   const requests: string[] = [];
@@ -216,20 +216,6 @@ test("finding 2: the server doesn't start after the resolution (port taken): the
   await p.save();
   await p.waitFor(() => /Built-in HTTPS is off and the address is saved, but the server didn't start\./.test(p.text()), "the start failure");
   assert.doesNotMatch(p.text(), /Settings saved/);
-});
-
-test("finding 7: Built-in HTTPS shows in the status row and in the form together: saved paths with HTTPS off show both, nothing saved shows neither", async () => {
-  const shown = (p: Awaited<ReturnType<typeof standalone>>) => [
-    Boolean(p.container.querySelector('input[aria-label="Built-in HTTPS (being removed)"]')),
-    Boolean(p.container.querySelector('[aria-label="TLS certificate path"]')),
-  ];
-  const { httpsCertPath, httpsKeyPath } = await builtInHttps();
-  const withPaths = await standalone({ httpsEnabled: false, httpsCertPath, httpsKeyPath });
-  assert.deepEqual(shown(withPaths), [true, true]);
-  await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
-  vi.resetModules();
-  const none = await standalone({});
-  assert.deepEqual(shown(none), [false, false]);
 });
 
 // S6b code review round 3, finding 4: the combined B2 save with the last library removed in the same draft.

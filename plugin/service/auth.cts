@@ -25,7 +25,7 @@ interface AuthSession {
  * own cookie and accepts only tokens signed for its own audience: no fallback between them.
  */
 interface SessionRoute {
-  /** Signed into the token as `a`: "direct-http", "direct-https" or the Tailscale origin. */
+  /** Signed into the token as `a`: "direct-http" or the Tailscale origin. */
   audience: string;
   cookieName: string;
   secure: boolean;
@@ -131,11 +131,10 @@ function externalSessionCookieName(externalOrigin: string) {
   return `__Host-emps_${createHash("sha256").update(externalOrigin).digest("base64url").slice(0, 12)}`;
 }
 
-function sessionRouteFor(route: "external" | "local" | "lan", { externalOrigin = "", listenerScheme }: { externalOrigin?: string; listenerScheme: "http" | "https" }): SessionRoute {
+function sessionRouteFor(route: "external" | "local" | "lan", { externalOrigin = "" }: { externalOrigin?: string } = {}): SessionRoute {
   if (route === "external") return { audience: externalOrigin, cookieName: externalSessionCookieName(externalOrigin), secure: true };
-  return listenerScheme === "https"
-    ? { audience: "direct-https", cookieName: DIRECT_HTTPS_COOKIE, secure: true, clears: { name: DIRECT_HTTP_COOKIE, secure: false } }
-    : { audience: "direct-http", cookieName: DIRECT_HTTP_COOKIE, secure: false, clears: { name: DIRECT_HTTPS_COOKIE, secure: true } };
+  // Also clears the cookie of the removed built-in HTTPS listener, which a browser may still hold.
+  return { audience: "direct-http", cookieName: DIRECT_HTTP_COOKIE, secure: false, clears: { name: DIRECT_HTTPS_COOKIE, secure: true } };
 }
 
 function pruneAuthSessions(authSessions: Map<string, AuthSession>) {

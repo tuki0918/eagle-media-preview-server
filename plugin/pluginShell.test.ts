@@ -135,8 +135,6 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(uiSource, /const settingInputClassName = /);
   assert.match(uiSource, /className=\{tableInputClassName\}/);
   assert.match(uiSource, /className=\{`\$\{tableInputClassName\} appearance-none pr-6`\}/);
-  assert.match(uiSource, /const authActionButtonClassName = /);
-  assert.match(uiSource, /\$\{authActionButtonClassName\}/);
   assert.match(uiSource, /disabled:cursor-not-allowed disabled:opacity-45/);
   assert.match(uiSource, /disabled:cursor-not-allowed disabled:bg-\[#f4f5f7\] disabled:text-\[#8a8f99\]/);
   assert.match(uiSource, /has-\[:disabled\]:cursor-not-allowed has-\[:disabled\]:opacity-60/);
@@ -570,20 +568,13 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   const saves: Record<string, unknown>[] = [];
   const copied: string[] = [];
   const opened: string[] = [];
-  const dialogs: Array<{ properties?: string[]; title?: string }> = [];
   let status = {
-    settings: { customDomain: "", host: "0.0.0.0", port: 41532, httpsCertPath: "/certs/old.pem" },
+    settings: { customDomain: "", host: "0.0.0.0", port: 41532 },
     state: "stopped", url: "http://localhost:41532",
   };
   pluginWindow.eagle = {
     clipboard: { async writeText(url: string) { copied.push(url); } },
     shell: { async openExternal(url: string) { opened.push(url); } },
-    dialog: {
-      async showOpenDialog(options: { properties?: string[]; title?: string }) {
-        dialogs.push(options);
-        return { canceled: false, filePaths: [options.title?.includes("key") ? "/certs/key.pem" : "/certs/cert.pem"] };
-      },
-    },
   };
   pluginWindow.require = (id: string) => id === "path" ? path : {
     createServerManager: () => ({
@@ -647,14 +638,6 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     await waitFor(() => saves.length === 2);
     assert.equal(saves.at(-1)?.customDomain, "");
     assert.equal(endpoint.value, "");
-
-    doc.querySelector<HTMLButtonElement>('[aria-label="Choose certificate file"]')?.click();
-    doc.querySelector<HTMLButtonElement>('[aria-label="Choose private key file"]')?.click();
-    await waitFor(() =>
-      doc.querySelector<HTMLInputElement>('[aria-label="TLS certificate path"]')?.value === "/certs/cert.pem"
-      && doc.querySelector<HTMLInputElement>('[aria-label="TLS key path"]')?.value === "/certs/key.pem");
-    assert.equal(dialogs.length, 2);
-    assert.ok(dialogs.every((options) => options.properties?.includes("openFile")));
   } finally {
     dom.window.close();
   }
@@ -861,9 +844,6 @@ test("plugin settings inputs are disabled while the server is running", async ()
       ],
       autoStart: false,
       host: "127.0.0.1",
-      httpsCertPath: "/tmp/cert.pem",
-      httpsEnabled: false,
-      httpsKeyPath: "/tmp/key.pem",
       port: 41532,
     },
     state: "running",
@@ -916,12 +896,6 @@ test("plugin settings inputs are disabled while the server is running", async ()
   const passwordInput = dom.window.document.querySelector("input[autocomplete=\"new-password\"]");
   assert.ok(passwordInput instanceof dom.window.HTMLInputElement);
   assert.equal(passwordInput.disabled, true);
-  const tlsCertInput = dom.window.document.querySelector("input[placeholder=\"/path/to/cert.pem\"]");
-  assert.ok(tlsCertInput instanceof dom.window.HTMLInputElement);
-  assert.equal(tlsCertInput.disabled, true);
-  const tlsKeyInput = dom.window.document.querySelector("input[placeholder=\"/path/to/key.pem\"]");
-  assert.ok(tlsKeyInput instanceof dom.window.HTMLInputElement);
-  assert.equal(tlsKeyInput.disabled, true);
   const addUserButton = Array.from(dom.window.document.querySelectorAll("button")).find((button) => button.getAttribute("aria-label") === "Add user");
   assert.ok(addUserButton instanceof dom.window.HTMLButtonElement);
   assert.equal(addUserButton.disabled, true);
@@ -934,7 +908,7 @@ test("plugin settings inputs are disabled while the server is running", async ()
   const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
   assert.ok(powerSwitch instanceof dom.window.HTMLInputElement);
   assert.equal(powerSwitch.disabled, false);
-  for (const label of ["Auto start", "Password protection", "Public Network", "Built-in HTTPS (being removed)"]) {
+  for (const label of ["Auto start", "Password protection", "Public Network"]) {
     const checkbox = dom.window.document.querySelector(`input[type="checkbox"][aria-label="${label}"]`);
     assert.ok(checkbox instanceof dom.window.HTMLInputElement);
     assert.equal(checkbox.disabled, false);
@@ -2179,14 +2153,13 @@ function controlledManager(initial: { port: number }) {
   let revision = 1;
   let saved = { port: initial.port };
   const snapshot = (settings = saved, rev = revision) => ({
-    settings: { authEnabled: false, authUsers: control.users, autoStart: false, host: "127.0.0.1", httpsCertPath: control.httpsCertPath, port: settings.port },
+    settings: { authEnabled: false, authUsers: control.users, autoStart: false, host: "127.0.0.1", port: settings.port },
     settingsRevision: `r${rev}`,
     state: "stopped",
     url: "",
   });
   const control = {
     conflict: false,
-    httpsCertPath: "",
     payloads: [] as Array<Record<string, unknown>>,
     users: [{ username: "alice", role: "viewer", hasPassword: true }] as Array<Record<string, unknown>>,
     reread: null as null | Promise<unknown>,
@@ -2460,9 +2433,8 @@ function heldDialogs() {
   };
 }
 
-async function pluginWithHeldDialogs({ httpsCertPath = "" } = {}) {
+async function pluginWithHeldDialogs() {
   const { control, manager } = controlledManager({ port: 41532 });
-  control.httpsCertPath = httpsCertPath;
   control.users = [{ username: "alice", role: "viewer", hasPassword: true }, { username: "bob", role: "viewer", hasPassword: true }];
   const dialogs = heldDialogs();
   const host = fakeEagleHost({ dialog: dialogs.dialog });
@@ -2530,29 +2502,7 @@ test("while one Remove confirmation is open, another Remove doesn't ask, so two 
   plugin.dom.window.close();
 });
 
-test("a TLS file chosen after the window re-read new settings is not applied to them", async () => {
-  // The Built-in HTTPS fields are shown only with saved paths (Jelly S6b 5).
-  const plugin = await pluginWithHeldDialogs({ httpsCertPath: "/saved/first.pem" });
-  const { button, control, dialogs, host } = plugin;
-  const certPath = () => plugin.find<HTMLInputElement>('input[aria-label="TLS certificate path"]')!.value;
-  await waitFor(() => { if (!dialogs.asked.length) button("Choose certificate file").click(); return dialogs.asked.length === 1; }, { timeoutMs: 3000 });
-  control.httpsCertPath = "/saved/elsewhere.pem";
-  control.setSaved(41532);
-  host.show();
-  await waitFor(() => certPath() === "/saved/elsewhere.pem", { timeoutMs: 3000 });
-  dialogs.answer({ canceled: false, filePaths: ["/picked/before-reload.pem"] });
-  await waitFor(() => /reloaded while the dialog was open/.test(plugin.text()), { timeoutMs: 3000 });
-  assert.equal(certPath(), "/saved/elsewhere.pem");
 
-  // With nothing reloaded in between, the chosen file is applied.
-  await waitFor(() => { if (dialogs.asked.length < 2) button("Choose certificate file").click(); return dialogs.asked.length === 2; }, { timeoutMs: 3000 });
-  dialogs.answer({ canceled: false, filePaths: ["/picked/now.pem"] });
-  await waitFor(() => certPath() === "/picked/now.pem", { timeoutMs: 3000 });
-  plugin.dom.window.close();
-});
-
-// S6b code review round 3, finding 1: a scoped toggle save keeps the access list of a library that
-// is unshared in the form, so sharing it again before Save restores the limit.
 test("S6b-3 finding 1: unshare a limited library, toggle Auto start, reshare: the access list comes back and is saved", async () => {
   const bundle = await esbuild({
     bundle: true,

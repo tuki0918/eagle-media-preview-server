@@ -34,18 +34,18 @@ test("with a saved address on 8443: its port in the command and the keep-open te
   expect(doc.body.textContent).toContain("Keep the Terminal window open while your devices connect. To stop, press Control-C.");
 });
 
-test("B2 in the standalone panel: the notice with Set up Tailscale and Close, and no Tailscale switch", async () => {
+test("a held server in the standalone panel: the banner with its three actions, no Tailscale switch and no built-in HTTPS row", async () => {
   // The panel's API module reads the launch token from the page's address when it loads.
   Object.assign(globalThis, { location: { hash: "", pathname: "/" }, sessionStorage: { getItem: () => null, setItem: () => {} }, history: { replaceState: () => {} } });
   const { StandaloneServerStatus } = await import("./StandaloneSettings");
   const server: PanelServer = {
     index: 0, state: "stopped", error: "", url: "", port: 41533, authEnabled: true, httpsEnabled: true, publicNetwork: true,
-    legacyHttps: { value: true, held: false, notice: "removal_warning" }, libraries: [{ name: "Photos", status: "ok" }],
+    legacyHttps: { value: true, held: true, notice: "removed" }, libraries: [{ name: "Photos", status: "ok" }],
   };
   const doc = render(<StandaloneServerStatus server={server} pending={null} busy={false} onPower={() => {}} onSwitch={() => {}} onLegacyHttps={() => {}} />);
-  expect(doc.querySelector('[data-testid="bannerB2"]')?.textContent).toContain("Built-in HTTPS will be removed in the next version.");
-  const buttons = Array.from(doc.querySelectorAll('[data-testid="bannerB2"] button')).map((button) => button.textContent);
-  expect(buttons).toEqual(["Set up Tailscale", "Close"]);
+  expect(doc.querySelector('[data-testid="bannerB1"]')?.textContent).toContain("This server used built-in HTTPS, which was removed.");
+  const buttons = Array.from(doc.querySelectorAll('[data-testid="bannerB1"] button')).map((button) => button.textContent);
+  expect(buttons).toEqual(["Set up Tailscale", "Use without encryption…", "Close"]);
   expect(doc.querySelector('input[aria-label="Tailscale"]')).toBeNull();
-  expect(doc.querySelector('input[aria-label="Built-in HTTPS (being removed)"]')).not.toBeNull();
+  expect(doc.body.textContent).not.toContain("Built-in HTTPS (being removed)");
 });

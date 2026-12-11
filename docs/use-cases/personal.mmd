@@ -2,17 +2,17 @@
 title: "PERSONAL: browse your own library"
 ---
 block-beta
-    accDescr: Use **HTTPS** with a trusted certificate to install the viewer as a **PWA** and open it like an app.
+    accDescr: Turn on **Tailscale** on each device to open the viewer at home or away, and install it as a **PWA** to open it like an app.
     columns 3
 
-    block:clients["HOME WI-FI"]
+    block:clients["YOUR DEVICES"]
         columns 1
         laptop("YOU (Admin) ── PC<br>Browse reference images")
         phone("YOU (Admin) ── Phone<br>Watch videos or listen to music")
     end
     block:host["HOST MACHINE (your desk)"]
         columns 1
-        server["MEDIA PREVIEW SERVER<br>✓ Public Network<br>✓ HTTPS<br>✓ Password protection<br>*e.g. https://studio-mac.local:41532*"]
+        server["MEDIA PREVIEW SERVER<br>✓ Tailscale<br>✓ Password protection<br>*e.g. https://studio-mac.tail1234.ts.net*"]
         eagle("EAGLE APP<br>keep My.library open")
     end
     block:storage["LOCAL STORAGE"]

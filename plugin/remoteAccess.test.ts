@@ -95,7 +95,6 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
     [{ state: "running", route: "local", url: "http://localhost:41532", externalOrigin: "", blocked: null }, { value: "http://localhost:41532", muted: false, routeLine: "This computer only", caption: "Opens only on this computer.", blocked: false }],
     [{ state: "running", route: "tailscale", url: origin, externalOrigin: origin, blocked: null }, { value: origin, muted: false, routeLine: "", caption: "Open on a device with Tailscale turned on.", blocked: false }],
     [{ state: "running", route: "lan", url: "http://192.168.1.20:41532", externalOrigin: "", blocked: null }, { value: "http://192.168.1.20:41532", muted: false, routeLine: "Public network, not encrypted", caption: "Open on a device on this Wi-Fi.", blocked: false }],
-    [{ state: "running", route: "https", url: "https://studio.local:41532", externalOrigin: "", blocked: null }, { value: "https://studio.local:41532", muted: false, routeLine: "Built-in HTTPS", caption: "Scan to open on your phone.", blocked: false }],
   ];
   for (const [input, expected] of rows) assert.deepEqual(endpointState(input), expected, JSON.stringify(input));
   // S6e: the automatic check shows only a failure.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Eagle | Media Preview Server is an Eagle plugin that starts a local HTTP or HTTPS server on the computer running Eagle, allowing devices on the same LAN to browse media from the Eagle library.
+Eagle | Media Preview Server is an Eagle plugin that starts a local HTTP server on the computer running Eagle, allowing devices on the same LAN to browse media from the Eagle library.
 
 The product has two user-facing surfaces:
 
@@ -46,7 +46,7 @@ The preview server, plugin window, and settings file are provided by this plugin
 - The library folder may be on an internal disk, an external HDD / SSD, or a NAS / network drive mounted on the computer running Eagle; the plugin never shares the folder itself
 - Media files are read-only to the preview server; rating, tags, folders, and uploads go through Eagle's API
 
-The images are drawn from the Mermaid sources in [docs/diagrams](diagrams) by `npm run diagram:images`; `npm run diagram -- overview architecture` prints them in the terminal. The routes are listed under HTTP/HTTPS Server.
+The images are drawn from the Mermaid sources in [docs/diagrams](diagrams) by `npm run diagram:images`; `npm run diagram -- overview architecture` prints them in the terminal. The routes are listed under HTTP Server.
 
 Defaults and how to change them:
 
@@ -56,7 +56,6 @@ Defaults and how to change them:
 | Viewer server port | `41532` | **Settings → General → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
-| Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → General** |
 | Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle. Where the plugin can read Tailscale, each server start reads this Mac's name and saves `https://<name>` (port 443) here, so the file records the address in use; elsewhere the **HTTPS address** field (see [docs/remote-access.md](remote-access.md)) |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
@@ -65,7 +64,7 @@ Defaults and how to change them:
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Public Network, or Built-in HTTPS restarts the running server. The links on the forwarding lines (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, or Public Network restarts the running server. The links on the forwarding lines (in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
 
 ### Device addresses behind Tailscale
 
@@ -179,14 +178,11 @@ Build output is created under `dist`:
   - Password protection
   - Tailscale: the switch turns the forwarding on and off, and the connection is checked at each start
   - Public Network
-  - Built-in HTTPS (being removed)
 - `Settings`
   - Collapsible settings panel
   - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
   - Port
   - Tailscale HTTPS address
-  - TLS certificate path
-  - TLS key path
   - Users
   - Per-user role and password
   - Session duration
@@ -209,9 +205,6 @@ type Settings = {
   blockedAddresses: Array<{ address: string; addedAt: number }>;
   customDomain: string;
   host: string;
-  httpsCertPath: string;
-  httpsEnabled: boolean;
-  httpsKeyPath: string;
   port: number;
   authEnabled: boolean;
   sessionSecret: string;
@@ -236,9 +229,11 @@ A `sharedLibraries` entry with `access: "selected"` can be opened only by the us
 
 `uploadMaxSizeMB` (a whole number, default `2048`, which is 2 GB) and `uploadTimeoutMinutes` (default `60`, up to 1440) are not shown in the panel either. A value that can't be read falls back to its default, and a timeout above its maximum is lowered to the maximum. `uploadTimeoutMinutes` is the time allowed to receive any whole request, so raise it along with a larger size limit: the default covers 2 GB at about 0.6 MB/s.
 
+`httpsEnabled`, `httpsCertPath` and `httpsKeyPath` belong to the removed built-in HTTPS. They are read only: a save keeps them as the file has them, and the certificate files are never read. While `httpsEnabled` is anything but absent or `false`, the server is held (no listener) until the admin chooses Tailscale or plain HTTP; see [Moving from built-in HTTPS](remote-access.md#7-moving-from-built-in-https).
+
 Legacy settings with `basicAuthUser`, `passwordHash`, and `allowMetadataEditing` are read for migration, converted into `authUsers`, and rewritten with `settingsVersion: 2`.
 
-`customDomain` defaults to an empty string for existing settings. A configured hostname is normalized to lowercase ASCII (including IDN conversion), validated, and persisted. It overrides the hostname in the management panel's endpoint URL and QR; the listener host, protocol, and port remain independently configured. Clearing it restores automatic localhost/LAN IP selection. Changes require a server restart to update the trusted hostname. Unsafe requests require an exact Origin match and either localhost, an IP address, or the configured custom domain; no wildcard or implicit `.local` trust is granted. DNS/mDNS registration and TLS certificate issuance are managed outside the plugin.
+`customDomain` defaults to an empty string for existing settings. A configured hostname is normalized to lowercase ASCII (including IDN conversion), validated, and persisted. It overrides the hostname in the management panel's endpoint URL and QR; the listener host and port remain independently configured. Clearing it restores automatic localhost/LAN IP selection. Changes require a server restart to update the trusted hostname. Unsafe requests require an exact Origin match and either localhost, an IP address, or the configured custom domain; no wildcard or implicit `.local` trust is granted. DNS/mDNS registration is managed outside the plugin.
 
 Settings path:
 
@@ -306,7 +301,7 @@ Settings path:
 - Unsupported timed media
   - Shows the thumbnail and an unsupported-format message
 
-## HTTP/HTTPS Server
+## HTTP Server
 
 ### Static Routes — no sign-in
 
@@ -334,7 +329,7 @@ Routes with a fixed method return `405` with an `Allow` header for unsupported m
   - Returns whether authentication is required, whether the current request is authenticated, the current user, viewer permissions, and the configured session max age in seconds
 - `POST /api/auth/login`
   - Requires username and password
-  - Issues an HttpOnly session cookie: `viewer_session_http` for HTTP and `viewer_session` for HTTPS
+  - Issues an HttpOnly session cookie: `viewer_session_http` on this computer and the network, and a Secure `__Host-emps_<id>` cookie on the Tailscale route
   - When authentication is disabled, returns an authenticated response with anonymous read permissions and does not issue a cookie
 - `POST /api/auth/logout`
   - Clears viewer session cookies and removes the server-side session token
@@ -550,8 +545,8 @@ Main status fields:
 1. Add at least one user with a password
 2. Assign Viewer, Editor, or Admin roles
 3. Enable Password protection
-4. To protect credentials and sessions on the wire, enter TLS certificate/key paths and enable HTTPS
-5. If the server is already running, settings changes that affect binding, protocol, TLS paths, or auth restart it automatically
+4. To protect credentials and sessions on the wire from other devices, use Tailscale (see [docs/remote-access.md](remote-access.md))
+5. If the server is already running, settings changes that affect binding, the Tailscale address, or auth restart it automatically
 6. External browser access requires authentication
 
 ## Build and Verification

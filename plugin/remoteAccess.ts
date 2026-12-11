@@ -102,13 +102,12 @@ export function portTakenText(servePort: number) {
   return `Port ${servePort} is already used in Tailscale Serve. Nothing was changed.`;
 }
 
-/** B1 (S7, the hold) and B2 (release N), §7.5. */
+/** The banner for a server held because it still uses the removed built-in HTTPS. */
 export const banners = {
   b1: {
     message: "This server used built-in HTTPS, which was removed. It won't start until you choose how devices connect.",
     detail: "Bookmarks, home-screen apps and sign-ins on your devices need to be set up again.",
   },
-  b2: { message: "Built-in HTTPS will be removed in the next version." },
 };
 
 /** The status line under the Tailscale row when the panel can't read Tailscale (§6 step 1, §8.0). */
@@ -284,18 +283,18 @@ export function httpsAddressError(value: string, tailscaleOn: boolean): string |
   return null;
 }
 
-export type Route = "tailscale" | "lan" | "local" | "https";
+export type Route = "tailscale" | "lan" | "local";
 
 /** §7.6: the Endpoint field, route line and QR caption. */
 export function endpointState({ state, route, url, externalOrigin, blocked }: { state: "running" | "stopped" | "error"; route: Route; url: string; externalOrigin: string; blocked: string | null }) {
   // S6d: no Tailscale route line in Server Status; the Tailscale tab says what isn't working.
-  const routeLine = { tailscale: "", lan: "Public network, not encrypted", local: "This computer only", https: "Built-in HTTPS" }[route];
+  const routeLine = { tailscale: "", lan: "Public network, not encrypted", local: "This computer only" }[route];
   if (blocked) return { value: "", muted: false, routeLine: blocked, caption: "", blocked: true };
   if (state !== "running") {
     if (route === "tailscale") return { value: externalOrigin, muted: true, routeLine, caption: "Available while running.", blocked: false };
     return { value: "", muted: false, routeLine: "", caption: "Available while running.", blocked: false };
   }
-  const caption = { tailscale: "Open on a device with Tailscale turned on.", lan: "Open on a device on this Wi-Fi.", local: "Opens only on this computer.", https: "Scan to open on your phone." }[route];
+  const caption = { tailscale: "Open on a device with Tailscale turned on.", lan: "Open on a device on this Wi-Fi.", local: "Opens only on this computer." }[route];
   return { value: url, muted: false, routeLine, caption, blocked: false };
 }
 
@@ -325,7 +324,6 @@ export function startBlockedMessage(code: string, externalUrl = ""): { message: 
     case "remote_requires_password": return { message: "Add a user with a password to use Tailscale.", action: { label: "Open Access settings", kind: "access" } };
     case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
-    case "remote_with_builtin_https": return { message: "Turn off built-in HTTPS to use Tailscale.", action: { label: "Open General settings", kind: "general" } };
     case "remote_and_lan": return { message: "Tailscale and Public Network can't be on together.", action: { label: "Turn off Public Network", kind: "same_network_off" } };
     default: return { message: banners.b1.message, action: null };
   }
@@ -345,6 +343,6 @@ export function allTexts(): string[] {
   for (const outcome of ["no_answer", "certificate", "another_server", "address_mismatch"] as const) texts.push(checkFailureText(outcome)!);
   for (const kind of ["stale", "failed", "no_answer", "unknown_applied", "unexpected_after", "account_changed", "applied_unverified"] as const) texts.push(actFailureText({ kind } as ActResult, 41532)!);
   for (const reason of ["https_off", "port_in_use", "port_unknown"] as const) texts.push(actFailureText({ kind: "refused", reason } as ActResult, 41532)!);
-  texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
+  texts.push(banners.b1.message, banners.b1.detail, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

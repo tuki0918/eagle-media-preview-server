@@ -20,7 +20,7 @@ const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { externalUrlIsSet } = require("./externalUrl.cjs");
 const { commandsFor } = require("./tailscaleForwarding.cjs");
-const { LEGACY_HTTPS_EXIT_CODE, LEGACY_HTTPS_HOLD, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsWarningLine } = require("./legacyHttps.cjs");
+const { LEGACY_HTTPS_EXIT_CODE, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
 interface ServeOptions {
@@ -58,10 +58,8 @@ interface ServerPlan {
   customDomain: string;
   externalUrl: string;
   host: string;
-  httpsCertPath: string;
   httpsEnabled: boolean;
-  httpsKeyPath: string;
-  /** The effective stored httpsEnabled and the file it came from (standaloneConfig.cts, design §5). */
+  /** The effective stored httpsEnabled and the file it came from (standaloneConfig.cts). */
   legacyHttps: { value: LegacyHttpsValue; raw: unknown; source: string };
   libraries: Array<{ name: string; path: string }>;
   port: number;
@@ -81,7 +79,7 @@ const USAGE = `Usage:
   eagle-media-server logs [-f] [-n <N>]   Print the access log; -f keeps printing new entries
 
 Serves Eagle libraries to the Media Library viewer without Eagle running. Read only: nothing in a
-library is ever changed. Users, sign-in, HTTPS, the port, and the hostname come from the plugin's
+library is ever changed. Users, sign-in, the port, and the hostname come from the plugin's
 settings.json. Use --panel to edit settings. standalone.json lists servers, each with its libraries, and
 may change where each one listens:
 
@@ -218,14 +216,11 @@ async function runStandalone(argv: string[], {
   lanAddresses = getLanAddresses(),
   panelAssets,
   panelStateDir,
-  legacyHttpsHold = LEGACY_HTTPS_HOLD,
 }: {
   lanAddresses?: Array<{ address: string; label: string }>;
   log?: (message: string) => void;
   panelAssets?: string;
   panelStateDir?: string;
-  /** Hold a server that uses built-in HTTPS (S7) instead of starting it with a warning (design §5). */
-  legacyHttpsHold?: boolean;
 } = {}) {
   const options = parseArgs(argv);
   if (options.help) {
@@ -322,7 +317,7 @@ async function runStandalone(argv: string[], {
   async function startServer(index: number) {
     if (running.has(index)) return;
     const server = config.servers[index];
-    // Before any library, certificate or listener is touched (design §4.6).
+    // Before any library or listener is touched.
     const block = startBlock(planServer({
       externalUrl: server.externalUrl,
       host: server.host,
@@ -330,7 +325,6 @@ async function runStandalone(argv: string[], {
       // Counted as the viewer counts them: a row without a password hash signs no one in.
       hasUsers: resolveAuthUsers({ authUsers: config.common.authUsers }).length > 0,
       legacyHttps: server.legacyHttps.value,
-      legacyHttpsHold,
     }));
     if (block) {
       serverStatus[index] = `blocked: ${block.code}`;
@@ -380,15 +374,12 @@ async function runStandalone(argv: string[], {
         customDomain: server.customDomain,
         externalUrl: server.externalUrl,
         host: server.host,
-        httpsCertPath: server.httpsCertPath,
         httpsEnabled: server.httpsEnabled,
-        httpsKeyPath: server.httpsKeyPath,
-        legacyHttpsHold,
         port: server.port,
       });
       await viewer.start();
       const port = viewer.status().boundPort || server.port;
-      const url = buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, httpsEnabled: server.httpsEnabled, port, lanAddresses });
+      const url = buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, port, lanAddresses });
       running.set(index, { url, viewer });
       serverStatus[index] = "running";
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
@@ -478,7 +469,7 @@ async function runStandalone(argv: string[], {
     const rows: string[][] = [];
     for (const [index, server] of config.servers.entries()) {
       const url = running.get(index)?.url
-        ?? buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, httpsEnabled: server.httpsEnabled, port: server.port, lanAddresses });
+        ?? buildAccessUrl({ customDomain: server.customDomain, externalUrl: server.externalUrl, host: server.host, port: server.port, lanAddresses });
       const status = serverStatus[index] === "running" ? "running"
         : serverStatus[index].startsWith("port in use") ? "port in use"
         : serverStatus[index].startsWith("blocked: ") ? serverStatus[index]
@@ -506,13 +497,11 @@ async function runStandalone(argv: string[], {
     for (const [index, status] of serverStatus.entries()) {
       const server = config.servers[index];
       if (heldByLegacyHttps(index)) {
-        // What to change, and where (design §5). The other servers start.
+        // What to change, and where. The other servers start.
         log("");
         for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw })) log(line);
       } else {
         if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
-        // About the configuration, whether or not this start worked.
-        if (legacyHttpsNotice(server.legacyHttps.value, legacyHttpsHold)) log(`  ${legacyHttpsWarningLine(index)}`);
         // The copy path (design §4.9, §7.4; owner decision 7): no switch in the CLI.
         if (status === "running" && externalUrlIsSet(server.externalUrl)) {
           for (const line of tailscaleCommandLines(index, commandsFor({ port: running.get(index)?.viewer.status().boundPort || server.port, listeningPort: null, externalUrl: server.externalUrl }).serve)) log(line);
@@ -571,8 +560,8 @@ async function runStandalone(argv: string[], {
         port: entry?.viewer.status().boundPort || server.port,
         authEnabled: config.common.authUsers.length > 0,
         httpsEnabled: server.httpsEnabled,
-        // B2 before S7, B1 and the hold from S7 (design §5, §7.5); the banner itself is S6's.
-        legacyHttps: legacyHttpsStatus(server.legacyHttps.value, legacyHttpsHold, config.common.legacyHttpsNoticeDismissed),
+        // The built-in HTTPS banner and the hold.
+        legacyHttps: legacyHttpsStatus(server.legacyHttps.value, config.common.legacyHttpsNoticeDismissed),
         publicNetwork: !isLoopback(server.host),
         libraries: server.libraries.map(({ name, path }) => ({ name, status: describeLibrary(path) })),
         sortIndexes: entry && config.common.experimentalSort ? sortIndexesOf(server) : undefined,
@@ -641,13 +630,12 @@ async function runStandalone(argv: string[], {
           throw new PanelRequestError("Public Network without password protection lets anyone on the network browse. Save these settings?", 400, "confirm_anonymous_lan");
         }
         return proposed;
-      }, { legacyHttpsHold });
+      });
       const fields = changedSettingFields(before, settings);
       // Auto start only matters when the CLI starts, so changing it never restarts the viewer.
       const switchChanged = fields.some((field) => field !== "autoStart")
         || Boolean(config.common.authUsers.length) !== Boolean(result.common.authUsers.length)
-        || config.servers[0].host !== result.servers[0].host
-        || config.servers[0].httpsEnabled !== result.servers[0].httpsEnabled;
+        || config.servers[0].host !== result.servers[0].host;
       const restart = switchOnly && switchChanged && running.has(0);
       if (restart) await stopServer(0);
       if (!running.size) adoptConfig(result);
@@ -678,7 +666,7 @@ async function runStandalone(argv: string[], {
           ? [...settings.blockedAddresses, { address: normalized, addedAt: Date.now() }]
           : settings.blockedAddresses.filter((entry) => entry.address !== normalized),
         sessionSecret: settings.sessionSecret || config.common.sessionSecret,
-      }), async () => {}, { legacyHttpsHold });
+      }), async () => {});
       config.common.blockedAddresses = settings.blockedAddresses;
       for (const { viewer } of running.values()) viewer.setBlockedAddresses(settings.blockedAddresses);
       if (JSON.stringify(before.blockedAddresses) !== JSON.stringify(settings.blockedAddresses)) {
@@ -716,12 +704,12 @@ async function runStandalone(argv: string[], {
           if (typeof payload.revision !== "string" || payload.revision !== panelSettingsRevision(current.settings)) {
             throw new PanelRequestError("Settings changed on disk. Reload settings and try again.", 409);
           }
-          const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps, legacyHttpsHold, resolution);
+          const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps);
           if (refusal) throw new PanelRequestError(refusal, 409);
           const form = withForm ? settingsPatch(payload.settings, current.settings) : {};
           return { ...form, ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
         }
-        const notice = legacyHttpsNotice(current.settings.legacyHttps, legacyHttpsHold);
+        const notice = legacyHttpsNotice(current.settings.legacyHttps);
         return { legacyHttpsNoticeDismissed: notice || current.settings.legacyHttpsNoticeDismissed };
       }, async (next) => {
         const proposed: StandaloneConfig = await resolveStandaloneConfig(overrides, next).catch((error: Error) => {
@@ -739,13 +727,12 @@ async function runStandalone(argv: string[], {
               httpsEnabled: server.httpsEnabled,
               hasUsers: resolveAuthUsers({ authUsers: proposed.common.authUsers }).length > 0,
               legacyHttps: server.legacyHttps.value,
-              legacyHttpsHold,
             }));
             if (block) throw new PanelRequestError(legacyResolutionBlocked(block), 409, block.code);
           }
         }
         return proposed;
-      }, dismiss ? { legacyHttpsHold } : { legacyHttpsHold, resolveLegacyHttps: true });
+      }, dismiss ? {} : { resolveLegacyHttps: true });
       if (dismiss) {
         config.common.legacyHttpsNoticeDismissed = settings.legacyHttpsNoticeDismissed;
         return snapshot();

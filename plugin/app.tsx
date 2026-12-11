@@ -9,7 +9,7 @@ import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettin
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
 import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, forwardingLines, HTTPS_OFF_TEXT, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
-import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
+import { authUserKey, SettingsForm } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
 import type { AccessLogEventFilter, AccessLogFilter, AccessLogRange, AccessLogSearchKeys, AccessLogSummary, AuthUser, LibraryCandidate, LibraryList, PluginSettings, PluginStatus, ServerState, SettingsTab, SharedLibrary, UserRole } from "./types";
 
@@ -104,7 +104,6 @@ const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before e
 const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
 const STALE_DIALOG_MESSAGE = "The settings were reloaded while the dialog was open, so nothing was changed. Try again on the settings shown now.";
 const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Reload the settings before saving.";
-const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
 // The display probe on the forwarding's port while the panel is open (design §7.1).
 const TAILSCALE_PROBE_REFRESH_MS = 10000;
 const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
@@ -129,7 +128,6 @@ const SORT_INDEX_REFRESH_MS = 1000;
 const SORT_INDEX_FAILED_REFRESH_MS = 5000;
 const ACCESS_LOG_AUTO_REFRESH_MS = 10000;
 const ACCESS_LOG_SEARCH_DELAY_MS = 250;
-const HTTPS_DOCS_URL = "https://github.com/tuki0918/eagle-media-preview-server/blob/main/docs/https-mkcert.md";
 
 function App() {
   const managerRef = useRef<ServerManager | null>(null);
@@ -211,9 +209,6 @@ function App() {
       authEnabled: false,
       basicAuthUser: "eagle",
       host: "127.0.0.1",
-      httpsCertPath: "",
-      httpsEnabled: false,
-      httpsKeyPath: "",
       port: 41532,
       sessionDurationDays: 7,
     },
@@ -231,6 +226,7 @@ function App() {
   const statusLabel = busy && busyAction ? busyActionLabels[busyAction] : titleCase(serverState);
   const authEnabled = Boolean(settings.authEnabled);
   const authUsers = normalizedAuthUsers(settings);
+  // The removed built-in HTTPS, as stored: on means the server is held until resolved.
   const httpsEnabled = Boolean(settings.httpsEnabled);
   const publicNetwork = (settings.host || "127.0.0.1") === "0.0.0.0";
   // Tailscale mode is a saved HTTPS address (design §4.1): the saved one, not the field being edited.
@@ -268,7 +264,7 @@ function App() {
   const windows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || "");
   const startBlock = serverState === "running" ? null : status.startBlock ?? null;
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
-  const route: Route = (activeOrigin !== null ? activeOrigin !== "" : tailscaleOn && !runningWithoutRoute) ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
+  const route: Route = (activeOrigin !== null ? activeOrigin !== "" : tailscaleOn && !runningWithoutRoute) ? "tailscale" : publicNetwork ? "lan" : "local";
   // The service's classification describes the configured address only when that address names
   // this Mac; a manual address it doesn't classify keeps its QR, action and route line (Hammer S6b-2 5).
   const verifiedView = tailscaleOn && !runningWithoutRoute && viewIsForRunning && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
@@ -294,7 +290,6 @@ function App() {
   // Server Status's one warning line (S6d 1): Tailscale's name not usable first, then forwarding.
   const statusWarning = problemText ? { text: problemText, style: "warning" as const } : statusForwarding;
   const shownCheckNote = checkNote && checkNote.key === checkKey ? checkNote : null;
-  const showBuiltInHttps = Boolean(savedSettings.httpsEnabled || String(savedSettings.httpsCertPath || "").trim() || String(savedSettings.httpsKeyPath || "").trim() || status.legacyHttps?.held || status.legacyHttps?.notice);
   const qrSrc = useMemo(() => {
     if (!status.url || serverState !== "running") return "";
     return createQrDataUrl(status.url);
@@ -516,25 +511,15 @@ function App() {
       : scoped ? normalizedAuthUsers(source) : authUsers;
     if (!validateAuthUsers(effectiveAuthUsers)) return false;
     const nextAuthEnabled = Boolean(patch.authEnabled ?? source.authEnabled);
-    const nextHttpsEnabled = Boolean(patch.httpsEnabled ?? source.httpsEnabled);
     const nextHost = String(patch.host ?? source.host ?? "127.0.0.1").trim() || "127.0.0.1";
-    const nextHttpsCertPath = String(patch.httpsCertPath ?? source.httpsCertPath ?? "").trim();
-    const nextHttpsKeyPath = String(patch.httpsKeyPath ?? source.httpsKeyPath ?? "").trim();
     if (nextAuthEnabled && authUsersMissingPassword(effectiveAuthUsers, passwordDrafts)) {
       setMessage(AUTH_PASSWORD_REQUIRED_MESSAGE, true);
-      return false;
-    }
-    if (nextHttpsEnabled && (!nextHttpsCertPath || !nextHttpsKeyPath)) {
-      setMessage(HTTPS_CERTIFICATE_REQUIRED_MESSAGE, true);
       return false;
     }
     const payload: Record<string, unknown> = {
       customDomain: source.customDomain || "",
       autoStart: source.autoStart,
       host: nextHost,
-      httpsCertPath: source.httpsCertPath || "",
-      httpsEnabled: nextHttpsEnabled,
-      httpsKeyPath: source.httpsKeyPath || "",
       port: source.port || 41532,
       sessionDurationDays: source.sessionDurationDays || 7,
       libraryProtectionEnabled: Boolean(source.libraryProtectionEnabled),
@@ -1542,43 +1527,6 @@ function App() {
     }
   }
 
-  async function chooseHttpsFile(field: HttpsFileField) {
-    const showOpenDialog = globalThis.eagle?.dialog?.showOpenDialog;
-    if (!showOpenDialog) return;
-    const currentPath = field === "cert" ? settings.httpsCertPath : settings.httpsKeyPath;
-    const stillCurrent = askAboutForm();
-    try {
-      const result = await showOpenDialog({
-        title: field === "cert" ? "Choose TLS certificate" : "Choose TLS private key",
-        ...(currentPath ? { defaultPath: currentPath } : {}),
-        filters: [
-          { name: "PEM files", extensions: ["pem", "crt", "cer", "key"] },
-          { name: "All files", extensions: ["*"] },
-        ],
-        properties: ["openFile", "showHiddenFiles"],
-      });
-      const filePath = result.canceled ? "" : result.filePaths[0];
-      if (!filePath || !stillCurrent()) return;
-      // Only the chosen field changes; other edits made while the picker was open stay.
-      updateSettings(field === "cert" ? { httpsCertPath: filePath } : { httpsKeyPath: filePath });
-    } catch (error) {
-      setErrorMessage(error);
-    }
-  }
-
-  async function openHttpsDocs() {
-    setPanelError(null);
-    try {
-      if (globalThis.eagle?.shell?.openExternal) {
-        await globalThis.eagle.shell.openExternal(HTTPS_DOCS_URL);
-        return;
-      }
-      window.open(HTTPS_DOCS_URL, "_blank", "noopener");
-    } catch (error) {
-      setPanelError({ title: "Could not open the HTTPS documentation", message: errorMessage(error) });
-    }
-  }
-
   function closeWindow() {
     setPanelError(null);
     try {
@@ -1627,7 +1575,6 @@ function App() {
         <ServerStatusPanel
           authEnabled={authEnabled}
           formDisabled={formDisabled}
-          httpsEnabled={httpsEnabled}
           publicNetwork={publicNetwork}
           qrSrc={qrSrc}
           serverState={serverState}
@@ -1642,10 +1589,8 @@ function App() {
           // S6d 1, S6e: the Tailscale switch and its lines are in Settings, Tailscale.
           endpointAction={blocked?.action ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) } : null}
           qrMuted={forwardingMissing}
-          showBuiltInHttps={showBuiltInHttps}
           banner={status.legacyHttps?.notice ? (
             <LegacyHttpsBanner
-              notice={status.legacyHttps.notice}
               disabled={formDisabled}
               onSetUpTailscale={() => void setUpTailscaleFromBanner()}
               onUseWithoutEncryption={() => void useWithoutEncryption()}
@@ -1658,15 +1603,6 @@ function App() {
             saveSettings({ patch: { autoStart: checked }, scoped: true });
           }}
           onCopyAccessUrl={copyAccessUrl}
-          onHttpsDocsOpen={openHttpsDocs}
-          onHttpsEnabledChange={(checked) => {
-            if (checked && (!String(savedSettings.httpsCertPath || "").trim() || !String(savedSettings.httpsKeyPath || "").trim())) {
-              setMessage(HTTPS_CERTIFICATE_REQUIRED_MESSAGE, true);
-              return;
-            }
-            updateSettings({ httpsEnabled: checked });
-            saveSettings({ patch: { httpsEnabled: checked }, scoped: true });
-          }}
           onOpenEndpointUrl={openEndpointUrl}
           onPasswordProtectionChange={(checked) => {
             if (checked && authUsersMissingPassword(authUsers, userPasswordsRef.current)) {
@@ -1685,7 +1621,6 @@ function App() {
           authEnabled={authEnabled}
           authUsers={authUsers}
           busy={busy}
-          httpsEnabled={httpsEnabled}
           libraries={libraries}
           message={message}
           messageIsError={messageIsError}
@@ -1698,10 +1633,7 @@ function App() {
           settingsTab={settingsTab}
           userPasswords={userPasswordsRef.current}
           onAddAuthUser={addAuthUser}
-          onChooseHttpsFile={globalThis.eagle?.dialog?.showOpenDialog ? chooseHttpsFile : undefined}
           onCustomDomainChange={(value) => updateSettings({ customDomain: value })}
-          onHttpsCertPathChange={(value) => updateSettings({ httpsCertPath: value })}
-          onHttpsKeyPathChange={(value) => updateSettings({ httpsKeyPath: value })}
           onLibraryProtectionChange={(checked) => updateSettings({ libraryProtectionEnabled: checked })}
           onLibrarySharedChange={changeLibraryShared}
           onLibraryUsersChange={changeLibraryUsers}
@@ -1711,8 +1643,6 @@ function App() {
           onExperimentalSortChange={(checked) => updateSettings({ experimentalSort: checked })}
           onRemoveAuthUser={(index) => void removeAuthUser(index)}
           onSaveSettings={() => void saveWithChecks()}
-          showBuiltInHttps={showBuiltInHttps}
-          httpsHeld={Boolean(status.legacyHttps?.held)}
           tailscaleTab={(
             <TailscaleTab
               view={forwardingRef.current ? tailscaleView : null}
