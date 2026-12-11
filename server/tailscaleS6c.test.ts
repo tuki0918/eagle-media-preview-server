@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "vitest";
+import { profile } from "./fixtures/fakeTailscale";
+import { harness } from "./fixtures/tailscaleHarness";
+
+// S6c 5: Tailscale installed but not connected says so, whatever the account list looks like.
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+test("S6c 5: a signed-out Mac (no profile, BackendState NeedsLogin) is not_connected, not more than one account; connecting makes it available", async () => {
+  const h = await harness(cleanups, { profiles: [profile("a", {})] });
+  const profiles = h.api.profiles.splice(0);
+  h.api.status.BackendState = "NeedsLogin";
+  const signedOut = await h.forwarding.read();
+  assert.equal(signedOut.available, false);
+  assert.equal(signedOut.reason, "not_connected");
+  assert.ok(signedOut.commands.serve);
+  // Two accounts while Stopped: the next step is still to connect.
+  h.api.profiles.push(...profiles, profile("b", {}));
+  h.api.status.BackendState = "Stopped";
+  assert.equal((await h.forwarding.read()).reason, "not_connected");
+  h.api.profiles.pop();
+  h.api.status.BackendState = "Running";
+  assert.equal((await h.forwarding.read()).available, true);
+  assert.equal(h.api.posts().length, 0, "reading never writes");
+});

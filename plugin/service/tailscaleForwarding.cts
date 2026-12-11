@@ -331,12 +331,13 @@ async function readIdentity(api: LocalApi): Promise<Identity | { reason: CopyRea
   const current = jsonBody(await api.request("currentProfile"));
   const status = jsonBody(await api.request("status"));
   if (!Array.isArray(profiles) || !isRecord(current) || !isRecord(status)) return { reason: "unconfirmed" };
+  // Not connected first: a signed-out Mac has no profile, which isn't "more than one account" (S6c 5).
+  const self = status.Self;
+  if (status.BackendState !== "Running" || !isRecord(self)) return { reason: "not_connected" };
   if (profiles.length !== 1) return { reason: "multiple_accounts" };
   const only = profiles[0];
   const profileId = isRecord(only) && typeof only.ID === "string" ? only.ID : "";
   if (!profileId || current.ID !== profileId) return { reason: "multiple_accounts" };
-  const self = status.Self;
-  if (status.BackendState !== "Running" || !isRecord(self)) return { reason: "not_connected" };
   if (typeof self.ID !== "string" || !self.ID || typeof self.DNSName !== "string" || !self.DNSName) return { reason: "not_connected" };
   const dnsName = normalizeDnsName(self.DNSName);
   const certDomains = Array.isArray(status.CertDomains) ? status.CertDomains.filter((entry): entry is string => typeof entry === "string").map(normalizeDnsName) : [];

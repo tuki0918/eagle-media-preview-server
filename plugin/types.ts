@@ -1,5 +1,5 @@
 export type ServerState = "error" | "running" | "stopped";
-export type SettingsTab = "access" | "connection" | "libraries";
+export type SettingsTab = "access" | "connection" | "libraries" | "tailscale";
 export type UserRole = "admin" | "editor" | "viewer";
 
 export interface AuthUser {

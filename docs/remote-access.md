@@ -31,21 +31,25 @@ Read the linked pages for the full terms. They can change.
 
 ## 3. Set up
 
-1. In **Server Status**, turn on **Tailscale**. The server starts and listens only on this Mac. The Tailscale row shows whether Tailscale is installed and signed in.
+1. Open **Settings → Tailscale** and turn on **Tailscale**. The server starts and listens only on this Mac. The line under the switch shows whether Tailscale is installed and connected. If it says "Tailscale is installed but not connected.", open the Tailscale app and connect; the line updates within about 10 seconds.
 2. Make Tailscale forward to the server, with the switch or with the command below.
 3. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
+When the **HTTPS address** is empty, turning on Tailscale fills it in with this Mac's Tailscale address, such as `https://studio-mac.tail1234.ts.net`, saves it and says so. You can change it in the same field. If the saved address isn't this Mac's, the field offers **Use this address**.
+
 ### With the switch
 
-On macOS, with the Tailscale app downloaded from Tailscale's website, the Tailscale row has **Turn on forwarding**. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The row then shows "Forwarding: on" with **Check connection**.
+On macOS, with the Tailscale app downloaded from Tailscale's website, **Turn on forwarding** appears in **Settings → Tailscale** and in **Server Status**, under the address. You don't need to stop the server or open Settings to use it. The plugin checks Tailscale's current settings, asks before changing anything, and then adds one forwarding from this Mac's `https://` address to the server. The line then shows "Forwarding: on" with **Turn off forwarding**.
 
-If HTTPS Certificates are off, the row says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
+Forwarding changes only when you click one of these buttons. Starting or stopping the server, saving settings and turning Tailscale mode on or off don't change it.
 
-The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or when the plugin can't confirm Tailscale's settings. The row then says why, and shows the command instead.
+If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
+
+The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or when the plugin can't confirm Tailscale's settings. **Settings → Tailscale** then says why, and shows the command instead.
 
 ### With the command
 
-When you turn on **Tailscale**, the row shows the command with the server's own port, for example with the default port 41532:
+When you turn on **Tailscale**, **Settings → Tailscale** shows the command with the server's own port, for example with the default port 41532:
 
 ```bash
 tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
@@ -53,7 +57,7 @@ tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
 
 1. Start the server.
 2. Run the command in Terminal. **Keep the Terminal window open while your devices connect.** Forwarding stops when the command stops.
-3. Enter the `https://` address that the command printed in the **HTTPS address** field in **Settings → Connection**, and save it. In Eagle you can do this while the server runs; it restarts with the address.
+3. Paste the `https://` address that the command printed in the **HTTPS address** field below the command, and click **Save address**. You can do this while the server runs; it restarts with the address.
 
 In the standalone server's management panel, settings are saved only while the server is stopped, so the order there is different. The command doesn't need the server running:
 
@@ -87,7 +91,7 @@ Forwarding stays on when you stop the server or quit Eagle, until you turn it of
 
 ### How to turn forwarding off
 
-- In the panel: **Turn off forwarding** in the Tailscale row.
+- In the panel: **Turn off forwarding** in **Server Status** or in **Settings → Tailscale**.
 - Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
@@ -128,7 +132,7 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - If pages load but videos stall on one network only, try another network.
 - With the command: the Terminal window is still open.
 - The panel says "Something is listening on port <port>, and Tailscale is set to forward to it": turn forwarding off, or stop that app.
-- **Check connection** in the panel tells you whether this Mac reached the server at its address, and what went wrong if it didn't.
+- **Check connection** in **Server Status** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. It's there whenever Tailscale mode is on; while the server is stopped it says "The server is stopped. Start it, then check."
 
 ## 7. Moving from built-in HTTPS
 
@@ -136,7 +140,7 @@ Built-in HTTPS (your own certificate files) will be removed in the next version.
 
 **In this version**, the panel shows "Built-in HTTPS will be removed in the next version." with **Set up Tailscale** and **Close**:
 
-- **Set up Tailscale** opens **Settings → Connection**. Nothing changes until you enter or accept the Tailscale address there and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
+- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you enter or accept the Tailscale address there and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
 - **Close** hides the notice. Built-in HTTPS keeps working in this version.
 
 **In the next version**, a server that still uses built-in HTTPS doesn't start. The panel shows **Set up Tailscale**, **Use without encryption…** and **Close**:
@@ -158,6 +162,6 @@ Sign-ins are tied to `~/.eagle-media-preview-server/settings.json.epoch`, beside
 
 ## 9. Device addresses
 
-With **Show each device's own address in Activity** off, every Tailscale device appears in Activity as this computer (`127.0.0.1`). They share one row, can't be blocked one by one, and share the sign-in lockout per user name. With it on, the server uses the device address that Tailscale Serve sends.
+**Device addresses** is in **Settings → Tailscale → Advanced**. With **Show each device's own address in Activity** off, every Tailscale device appears in Activity as this computer (`127.0.0.1`). They share one row, can't be blocked one by one, and share the sign-in lockout per user name. With it on, the server uses the device address that Tailscale Serve sends.
 
 This works only with a front end that replaces the `X-Forwarded-For` header with the one address it saw, as Tailscale Serve does. A front end that adds its address to the header the device sent is not supported: everyone coming through it appears as this computer.

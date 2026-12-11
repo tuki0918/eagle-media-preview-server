@@ -2,6 +2,8 @@
 // Only for those screenshots; it never ships with the plugin.
 import { createRoot } from "react-dom/client";
 import { SettingsForm } from "../plugin/components/SettingsForm";
+import { TailscaleTab } from "../plugin/components/TailscaleSettings";
+import type { View } from "../plugin/service/tailscaleForwarding.cjs";
 import type { AuthUser, LibraryList, PluginSettings, SettingsTab } from "../plugin/types";
 
 const authUsers: AuthUser[] = [
@@ -31,6 +33,22 @@ const settings: PluginSettings = {
   sharedLibraries,
 };
 const noop = () => {};
+// Tailscale mode on this Mac's address, with forwarding on (the read-only sample of a verified read).
+const origin = "https://studio-mac.tail1234.ts.net";
+const turnOff = { action: "turn_off", confirm: null, scope: "configured", bound: { profileId: "p", nodeId: "n", host: "studio-mac.tail1234.ts.net", servePort: 443, state: "on", targetPort: 41532, viewerPort: null, etag: "" } };
+const tailscaleView = {
+  available: true,
+  identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac.tail1234.ts.net" },
+  build: null,
+  address: { host: "studio-mac.tail1234.ts.net", servePort: 443, origin },
+  addressMatches: true,
+  httpsReady: true,
+  addressSet: true,
+  forwarding: { code: "on", style: "normal", servePort: 443, targetPort: 41532, listener: null, offers: [turnOff] },
+  alsoForwarded: [],
+  check: null,
+  commands: { serve: "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", status: "tailscale serve status --json", handMadeOff: "", appStoreCli: null },
+} as unknown as View;
 const root = document.getElementById("root")!;
 const tab = (new URLSearchParams(location.search).get("tab") || "connection") as SettingsTab;
 // A library only shows Online while the server runs, and a running server locks the settings.
@@ -52,6 +70,26 @@ createRoot(root).render(
     settingsExpanded
     settingsInputDisabled={serverRunning}
     settingsTab={tab}
+    tailscaleTab={(
+      <TailscaleTab
+        view={tailscaleView}
+        port={41532}
+        servePort={443}
+        endpointOrigin={origin}
+        busy={false}
+        copyPath={false}
+        showCommands={false}
+        firstRun={false}
+        tailscaleOn
+        mode={{ checked: true, disabled: false, onChange: noop }}
+        autoFilled={false}
+        address={{ value: origin, saved: origin, disabled: false, running: false, suggestion: "", onChange: noop, onSave: noop, onUseSuggestion: noop }}
+        deviceAddresses={{ checked: false, disabled: false, onChange: noop }}
+        onButton={noop}
+        onCopyCommand={noop}
+        onOpenLink={noop}
+      />
+    )}
     userPasswords={{}}
     onAddAuthUser={noop}
     onChooseHttpsFile={noop}
@@ -70,6 +108,7 @@ createRoot(root).render(
     onSessionDurationDaysChange={noop}
     onSettingsExpandedChange={noop}
     onSettingsTabChange={noop}
+    onSignOutAll={noop}
     onTogglePasswordVisible={noop}
     onUpdateAuthUser={noop}
     onUserPasswordDraftChange={noop}

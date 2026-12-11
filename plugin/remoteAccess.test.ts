@@ -69,7 +69,7 @@ test("the §7.1 forwarding line in each state, with its style and buttons", () =
 test("the status line from detection (§6 step 1, §8.0)", () => {
   assert.equal(statusLine(view("off")), "Tailscale connected, this Mac is studio-mac.");
   assert.equal(statusLine({ available: false, reason: "not_installed", commands: copyCommands(443, 1) } as any), "Tailscale isn't installed.");
-  assert.equal(statusLine({ available: false, reason: "not_connected", commands: copyCommands(443, 1) } as any), "Sign in to Tailscale.");
+  assert.equal(statusLine({ available: false, reason: "not_connected", commands: copyCommands(443, 1) } as any), "Tailscale is installed but not connected. Open Tailscale and connect.");
   assert.equal(statusLine(null), "Tailscale can't be checked on this Mac.");
   for (const reason of ["not_allowlisted", "not_admin", "multiple_accounts", "unconfirmed", "not_macos"]) assert.match(unavailableText(reason as any), /Use the commands below/);
 });
@@ -90,7 +90,9 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
   assert.equal(checkCaption("no_answer"), "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.");
   assert.equal(checkCaption("certificate"), "The address's certificate isn't ready yet. Try again in a minute.");
   assert.equal(checkCaption("another_server"), "Another server answered at this address. Turn off the other forwarding, or use another port.");
-  assert.equal(checkCaption("address_mismatch"), "This address isn't the one saved in Connection. Use this address, or open Connection.");
+  assert.equal(checkCaption("address_mismatch"), "This address isn't the one saved in Settings, Tailscale. Use this address there.");
+  // S6c 1: an invalid address is fixed in the Tailscale tab.
+  assert.deepEqual(startBlockedMessage("remote_url_invalid", "").action, { label: "Open Tailscale settings", kind: "tailscale" });
   // Hammer S6b 11: an invalid address shows the §7.3 detail with the refusal.
   assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
   assert.equal(startBlockedMessage("remote_requires_loopback_bind").action?.label, "Fix automatically");
@@ -117,7 +119,7 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
   // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
-  assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints in Settings, Connection."]);
+  assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, then click Save address."]);
   // No off command on this path; the hand-made --bg off command is never part of the help.
   assert.doesNotMatch(JSON.stringify(help) + JSON.stringify(first), /\boff\b/);
   const d3 = dialogs.d3(8443);

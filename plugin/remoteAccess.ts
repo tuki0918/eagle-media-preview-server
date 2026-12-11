@@ -109,7 +109,7 @@ export const banners = {
 export function unavailableText(reason: CopyReason) {
   switch (reason) {
     case "not_installed": return "Tailscale isn't installed.";
-    case "not_connected": return "Sign in to Tailscale.";
+    case "not_connected": return NOT_CONNECTED_LINE;
     case "app_store": return "Tailscale (App Store app) can't be changed from the plugin. Run the command below.";
     case "not_allowlisted": return "This Tailscale version hasn't been checked with the plugin yet. Use the commands below.";
     case "not_admin": return "Only an administrator account can change Tailscale settings. Use the commands below.";
@@ -120,6 +120,15 @@ export function unavailableText(reason: CopyReason) {
     default: return "The plugin couldn't confirm Tailscale's settings. Use the commands below.";
   }
 }
+
+/** BackendState isn't Running: the app is installed, and the next step is in the app (S6c 5). */
+export const NOT_CONNECTED_LINE = "Tailscale is installed but not connected. Open Tailscale and connect.";
+
+/** The one line after Tailscale mode filled in the empty address from this Mac's name (S6c 4). */
+export const AUTO_FILLED_LINE = "The address was filled in from Tailscale.";
+
+/** Check connection while the server is stopped: nothing is sent (S6c 6). */
+export const CHECK_STOPPED = "The server is stopped. Start it, then check.";
 
 /** "Tailscale connected, this Mac is studio-mac.": the first label of this Mac's Tailscale name. */
 export function statusLine(view: View | null) {
@@ -219,7 +228,7 @@ export function alsoForwardedLines(view: View | null, port: number) {
 export const CONNECTION_HELP = {
   port: (defaultPort: number) => `The port on this computer. Default: ${defaultPort}.`,
   httpsAddressCopy: "Paste the https://….ts.net address that tailscale serve printed.",
-  pasteAddress: "Paste the https://….ts.net address it prints in Settings, Connection.",
+  pasteAddress: "Paste the https://….ts.net address it prints above, then click Save address.",
   pasteAddressStandalone: "Paste the https://….ts.net address it prints above, save, then start the server.",
   forwarding: "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off.",
   hostname: "For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.",
@@ -271,6 +280,18 @@ export function endpointState({ state, route, url, externalOrigin, blocked }: { 
   return { value: url, muted: false, routeLine, caption, blocked: false };
 }
 
+/**
+ * Check connection when Tailscale offers no check for the running server (S6c 6): why, and the next
+ * step. Nothing is sent; the panel has only read Tailscale again.
+ */
+export function checkNotOfferedText(view: View | null) {
+  if (!view || !view.available) return statusLine(view);
+  if (!view.httpsReady) return HTTPS_OFF_LINE;
+  if (!view.addressSet || !view.addressMatches) return "The HTTPS address doesn't name this Mac. Use this address in Settings, Tailscale.";
+  if (view.forwarding.code !== "on") return "Forwarding isn't on for this server. Turn on forwarding, then check.";
+  return checkCaption("not_offered");
+}
+
 /** §7.6: the result of Check connection. */
 export function checkCaption(outcome: CheckOutcome) {
   switch (outcome) {
@@ -278,17 +299,19 @@ export function checkCaption(outcome: CheckOutcome) {
     case "no_answer": return "No answer at this address. Check that forwarding is on and Tailscale is running on this Mac.";
     case "certificate": return "The address's certificate isn't ready yet. Try again in a minute.";
     case "another_server": return "Another server answered at this address. Turn off the other forwarding, or use another port.";
-    case "address_mismatch": return "This address isn't the one saved in Connection. Use this address, or open Connection.";
+    case "address_mismatch": return "This address isn't the one saved in Settings, Tailscale. Use this address there.";
     case "not_offered":
     default: return "Tailscale's settings changed. The line shows what Tailscale reports now.";
   }
 }
 
 /** §7.5 start-blocked messages, with the button that fixes each. */
-export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: "access" | "connection" | "loopback" | "same_network_off" } | null } {
+export type StartFix = "access" | "connection" | "tailscale" | "loopback" | "same_network_off";
+
+export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: StartFix } | null } {
   switch (code) {
     case "remote_requires_password": return { message: "Add a user with a password to use Tailscale.", action: { label: "Open Access settings", kind: "access" } };
-    case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Connection", kind: "connection" } };
+    case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
     case "remote_with_builtin_https": return { message: "Turn off built-in HTTPS to use Tailscale.", action: { label: "Open Connection", kind: "connection" } };
     case "remote_and_lan": return { message: "Tailscale and Same network can't be on together.", action: { label: "Turn off Same network", kind: "same_network_off" } };
@@ -306,7 +329,7 @@ export function allTexts(): string[] {
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  texts.push(NOT_CONNECTED_LINE, AUTO_FILLED_LINE, CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
   texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

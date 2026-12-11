@@ -47,8 +47,13 @@ interface ServerStatusPanelProps {
   endpointAction?: { label: string; disabled?: boolean; onClick: () => void } | null;
   /** The last Check connection result. */
   endpointNote?: { text: string; isError: boolean } | null;
-  /** The Tailscale row (§7.1): its switch sets the server's mode only. */
-  tailscale?: { checked: boolean; details: ReactNode; onChange: (checked: boolean) => void } | null;
+  /** Tailscale mode is on: Same network says it isn't needed. The switch is in Settings, Tailscale. */
+  tailscaleOn?: boolean;
+  /**
+   * The forwarding line with its one action button (S6c 2), so forwarding can be turned on or off
+   * here, also while the server runs. Null hides it (the copy path, or nothing to say).
+   */
+  forwarding?: { text: string; style: "normal" | "warning" | "error"; button: { label: string; disabled: boolean; onClick: () => void } | null } | null;
   /** B1 or B2 (§7.5), above everything else. */
   banner?: ReactNode;
   /** The Built-in HTTPS row, only while it is on, has saved paths or is held (Jelly S6b 5). */
@@ -85,7 +90,8 @@ export function ServerStatusPanel({
   endpoint,
   endpointAction,
   endpointNote,
-  tailscale,
+  tailscaleOn = false,
+  forwarding = null,
   banner,
   showBuiltInHttps = true,
   qrMuted = false,
@@ -126,6 +132,14 @@ export function ServerStatusPanel({
               </div>
             ) : null}
             {endpointNote ? <p className={`m-0 text-[11.5px] leading-snug ${endpointNote.isError ? "text-[#b42318]" : "text-[#16803a]"}`} role="status" data-testid="checkResult">{endpointNote.text}</p> : null}
+            {forwarding ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="statusForwarding" data-style={forwarding.style}>
+                <span className={`min-w-0 break-words text-[11.5px] ${{ normal: "text-[#3a3f47]", warning: "text-[#8a5a00]", error: "text-[#b42318]" }[forwarding.style]}`}>{forwarding.text}</span>
+                {forwarding.button ? (
+                  <button className="h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45" type="button" disabled={forwarding.button.disabled} onClick={forwarding.button.onClick}>{forwarding.button.label}</button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <div className="grid overflow-hidden rounded-xl border border-[#e6e6e9]">
@@ -145,20 +159,12 @@ export function ServerStatusPanel({
               description="Ask for a user name and password."
               onChange={onPasswordProtectionChange}
             />
-            {tailscale ? <OptionRow
-              checked={tailscale.checked}
-              disabled={formDisabled}
-              icon={<LockIcon />}
-              title="Tailscale"
-              description="Encrypted access from your devices."
-              onChange={tailscale.onChange}
-            >{tailscale.details}</OptionRow> : null}
             <OptionRow
               checked={publicNetwork}
               disabled={formDisabled}
               icon={<GlobeIcon />}
               title="Same network"
-              description={tailscale?.checked ? "Not needed for Tailscale." : "Devices on this Wi-Fi without Tailscale. Not encrypted."}
+              description={tailscaleOn ? "Not needed for Tailscale." : "Devices on this Wi-Fi without Tailscale. Not encrypted."}
               onChange={onPublicNetworkChange}
             />
             {showBuiltInHttps ? <OptionRow
@@ -269,7 +275,7 @@ function PowerSwitch({ checked, disabled, onChange }: { checked: boolean; disabl
   );
 }
 
-function ToggleSwitch({ checked, disabled, label, onChange }: { checked: boolean; disabled: boolean; label: string; onChange: (checked: boolean) => void }) {
+export function ToggleSwitch({ checked, disabled, label, onChange }: { checked: boolean; disabled: boolean; label: string; onChange: (checked: boolean) => void }) {
   return (
     <span className="relative inline-flex h-[22px] w-[38px] shrink-0">
       <input className="peer absolute inset-0 z-[1] m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" type="checkbox" aria-label={label} checked={checked} disabled={disabled} onChange={(event) => onChange(event.currentTarget.checked)} />

@@ -57,15 +57,15 @@ Defaults and how to change them:
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
 | Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → Connection** |
-| Tailscale address (`externalUrl`) | empty | **Tailscale** toggle, with the address under **Settings → Connection → Tailscale** (see [docs/remote-access.md](remote-access.md)) |
+| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle and the **HTTPS address**, filled in from this Mac's Tailscale name when the toggle turns on with it empty (see [docs/remote-access.md](remote-access.md)) |
 | Same network | disabled | **Same network** toggle |
 | Auto start | disabled | **Auto start** toggle |
-| Device addresses (`trustForwardedFor`) | disabled | **Settings → Connection → Advanced → Device addresses** (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
+| Device addresses (`trustForwardedFor`) | disabled | **Settings → Tailscale → Advanced → Device addresses** (see [Device addresses behind Tailscale](#device-addresses-behind-tailscale)) |
 | Upload size limit per file | 2048 MB | Not in the panel; `uploadMaxSizeMB` in `settings.json` while the server is stopped |
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status stay available while it runs, and a change to Password, Tailscale, Same network, or Built-in HTTPS restarts the running server.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, Same network, or Built-in HTTPS restarts the running server. The forwarding buttons (in Server Status and in Settings → Tailscale) and, when Tailscale runs from a Terminal command, the HTTPS address with **Save address** also stay available while it runs.
 
 ### Device addresses behind Tailscale
 
@@ -602,7 +602,7 @@ npm run screenshot:activity
 npm run screenshot:frame -- <screenshot> docs/screenshot.png
 ```
 
-`npm run screenshot:settings` builds, then captures the Connection, Access, and Libraries tabs into `docs/server_panel_general.png`, `docs/server_panel_access.png`, and `docs/server_panel_libraries.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the real plugin window and is still taken by hand. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
+`npm run screenshot:settings` builds, then captures the Connection, Tailscale, Access, and Libraries tabs into `docs/server_panel_general.png`, `docs/server_panel_tailscale.png`, `docs/server_panel_access.png`, and `docs/server_panel_libraries.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the plugin window and is not produced by these scripts. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
 
 `npm run screenshot:frame` places a landscape iPad Pro 13" screenshot (4:3, such as 2752x2064 from the device or the simulator) inside the iPad bezel and writes a transparent PNG. It needs macOS with Xcode, because the bezel comes from `/Library/Developer/DeviceKit/Chrome/tablet5.devicechrome`. Screenshots with another aspect ratio are refused.
 

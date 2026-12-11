@@ -9,8 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in Server Status. On macOS with the Tailscale app from Tailscale's website, **Turn on forwarding** sets up Tailscale Serve for the server after you confirm, and **Check connection** tests the address from this Mac. Elsewhere, the panel shows the `tailscale serve` command to run in a Terminal window kept open while devices connect; the standalone CLI prints it for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
-- **Settings → Connection → Advanced:** **Device addresses** (the `trustForwardedFor` setting) and **Sign out all devices**.
+- **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in **Settings → Tailscale**; with the address empty, it fills in this Mac's Tailscale address. On macOS with the Tailscale app from Tailscale's website, **Turn on forwarding** (in Server Status and in Settings → Tailscale, also while the server runs) sets up Tailscale Serve for the server after you confirm, and **Check connection** tests the address from this Mac. Elsewhere, the panel shows the `tailscale serve` command to run in a Terminal window kept open while devices connect; the standalone CLI prints it for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
+- **Settings → Tailscale:** the Tailscale switch and its status, the HTTPS address, forwarding, the command, and **Advanced → Device addresses** (the `trustForwardedFor` setting).
+- **Settings → Connection → Advanced:** **Sign out all devices**.
 - Uploads through Tailscale show "Large files upload best on Wi-Fi.", and an upload that stops before the file was sent says so.
 
 - Editors and Admins can add, change, and clear an item's note (annotation) and source URL from the preview panel. URLs can be web links (`https://…`) or app links such as `eagle://item/…`; `javascript:`, `data:`, `file:`, and similar schemes are rejected. Saving an empty value clears the field. The list view shows the new value right away, and the access log records which fields were edited. `POST /api/items/:id/metadata` now accepts `annotation` and `url`.
@@ -25,7 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
-- **Built-in HTTPS** (your own certificate files) will be removed in the next version. The panel shows a notice with **Set up Tailscale**, which opens **Settings → Connection** and turns built-in HTTPS off only when you save the Tailscale address there, and **Close**. In the next version a server that still uses it won't start, and the notice also offers **Use without encryption…**. After moving to Tailscale, the viewer has a new address and QR code: add bookmarks and home-screen apps again, viewer preferences start fresh, and everyone signs in again. See [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
+- **Built-in HTTPS** (your own certificate files) will be removed in the next version. The panel shows a notice with **Set up Tailscale**, which opens **Settings → Tailscale** and turns built-in HTTPS off only when you save the Tailscale address there, and **Close**. In the next version a server that still uses it won't start, and the notice also offers **Use without encryption…**. After moving to Tailscale, the viewer has a new address and QR code: add bookmarks and home-screen apps again, viewer preferences start fresh, and everyone signs in again. See [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 
 ## [0.8.2] - 2026-12-04
 

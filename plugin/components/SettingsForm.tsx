@@ -9,8 +9,10 @@ interface SettingsFormProps {
   httpsEnabled: boolean;
   libraries: LibraryList | null;
   generalNote?: ReactNode;
-  /** Connection → Tailscale (design §7.2): the status line, address and forwarding, from the panel that owns them. */
+  /** Connection → Tailscale in the standalone panel: the address and the copy commands. */
   tailscaleSection?: ReactNode;
+  /** The plugin's own Tailscale tab (S6c 1), between Connection and Access. */
+  tailscaleTab?: ReactNode;
   /** Connection → Advanced (§7.2): Sign out all devices. */
   onSignOutAll?: () => void;
   onTrustForwardedForChange?: (checked: boolean) => void;
@@ -97,6 +99,7 @@ export function SettingsForm({
   generalNote,
   libraryOptions,
   tailscaleSection,
+  tailscaleTab,
   onSignOutAll,
   onTrustForwardedForChange,
   httpsHeld = false,
@@ -163,8 +166,9 @@ export function SettingsForm({
         <ChevronIcon className={`h-[14px] w-[14px] text-[#555c66] transition-transform ${settingsExpanded ? "rotate-180" : ""}`} />
       </button>
       <div id="settingsPanel" className="mt-4 grid gap-2.5" hidden={!settingsExpanded}>
-        <div className="grid grid-cols-3 rounded-full bg-[#f1f1f3] p-1" role="tablist" aria-label="Settings sections">
+        <div className={`grid ${tailscaleTab ? "grid-cols-4" : "grid-cols-3"} rounded-full bg-[#f1f1f3] p-1`} role="tablist" aria-label="Settings sections">
           <SettingsTabButton active={settingsTab === "connection"} controls="connectionSettingsPanel" id="connectionSettingsTab" onClick={() => onSettingsTabChange("connection")}>Connection</SettingsTabButton>
+          {tailscaleTab ? <SettingsTabButton active={settingsTab === "tailscale"} controls="tailscaleSettingsPanel" id="tailscaleSettingsTab" onClick={() => onSettingsTabChange("tailscale")}>Tailscale</SettingsTabButton> : null}
           <SettingsTabButton active={settingsTab === "access"} controls="accessSettingsPanel" id="accessSettingsTab" onClick={() => onSettingsTabChange("access")}>Access</SettingsTabButton>
           <SettingsTabButton active={settingsTab === "libraries"} controls="librariesSettingsPanel" id="librariesSettingsTab" onClick={() => onSettingsTabChange("libraries")}>Libraries</SettingsTabButton>
         </div>
@@ -243,6 +247,12 @@ export function SettingsForm({
             </>
           ) : null}
         </div>
+
+        {tailscaleTab ? (
+          <div id="tailscaleSettingsPanel" role="tabpanel" aria-labelledby="tailscaleSettingsTab" hidden={settingsTab !== "tailscale"}>
+            {tailscaleTab}
+          </div>
+        ) : null}
 
         <div id="accessSettingsPanel" role="tabpanel" aria-labelledby="accessSettingsTab" hidden={settingsTab !== "access"}>
           <SettingRow label="Users" help={authEnabled ? "Viewer can browse. Editor can edit metadata. Editor + Upload can also upload files. Admin has all permissions." : "Saved users apply when password protection is enabled."}>

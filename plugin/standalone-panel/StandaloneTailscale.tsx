@@ -1,4 +1,4 @@
-import { CopyCommandsBlock } from "../components/TailscaleDetails";
+import { CopyCommandsBlock } from "../components/TailscaleSettings";
 import { httpsAddressError, REMOTE_ACCESS_GUIDE_URL, serveCommand } from "../remoteAccess";
 
 /** P of an address: 443 without a port (§7.4). */

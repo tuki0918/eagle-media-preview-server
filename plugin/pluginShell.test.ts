@@ -103,7 +103,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(uiSource, /<option value="viewer">Viewer<\/option>/);
   assert.match(uiSource, /<option value="editor">Editor<\/option>/);
   assert.match(uiSource, /<option value="admin">Admin<\/option>/);
-  assert.match(uiSource, /type SettingsTab = "access" \| "connection" \| "libraries";/);
+  assert.match(uiSource, /type SettingsTab = "access" \| "connection" \| "libraries" \| "tailscale";/);
   assert.match(app, /const \[settingsTab, setSettingsTab\] = useState<SettingsTab>\("connection"\);/);
   assert.match(uiSource, /role="tablist" aria-label="Settings sections"/);
   assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "connection"\} controls="connectionSettingsPanel" id="connectionSettingsTab" onClick=\{\(\) => onSettingsTabChange\("connection"\)\}>Connection<\/SettingsTabButton>/);

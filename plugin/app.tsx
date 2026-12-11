@@ -5,9 +5,9 @@ import { AccessLogPanel, accessLogSearchKeys, RECENT_EVENT_LIMIT } from "./compo
 import { CloseIcon } from "./components/Icons";
 import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
-import { TailscaleDetails } from "./components/TailscaleDetails";
+import { shownForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { checkCaption, d10For, DIALOG_TITLE, dialogs, endpointState, httpsAddressError, lineOrigin, REMOTE_ACCESS_GUIDE_URL, startBlockedMessage, type DialogSpec, type ForwardingButton, type Route } from "./remoteAccess";
+import { CHECK_STOPPED, checkCaption, checkNotOfferedText, d10For, DIALOG_TITLE, dialogs, endpointState, lineOrigin, startBlockedMessage, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
@@ -108,7 +108,7 @@ const TAILSCALE_PROBE_REFRESH_MS = 10000;
 const TAILSCALE_SWITCH_CONFIRMED_KEY = "mediaPreviewServer.tailscaleSwitchConfirmed";
 const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
 const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
-const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. The Tailscale row shows it now.";
+const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. The forwarding line shows it now.";
 // Lines where the configured address doesn't reach this server (Jelly S6b 2).
 const FORWARDING_MISSING_CODES = new Set(["off", "null_config", "other_port"]);
 // Port P taken in Serve: D9 after a Turn on that found it used (§7.5).
@@ -143,8 +143,10 @@ function App() {
   // error stays until the next action or until that state changes (Hammer S6b 11, Jelly 4).
   const [checkNote, setCheckNote] = useState<{ isError: boolean; text: string; key: string } | null>(null);
   const checkRequestRef = useRef(0);
-  // The copy path before an address is saved: the command is shown under the Tailscale row (§6 step 3).
+  // The copy path before an address is saved: the command is shown in Settings, Tailscale (§6 step 3).
   const [copySetup, setCopySetup] = useState(false);
+  // The address Tailscale mode filled in from this Mac's name, for the one line that says so (S6c 4).
+  const [autoFilled, setAutoFilled] = useState<string | null>(null);
   const [reloadFailed, setReloadFailed] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; message: string } | null>(null);
   const [message, setMessageState] = useState("");
@@ -237,6 +239,14 @@ function App() {
   // The address the Endpoint shows, for naming mappings on the forwarding line (Hammer S6b 5, Jelly 8).
   const endpointOrigin = tailscaleView?.available && tailscaleView.addressSet ? tailscaleView.address.origin : null;
   const checkKey = `${serverState}|${tailscaleOn}`;
+  const notConnected = Boolean(tailscaleView && !tailscaleView.available && tailscaleView.reason === "not_connected");
+  // Check connection is offered whenever Tailscale mode is on for this Mac's verified address, or
+  // Tailscale isn't connected yet (S6c 6). The copy path and a manual address naming another device
+  // keep Open in browser while running: the plugin can't check them (§8.2; Hammer S6b-2 5).
+  const checkShown = tailscaleOn && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected));
+  const tailscalePort = Number(savedSettings.port) || 41532;
+  // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
+  const statusForwarding = switchAvailable ? shownForwardingLine(tailscaleView, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: false }) : null;
   const shownCheckNote = checkNote && checkNote.key === checkKey ? checkNote : null;
   const showBuiltInHttps = Boolean(savedSettings.httpsEnabled || String(savedSettings.httpsCertPath || "").trim() || String(savedSettings.httpsKeyPath || "").trim() || status.legacyHttps?.held || status.legacyHttps?.notice);
   const qrSrc = useMemo(() => {
@@ -368,6 +378,16 @@ function App() {
     }, TAILSCALE_PROBE_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [probeTarget]);
+
+  // Tailscale installed but not connected: read it again every 10 s, so the panel sees it connect (S6c 5).
+  useEffect(() => {
+    if (!notConnected) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible" || tailscaleBusyRef.current) return;
+      void refreshTailscale();
+    }, TAILSCALE_PROBE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [notConnected]);
 
   useEffect(() => {
     if (!checkNote || checkNote.isError) return;
@@ -1075,6 +1095,7 @@ function App() {
 
   async function afterLeavingTailscale(leaving: { d3: boolean; servePort: number }) {
     setCopySetup(false);
+    setAutoFilled(null);
     void refreshTailscale();
     if (leaving.d3) await ask(dialogs.d3(leaving.servePort, windows ? "command window" : "Terminal window"));
   }
@@ -1085,6 +1106,9 @@ function App() {
     clearCheckNote();
     const view = tailscaleViewRef.current;
     if (checked) {
+      // Installed but not connected, and no address typed: the status line under the switch says to
+      // connect first; nothing is saved (S6c 5).
+      if (!String(settings.externalUrl || "").trim() && view && !view.available && view.reason === "not_connected") return;
       if (usersMissing()) {
         if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
         return;
@@ -1096,6 +1120,8 @@ function App() {
         await setUpTailscaleFromBanner();
         return;
       }
+      // The verified path fills in an empty address from this Mac's Tailscale name, as part of
+      // turning the mode on, and says so (S6c 4). The copy path never saves on its own.
       const address = typed || (switchAvailable && view?.available ? view.address.origin : "");
       if (!address) {
         // The copy path before any address (§6 step 3): this server listens on this computer only,
@@ -1111,6 +1137,7 @@ function App() {
       const patch = { externalUrl: address, host: "127.0.0.1" };
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true })) return;
+      setAutoFilled(typed ? null : address);
       const running = serverState === "running" || await startServer();
       if (running && switchAvailable) await offerForwardingAfterModeOn(await refreshTailscale());
       return;
@@ -1238,13 +1265,27 @@ function App() {
     return true;
   }
 
+  // Check connection (§8.2). Stopped: the answer alone, nothing is sent or read (S6c 6). Running
+  // without a check offer: Tailscale is read again, and the line says why there is nothing to check.
   async function checkConnection() {
-    const forwarding = forwardingRef.current;
-    const view = tailscaleViewRef.current;
-    if (!forwarding || !view?.available || !view.check) return;
     clearCheckNote();
     const request = checkRequestRef.current;
     const key = checkKey;
+    if (serverState !== "running") {
+      setCheckNote({ isError: true, text: CHECK_STOPPED, key });
+      return;
+    }
+    const forwarding = forwardingRef.current;
+    if (!forwarding) return;
+    let view = tailscaleViewRef.current;
+    if (!view?.available || !view.check) {
+      view = await refreshTailscale();
+      if (request !== checkRequestRef.current) return;
+      if (!view?.available || !view.check) {
+        setCheckNote({ isError: true, text: checkNotOfferedText(view), key });
+        return;
+      }
+    }
     try {
       const { outcome, view: next } = await forwarding.checkConnection(view.check);
       if (request !== checkRequestRef.current) return;
@@ -1274,7 +1315,7 @@ function App() {
       return;
     }
     if (!switchAvailable) setCopySetup(true);
-    openSettingsTab("connection");
+    openSettingsTab("tailscale");
   }
 
   async function useWithoutEncryption() {
@@ -1295,8 +1336,8 @@ function App() {
     }
   }
 
-  async function fixStartBlock(kind: "access" | "connection" | "loopback" | "same_network_off") {
-    if (kind === "access" || kind === "connection") {
+  async function fixStartBlock(kind: StartFix) {
+    if (kind === "access" || kind === "connection" || kind === "tailscale") {
       openSettingsTab(kind);
       return;
     }
@@ -1440,12 +1481,11 @@ function App() {
           endpoint={endpoint}
           endpointAction={blocked?.action
             ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) }
-            : forwardingMissing ? null
-            : serverState === "running" && tailscaleOn
-              ? tailscaleView?.available && tailscaleView.check
-                ? { label: "Check connection", disabled: tailscaleBusy, onClick: () => void checkConnection() }
-                : { label: "Open in browser", onClick: () => void openEndpointUrl() }
-              : null}
+            : checkShown
+              ? { label: "Check connection", disabled: tailscaleBusy, onClick: () => void checkConnection() }
+              : serverState === "running" && tailscaleOn
+                ? { label: "Open in browser", onClick: () => void openEndpointUrl() }
+                : null}
           endpointNote={shownCheckNote}
           qrMuted={forwardingMissing}
           showBuiltInHttps={showBuiltInHttps}
@@ -1458,28 +1498,12 @@ function App() {
               onClose={() => void runCommand(() => managerRef.current?.dismissLegacyHttpsNotice?.())}
             />
           ) : null}
-          tailscale={{
-            checked: tailscaleOn,
-            onChange: (checked) => void changeTailscaleMode(checked),
-            details: (
-              <TailscaleDetails
-                view={forwardingRef.current ? tailscaleView : null}
-                port={Number(savedSettings.port) || 41532}
-                servePort={servePortOf(savedExternalUrl)}
-                endpointOrigin={endpointOrigin}
-                busy={formDisabled || tailscaleBusy}
-                copyPath={!switchAvailable}
-                showCommands={!switchAvailable && (tailscaleOn || copySetup)}
-                firstRun={!tailscaleOn}
-                tailscaleOn={tailscaleOn}
-                windows={windows}
-                onButton={(button) => void forwardingButton(button)}
-                onCopyCommand={(command) => void copyText(command)}
-                onOpenConnection={() => openSettingsTab("connection")}
-                onOpenLink={(url) => void openLink(url)}
-              />
-            ),
-          }}
+          tailscaleOn={tailscaleOn}
+          forwarding={statusForwarding ? {
+            text: statusForwarding.text,
+            style: statusForwarding.style,
+            button: statusForwarding.buttons[0] ? { label: statusForwarding.buttons[0].label, disabled: formDisabled || tailscaleBusy, onClick: () => void forwardingButton(statusForwarding.buttons[0]) } : null,
+          } : null}
           onAutoStartChange={(checked) => {
             updateSettings({ autoStart: checked });
             saveSettings({ patch: { autoStart: checked }, scoped: true });
@@ -1540,22 +1564,36 @@ function App() {
           onSaveSettings={() => void saveWithChecks()}
           showBuiltInHttps={showBuiltInHttps}
           onSignOutAll={() => void signOutAll()}
-          onTrustForwardedForChange={(checked) => updateSettings({ trustForwardedFor: checked })}
           httpsHeld={Boolean(status.legacyHttps?.held)}
-          tailscaleSection={(
-            <TailscaleAddressSection
-              value={String(settings.externalUrl || "")}
-              saved={savedExternalUrl}
-              // The copy path saves the printed address while the server runs (§6 step 4).
-              disabled={formDisabled || (serverState === "running" && switchAvailable)}
-              running={serverState === "running"}
+          tailscaleTab={(
+            <TailscaleTab
+              view={forwardingRef.current ? tailscaleView : null}
+              port={tailscalePort}
+              servePort={servePortOf(savedExternalUrl)}
+              endpointOrigin={endpointOrigin}
+              busy={formDisabled || tailscaleBusy}
+              copyPath={!switchAvailable}
+              showCommands={!switchAvailable && (tailscaleOn || copySetup)}
+              firstRun={!tailscaleOn}
               tailscaleOn={tailscaleOn}
-              suggestion={switchAvailable && tailscaleView?.available && (!tailscaleView.addressSet || !tailscaleView.addressMatches) ? lineOrigin(tailscaleView, tailscaleView.address.servePort) : ""}
-              switchPath={switchAvailable}
-              onChange={(value) => updateSettings({ externalUrl: value })}
-              onSave={() => void saveWithChecks()}
-              onUseSuggestion={(origin) => void useSuggestedAddress(origin)}
-              onOpenGuide={() => void openLink(REMOTE_ACCESS_GUIDE_URL)}
+              windows={windows}
+              mode={{ checked: tailscaleOn || copySetup, disabled: formDisabled, onChange: (checked) => void changeTailscaleMode(checked) }}
+              autoFilled={Boolean(autoFilled) && autoFilled === savedExternalUrl}
+              address={{
+                value: String(settings.externalUrl || ""),
+                saved: savedExternalUrl,
+                // The copy path saves the printed address while the server runs (§6 step 4, S6c 3).
+                disabled: formDisabled || (serverState === "running" && switchAvailable),
+                running: serverState === "running",
+                suggestion: switchAvailable && tailscaleView?.available && (!tailscaleView.addressSet || !tailscaleView.addressMatches) ? lineOrigin(tailscaleView, tailscaleView.address.servePort) : "",
+                onChange: (value) => updateSettings({ externalUrl: value }),
+                onSave: () => void saveWithChecks(),
+                onUseSuggestion: (origin) => void useSuggestedAddress(origin),
+              }}
+              deviceAddresses={{ checked: Boolean(settings.trustForwardedFor), disabled: settingsInputDisabled, onChange: (checked) => updateSettings({ trustForwardedFor: checked }) }}
+              onButton={(button) => void forwardingButton(button)}
+              onCopyCommand={(command) => void copyText(command)}
+              onOpenLink={(url) => void openLink(url)}
             />
           )}
           onSessionDurationDaysChange={(value) => updateSettings({ sessionDurationDays: value })}
@@ -1781,60 +1819,4 @@ function createForwarding(manager: ServerManager): TailscaleForwarding | null {
   } catch {
     return null;
   }
-}
-
-const bannerButtonClassName = "h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
-
-/** Connection → Tailscale → HTTPS address (§7.2, §7.3). */
-function TailscaleAddressSection({ value, saved, disabled, running, tailscaleOn, suggestion, switchPath, onChange, onSave, onUseSuggestion, onOpenGuide }: {
-  value: string;
-  saved: string;
-  disabled: boolean;
-  running: boolean;
-  tailscaleOn: boolean;
-  suggestion: string;
-  switchPath: boolean;
-  onChange: (value: string) => void;
-  onSave: () => void;
-  onUseSuggestion: (origin: string) => void;
-  onOpenGuide: () => void;
-}) {
-  const error = httpsAddressError(value, tailscaleOn);
-  // While the server runs the form's Save is locked; the copy path still saves the printed address.
-  const saveHere = !switchPath && running && value.trim() !== saved;
-  return (
-    <div className="grid gap-1.5 border-b border-[#efeff1] py-2.5" data-testid="httpsAddressSection">
-      <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>
-      <div className="flex min-w-0 gap-2">
-        <input
-          id="externalUrlInput"
-          className="h-8 min-w-0 flex-1 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[12px] text-[#171717] outline-0 disabled:cursor-not-allowed disabled:bg-[#f4f5f7] disabled:text-[#8a8f99]"
-          type="text"
-          aria-label="HTTPS address"
-          autoCapitalize="none"
-          autoComplete="off"
-          spellCheck={false}
-          disabled={disabled}
-          placeholder="https://studio-mac.tail1234.ts.net"
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
-        />
-        {saveHere ? <button className={bannerButtonClassName} type="button" disabled={disabled} onClick={onSave}>Save address</button> : null}
-      </div>
-      {error ? <span className="text-[11px] text-[#b42318]" role="status">{error}</span> : null}
-      {suggestion ? (
-        <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#5f6670]">
-          {suggestion}
-          <button className={bannerButtonClassName} type="button" disabled={disabled && !running} onClick={() => onUseSuggestion(suggestion)}>Use this address</button>
-        </span>
-      ) : null}
-      <span className="text-[11px] leading-snug text-[#7a808a]">
-        {switchPath
-          ? "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off."
-          : "Paste the https://….ts.net address that tailscale serve printed."}
-        {" "}
-        <button className="border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2" type="button" onClick={onOpenGuide}>Guide</button>
-      </span>
-    </div>
-  );
 }
