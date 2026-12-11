@@ -97,7 +97,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
   const [passwords, setPasswords] = useState<Record<string, string>>({});
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [passwordRevision, setPasswordRevision] = useState(0);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>("connection");
   const [expanded, setExpanded] = useState(true);
   const [libraryPath, setLibraryPath] = useState("");
   const [busy, setBusy] = useState(false);

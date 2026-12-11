@@ -24,7 +24,7 @@ export function ServerStartAlert({ message, port }: { message?: string; port?: n
     return (
       <ServerAlert
         title={boundPort ? `Port ${boundPort} is already in use` : "The port is already in use"}
-        message={`Stop the other server or choose a different port in Settings → General.${hint}`}
+        message={`Stop the other server or choose a different port in Settings → Connection.${hint}`}
       />
     );
   }

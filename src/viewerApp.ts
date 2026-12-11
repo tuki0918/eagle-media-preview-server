@@ -128,6 +128,7 @@ let availableExts: string[] = [];
 let itemTypesRequestId = 0;
 let uploadRefreshRun = 0;
 let uploadMaxBytes: number | undefined;
+let uploadViaTailscale = false;
 // Experimental sort, offered only when the server says it has it on.
 let sortAvailable = false;
 // With the experimental sort, the server builds its index in the background; sorting stays
@@ -557,6 +558,7 @@ function showViewer(data: ConnectResponse) {
   setServerReadOnly(data.readOnly === true);
   itemTypesFollowLibrary = (data.app as { standalone?: unknown } | undefined)?.standalone === true;
   uploadMaxBytes = data.uploadMaxBytes;
+  uploadViaTailscale = data.viaTailscale === true;
   sortAvailable = data.features?.sort === true;
   // A sort from a bookmarked URL means nothing on a server without the experimental sort.
   if (!sortAvailable) Object.assign(state, { sort: "", order: "" });
@@ -1397,6 +1399,7 @@ function renderSearchControlButtons() {
     allFoldersTotal,
     canUpload: state.permissions.upload,
     uploadMaxBytes,
+    uploadViaTailscale,
     availableExts,
     availableExtsLoading: itemTypesState === "loading",
     availableExtsLoaded: itemTypesState === "loaded",

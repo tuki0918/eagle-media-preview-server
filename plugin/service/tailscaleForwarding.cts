@@ -602,24 +602,30 @@ function createTailscaleForwarding({
         // settings store (the panel, the CLI) may have saved during the probe, and none can save
         // between this comparison and the POST. Nothing is sent when they differ from what the
         // decision used, or when the lock can't be had (another window is saving).
-        let dispatched = false;
+        // The POST's stage, once it was sent: an error releasing the lock afterwards can't undo it.
+        let sent: Decision | null = null;
+        const dispatch = async (): Promise<Decision> => {
+          try {
+            const response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
+            return { stage: "answered", status: response.status, expected };
+          } catch (error) {
+            if (error instanceof TailscaleAccessError) return { stage: "refused_answer", reason: refusalReason(error) };
+            return { stage: "unanswered", expected };
+          }
+        };
         try {
           return await locked(async (saved): Promise<Decision> => {
             if (saved.port !== server.port || saved.externalUrl !== server.externalUrl) {
               return { stage: "preflight", result: "stale", server: { ...server, port: saved.port, externalUrl: saved.externalUrl } };
             }
-            dispatched = true;
             // The one POST of this click.
-            try {
-              const response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
-              return { stage: "answered", status: response.status, expected };
-            } catch (error) {
-              if (error instanceof TailscaleAccessError) return { stage: "refused_answer", reason: refusalReason(error) };
-              return { stage: "unanswered", expected };
-            }
+            sent = { stage: "unanswered", expected };
+            sent = await dispatch();
+            return sent;
           });
-        } catch (error) {
-          if (dispatched) throw error;
+        } catch {
+          // After the POST went out (closing the lock failed), its stage stands; before it, nothing was sent.
+          if (sent) return sent;
           return { stage: "preflight", result: "stale", server };
         }
       });
@@ -735,6 +741,7 @@ function forwardingServerFromManager(manager: ManagerForForwarding) {
 
 module.exports = {
   chooseCheckAddress,
+  commandsFor,
   copyCommands,
   createTailscaleForwarding,
   probePort,

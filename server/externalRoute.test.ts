@@ -336,6 +336,11 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   }
   assert.equal(stars.length, 2);
 
+  // Design §4.11: the upload screen's Wi-Fi line is for pages that came through the Tailscale address only.
+  const connected = await send(`${externalOrigin}/api/connect`, { method: "POST", headers: { Origin: externalOrigin }, body: {} });
+  assert.equal(connected.status, 200);
+  assert.equal(connected.json().viaTailscale, true);
+
   // Library limits: bob may sign in but not open this library.
   const bob = await browser();
   await signIn(bob.send, externalOrigin, "bob");
@@ -365,6 +370,13 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   assert.equal(await signedIn(send, externalOrigin), false);
   const replay = await (await browser()).send(`${externalOrigin}/api/auth/status`, { headers: { Cookie: `${cookieName}=${token}` } });
   assert.equal(replay.json().authenticated, false);
+
+  // On this computer's own address, no Wi-Fi line.
+  const localOrigin = `http://127.0.0.1:${backendPort}`;
+  const localCookie = `viewer_session_http=${await directSignIn(localOrigin)}`;
+  const local = await direct(`${localOrigin}/api/connect`, { method: "POST", headers: { Origin: localOrigin, Cookie: localCookie }, body: {} });
+  assert.equal(local.status, 200, local.body.toString());
+  assert.equal(local.json().viaTailscale, undefined);
 });
 
 tlsTest("through a TLS frontend: the device the proxy saw is logged, locked out and blocked, whatever the browser sends", async () => {
@@ -1079,6 +1091,27 @@ tlsTest("standalone.json: an address round trip by hand reuses the old sessions 
   // Documented: edits of standalone.json don't change the epoch; Sign out all devices ends them.
   assert.equal(await signedIn(send, a), true);
   assert.equal(await readFile(`${settingsPath}.epoch`, "utf8"), epoch);
+});
+
+test("CLI: a server with a Tailscale address prints its command with --set-path=/, no --bg, and the keep-open text", async () => {
+  const dir = await settingsDir();
+  const settingsPath = join(dir, "settings.json");
+  const configPath = join(dir, "standalone.json");
+  const library = join(dir, "Photos.library");
+  await mkdir(join(library, "images"), { recursive: true });
+  await writeFile(join(library, "metadata.json"), JSON.stringify({ folders: [], smartFolders: [], tagsGroups: [], applicationVersion: "4.0.0" }));
+  await writeFile(join(library, "mtime.json"), JSON.stringify({ all: 0 }));
+  await writeSettings(settingsPath);
+  const port = await freePort();
+  await writeFile(configPath, JSON.stringify({ servers: [{ libraries: [library], port, externalUrl: "https://studio-mac.emps-test.ts.net:8443" }] }));
+  const lines: string[] = [];
+  const running = await runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] });
+  cleanups.push(() => running.stop());
+  const text = lines.join("\n");
+  assert.ok(text.includes(`    tailscale serve --https=8443 --set-path=/ http://127.0.0.1:${port}\n`), text);
+  assert.match(text, /keep the window open while devices connect/);
+  assert.match(text, /Control-C/);
+  assert.doesNotMatch(text, /--bg/);
 });
 
 test("the panel writes the address to its own settings file and that file's epoch; standalone.json untouched", async () => {

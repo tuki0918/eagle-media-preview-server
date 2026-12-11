@@ -19,6 +19,7 @@ const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { externalUrlIsSet } = require("./externalUrl.cjs");
+const { commandsFor } = require("./tailscaleForwarding.cjs");
 const { LEGACY_HTTPS_EXIT_CODE, LEGACY_HTTPS_HOLD, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsWarningLine } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
@@ -189,6 +190,16 @@ async function isLibraryFolder(path: string) {
 }
 
 // Paths in the home folder are shown the way the design's messages show them: "~/…".
+/** Per server with a Tailscale address: the command and the keep-open rule (owner decision 7). */
+function tailscaleCommandLines(index: number, command: string | null): string[] {
+  if (!command) return [`  Server ${index + 1}: the Tailscale address can't be read, so no command is shown.`];
+  return [
+    `  Server ${index + 1} through Tailscale: run this in a Terminal window and keep the window open while devices connect.`,
+    `    ${command}`,
+    "    Press Control-C in that window to stop it.",
+  ];
+}
+
 function tildePath(path: string) {
   const home = homedir();
   return path === home || path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
@@ -350,7 +361,7 @@ async function runStandalone(argv: string[], {
         return;
       }
       if (panel?.port === server.port) {
-        throw new Error(`The management panel uses port ${server.port}. Choose a different viewer port in Settings → General.`);
+        throw new Error(`The management panel uses port ${server.port}. Choose a different viewer port in Settings → Connection.`);
       }
       const viewer = createViewerServer({
         ...config.common,
@@ -494,6 +505,10 @@ async function runStandalone(argv: string[], {
         if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
         // About the configuration, whether or not this start worked.
         if (legacyHttpsNotice(server.legacyHttps.value, legacyHttpsHold)) log(`  ${legacyHttpsWarningLine(index)}`);
+        // The copy path (design §4.9, §7.4; owner decision 7): no switch in the CLI.
+        if (status === "running" && externalUrlIsSet(server.externalUrl)) {
+          for (const line of tailscaleCommandLines(index, commandsFor({ port: running.get(index)?.viewer.status().boundPort || server.port, listeningPort: null, externalUrl: server.externalUrl }).serve)) log(line);
+        }
       }
     }
     log("");

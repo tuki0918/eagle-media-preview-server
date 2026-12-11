@@ -1,5 +1,5 @@
 export type ServerState = "error" | "running" | "stopped";
-export type SettingsTab = "access" | "general" | "libraries" | "security";
+export type SettingsTab = "access" | "connection" | "libraries";
 export type UserRole = "admin" | "editor" | "viewer";
 
 export interface AuthUser {
@@ -61,6 +61,8 @@ export interface PluginSettings {
   passwordHash?: string;
   port?: number | string;
   sessionDurationDays?: number | string;
+  /** The Tailscale HTTPS address; set means Tailscale mode (design §4.1). */
+  externalUrl?: string;
   /** Believe X-Forwarded-For from a proxy on this machine; off by default. */
   trustForwardedFor?: boolean;
   /** Experimental, off by default and only edited by hand: sort item lists with an in-memory library index. */
@@ -84,6 +86,10 @@ export interface PluginStatus {
   /** Present only while the server runs with Advanced Sort on. */
   sortIndex?: SortIndexStatus | null;
   settings?: PluginSettings;
+  /** Why the server can't start, and the fix (design §4.6, §7.5). */
+  startBlock?: { code: string; fix: string } | null;
+  /** The built-in HTTPS notice (design §5): B2 before S7, B1 and the hold from S7. */
+  legacyHttps?: { value: string; held: boolean; notice: "removal_warning" | "removed" | null };
   /** Which saved settings file `settings` came from; a save sends it back (see saveSettings). */
   settingsRevision?: string;
   state?: ServerState | string;

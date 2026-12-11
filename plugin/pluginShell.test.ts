@@ -103,15 +103,14 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(uiSource, /<option value="viewer">Viewer<\/option>/);
   assert.match(uiSource, /<option value="editor">Editor<\/option>/);
   assert.match(uiSource, /<option value="admin">Admin<\/option>/);
-  assert.match(uiSource, /type SettingsTab = "access" \| "general" \| "libraries" \| "security";/);
-  assert.match(app, /const \[settingsTab, setSettingsTab\] = useState<SettingsTab>\("general"\);/);
+  assert.match(uiSource, /type SettingsTab = "access" \| "connection" \| "libraries";/);
+  assert.match(app, /const \[settingsTab, setSettingsTab\] = useState<SettingsTab>\("connection"\);/);
   assert.match(uiSource, /role="tablist" aria-label="Settings sections"/);
-  assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "general"\} controls="generalSettingsPanel" id="generalSettingsTab" onClick=\{\(\) => onSettingsTabChange\("general"\)\}>General<\/SettingsTabButton>/);
+  assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "connection"\} controls="connectionSettingsPanel" id="connectionSettingsTab" onClick=\{\(\) => onSettingsTabChange\("connection"\)\}>Connection<\/SettingsTabButton>/);
   assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "access"\} controls="accessSettingsPanel" id="accessSettingsTab" onClick=\{\(\) => onSettingsTabChange\("access"\)\}>Access<\/SettingsTabButton>/);
-  assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "security"\} controls="securitySettingsPanel" id="securitySettingsTab" onClick=\{\(\) => onSettingsTabChange\("security"\)\}>Security<\/SettingsTabButton>/);
-  assert.match(uiSource, /id="generalSettingsPanel" role="tabpanel" aria-labelledby="generalSettingsTab" hidden=\{settingsTab !== "general"\}/);
+  assert.doesNotMatch(uiSource, />Security<\/SettingsTabButton>|>General<\/SettingsTabButton>/);
+  assert.match(uiSource, /id="connectionSettingsPanel" role="tabpanel" aria-labelledby="connectionSettingsTab" hidden=\{settingsTab !== "connection"\}/);
   assert.match(uiSource, /id="accessSettingsPanel" role="tabpanel" aria-labelledby="accessSettingsTab" hidden=\{settingsTab !== "access"\}/);
-  assert.match(uiSource, /id="securitySettingsPanel" role="tabpanel" aria-labelledby="securitySettingsTab" hidden=\{settingsTab !== "security"\}/);
   assert.doesNotMatch(uiSource, /id="authUsersStatus"/);
   assert.doesNotMatch(uiSource, /const metadataEditingEnabled/);
   assert.doesNotMatch(uiSource, /const authUsersStatusLabel/);
@@ -224,7 +223,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.doesNotMatch(uiSource, /onBlur=\{[^}]*saveSettings/);
   assert.doesNotMatch(app, /saveSettings\(\{ forceSave: true, patch: \{ port:/);
   // A row keeps its own help while the server runs; the lock is explained once, by the server status panel.
-  assert.match(uiSource, /<SettingRow label="Port" help=\{`The port the server listens on\. Default: \$\{DEFAULT_PORT\}\.`\}>/);
+  assert.match(uiSource, /<SettingRow label="Port" help=\{`The port on this computer\. Default: \$\{DEFAULT_PORT\}\.`\}>/);
   assert.doesNotMatch(uiSource, /Stop the server before changing/);
   assert.match(uiSource, /value=\{settings\.port \?\? DEFAULT_PORT\}/);
   assert.match(uiSource, /disabled=\{settingsInputDisabled\}/);
@@ -573,7 +572,7 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   const opened: string[] = [];
   const dialogs: Array<{ properties?: string[]; title?: string }> = [];
   let status = {
-    settings: { customDomain: "", host: "127.0.0.1", port: 41532 },
+    settings: { customDomain: "", host: "0.0.0.0", port: 41532 },
     state: "stopped", url: "http://localhost:41532",
   };
   pluginWindow.eagle = {
@@ -605,8 +604,8 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   try {
     pluginWindow.eval(bundle.outputFiles[0].text);
     const doc = dom.window.document;
-    await waitFor(() => doc.querySelector<HTMLInputElement>('[aria-label="Hostname"]')?.disabled === false);
-    const domainInput = doc.querySelector('[aria-label="Hostname"]');
+    await waitFor(() => doc.querySelector<HTMLInputElement>('[aria-label="Network name"]')?.disabled === false);
+    const domainInput = doc.querySelector('[aria-label="Network name"]');
     assert.ok(domainInput instanceof dom.window.HTMLInputElement);
     const valueSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
     valueSetter?.call(domainInput, "dummy.local");
@@ -614,7 +613,9 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     await waitFor(() => domainInput.getAttribute("value") === "dummy.local");
     assert.equal(saves.length, 0);
     doc.querySelector("form")?.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-    await waitFor(() => saves.length === 1 && doc.querySelector<HTMLInputElement>("#accessUrl")?.value === "http://dummy.local:41532");
+    await waitFor(() => saves.length === 1);
+    // Stopped and not in Tailscale mode: the Endpoint is empty until the server runs (§7.6).
+    assert.equal(doc.querySelector<HTMLInputElement>("#accessUrl")?.value, "");
     assert.equal(saves[0].customDomain, "dummy.local");
 
     const powerSwitch = doc.querySelector('label[aria-label="Start or stop server"] input');
@@ -642,8 +643,9 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     domainInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     await waitFor(() => domainInput.getAttribute("value") === "");
     doc.querySelector("form")?.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-    await waitFor(() => endpoint.value === "http://localhost:41532");
+    await waitFor(() => saves.length === 2);
     assert.equal(saves.at(-1)?.customDomain, "");
+    assert.equal(endpoint.value, "");
 
     doc.querySelector<HTMLButtonElement>('[aria-label="Choose certificate file"]')?.click();
     doc.querySelector<HTMLButtonElement>('[aria-label="Choose private key file"]')?.click();
@@ -655,374 +657,6 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
   } finally {
     dom.window.close();
   }
-});
-
-test("plugin asks before starting public network without password protection", async () => {
-  const bundle = await esbuild({
-    bundle: true,
-    define: {
-      "process.env.NODE_ENV": JSON.stringify("test"),
-    },
-    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
-    format: "iife",
-    platform: "browser",
-    write: false,
-  });
-  const appScript = bundle.outputFiles[0].text;
-  const domOptions = {
-    runScripts: "outside-only",
-    url: "file:///tmp/eagle-plugin/plugin/index.html",
-  } as unknown as ConstructorParameters<typeof JSDOM>[1];
-  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", domOptions);
-  const pluginWindow = dom.window as unknown as Window & {
-    eval: (source: string) => unknown;
-    require: (id: string) => unknown;
-  };
-  const confirmMessages: string[] = [];
-  const saveCalls: Record<string, unknown>[] = [];
-  let startCalls = 0;
-  let confirmResult = false;
-  let status = {
-    settings: {
-      authEnabled: false,
-      authUsers: [{ username: "eagle", role: "viewer", passwordHash: "hash" }],
-      autoStart: false,
-      host: "0.0.0.0",
-      port: 41532,
-    },
-    state: "stopped",
-    url: "http://192.168.1.20:41532",
-  };
-  pluginWindow.confirm = (message?: string) => {
-    confirmMessages.push(String(message || ""));
-    return confirmResult;
-  };
-  pluginWindow.require = (id: string) => {
-    if (id === "path") return path;
-    return {
-      createServerManager() {
-        return {
-          async init() {
-            return status;
-          },
-          async saveSettings(payload: Record<string, unknown>) {
-            saveCalls.push(payload);
-            return status;
-          },
-          async start() {
-            startCalls += 1;
-            status = { ...status, state: "running" };
-            return status;
-          },
-          async status() {
-            return status;
-          },
-          async stop() {
-            status = { ...status, state: "stopped" };
-            return status;
-          },
-        };
-      },
-    };
-  };
-
-  pluginWindow.eval(appScript);
-  await waitFor(() => {
-    const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
-    return powerSwitch instanceof dom.window.HTMLInputElement && !powerSwitch.disabled;
-  });
-
-  const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
-  assert.ok(powerSwitch instanceof dom.window.HTMLInputElement);
-  powerSwitch.click();
-  await waitFor(() => confirmMessages.length === 1);
-
-  assert.match(confirmMessages[0], /Public Network is enabled/);
-  assert.equal(saveCalls.length, 0);
-  assert.equal(startCalls, 0);
-
-  confirmResult = true;
-  powerSwitch.click();
-  await waitFor(() => startCalls === 1);
-
-  assert.equal(confirmMessages.length, 2);
-  assert.equal(saveCalls.length, 1);
-  assert.equal(saveCalls[0].host, "0.0.0.0");
-});
-
-test("plugin asks before starting public network with HTTP password protection", async () => {
-  const bundle = await esbuild({
-    bundle: true,
-    define: {
-      "process.env.NODE_ENV": JSON.stringify("test"),
-    },
-    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
-    format: "iife",
-    platform: "browser",
-    write: false,
-  });
-  const appScript = bundle.outputFiles[0].text;
-  const domOptions = {
-    runScripts: "outside-only",
-    url: "file:///tmp/eagle-plugin/plugin/index.html",
-  } as unknown as ConstructorParameters<typeof JSDOM>[1];
-  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", domOptions);
-  const pluginWindow = dom.window as unknown as Window & {
-    eval: (source: string) => unknown;
-    require: (id: string) => unknown;
-  };
-  const confirmMessages: string[] = [];
-  let startCalls = 0;
-  let confirmResult = false;
-  let status = {
-    settings: {
-      authEnabled: true,
-      authUsers: [{ username: "eagle", role: "viewer", passwordHash: "hash" }],
-      autoStart: false,
-      host: "0.0.0.0",
-      httpsEnabled: false,
-      port: 41532,
-    },
-    state: "stopped",
-    url: "http://192.168.1.20:41532",
-  };
-  pluginWindow.confirm = (message?: string) => {
-    confirmMessages.push(String(message || ""));
-    return confirmResult;
-  };
-  pluginWindow.require = (id: string) => {
-    if (id === "path") return path;
-    return {
-      createServerManager() {
-        return {
-          async init() {
-            return status;
-          },
-          async saveSettings(payload: Record<string, unknown>) {
-            status = {
-              ...status,
-              settings: {
-                ...status.settings,
-                ...payload,
-              },
-            };
-            return status;
-          },
-          async start() {
-            startCalls += 1;
-            status = { ...status, state: "running" };
-            return status;
-          },
-          async status() {
-            return status;
-          },
-          async stop() {
-            status = { ...status, state: "stopped" };
-            return status;
-          },
-        };
-      },
-    };
-  };
-
-  pluginWindow.eval(appScript);
-  await waitFor(() => {
-    const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
-    return powerSwitch instanceof dom.window.HTMLInputElement && !powerSwitch.disabled;
-  });
-
-  const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
-  assert.ok(powerSwitch instanceof dom.window.HTMLInputElement);
-  powerSwitch.click();
-  await waitFor(() => confirmMessages.length === 1);
-
-  assert.match(confirmMessages[0], /HTTPS is disabled/);
-  assert.equal(startCalls, 0);
-
-  confirmResult = true;
-  powerSwitch.click();
-  await waitFor(() => startCalls === 1);
-
-  assert.equal(confirmMessages.length, 2);
-});
-
-test("plugin saves public network without asking while stopped", async () => {
-  const bundle = await esbuild({
-    bundle: true,
-    define: {
-      "process.env.NODE_ENV": JSON.stringify("test"),
-    },
-    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
-    format: "iife",
-    platform: "browser",
-    write: false,
-  });
-  const appScript = bundle.outputFiles[0].text;
-  const domOptions = {
-    runScripts: "outside-only",
-    url: "file:///tmp/eagle-plugin/plugin/index.html",
-  } as unknown as ConstructorParameters<typeof JSDOM>[1];
-  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", domOptions);
-  const pluginWindow = dom.window as unknown as Window & {
-    eval: (source: string) => unknown;
-    require: (id: string) => unknown;
-  };
-  const confirmMessages: string[] = [];
-  const saveCalls: Record<string, unknown>[] = [];
-  let status = {
-    settings: {
-      authEnabled: false,
-      authUsers: [{ username: "eagle", role: "viewer", passwordHash: "hash" }],
-      autoStart: false,
-      host: "127.0.0.1",
-      port: 41532,
-    },
-    state: "stopped",
-    url: "http://localhost:41532",
-  };
-  pluginWindow.confirm = (message?: string) => {
-    confirmMessages.push(String(message || ""));
-    return false;
-  };
-  pluginWindow.require = (id: string) => {
-    if (id === "path") return path;
-    return {
-      createServerManager() {
-        return {
-          async init() {
-            return status;
-          },
-          async saveSettings(payload: Record<string, unknown>) {
-            saveCalls.push(payload);
-            status = {
-              ...status,
-              settings: {
-                ...status.settings,
-                ...payload,
-              },
-            };
-            return status;
-          },
-          async start() {
-            status = { ...status, state: "running" };
-            return status;
-          },
-          async status() {
-            return status;
-          },
-          async stop() {
-            status = { ...status, state: "stopped" };
-            return status;
-          },
-        };
-      },
-    };
-  };
-
-  pluginWindow.eval(appScript);
-  await waitFor(() => {
-    const publicNetwork = dom.window.document.querySelector("input[aria-label=\"Public Network\"]");
-    return publicNetwork instanceof dom.window.HTMLInputElement && !publicNetwork.disabled;
-  });
-
-  const publicNetwork = dom.window.document.querySelector("input[aria-label=\"Public Network\"]");
-  assert.ok(publicNetwork instanceof dom.window.HTMLInputElement);
-  publicNetwork.click();
-  await waitFor(() => saveCalls.length === 1);
-
-  assert.equal(confirmMessages.length, 0);
-  assert.equal(saveCalls[0].host, "0.0.0.0");
-  assert.equal(publicNetwork.checked, true);
-});
-
-test("plugin saves public network with HTTP password protection without asking while stopped", async () => {
-  const bundle = await esbuild({
-    bundle: true,
-    define: {
-      "process.env.NODE_ENV": JSON.stringify("test"),
-    },
-    entryPoints: [new URL("./app.tsx", import.meta.url).pathname],
-    format: "iife",
-    platform: "browser",
-    write: false,
-  });
-  const appScript = bundle.outputFiles[0].text;
-  const domOptions = {
-    runScripts: "outside-only",
-    url: "file:///tmp/eagle-plugin/plugin/index.html",
-  } as unknown as ConstructorParameters<typeof JSDOM>[1];
-  const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", domOptions);
-  const pluginWindow = dom.window as unknown as Window & {
-    eval: (source: string) => unknown;
-    require: (id: string) => unknown;
-  };
-  const confirmMessages: string[] = [];
-  const saveCalls: Record<string, unknown>[] = [];
-  let status = {
-    settings: {
-      authEnabled: true,
-      authUsers: [{ username: "eagle", role: "viewer", passwordHash: "hash" }],
-      autoStart: false,
-      host: "127.0.0.1",
-      httpsEnabled: false,
-      port: 41532,
-    },
-    state: "stopped",
-    url: "http://localhost:41532",
-  };
-  pluginWindow.confirm = (message?: string) => {
-    confirmMessages.push(String(message || ""));
-    return false;
-  };
-  pluginWindow.require = (id: string) => {
-    if (id === "path") return path;
-    return {
-      createServerManager() {
-        return {
-          async init() {
-            return status;
-          },
-          async saveSettings(payload: Record<string, unknown>) {
-            saveCalls.push(payload);
-            status = {
-              ...status,
-              settings: {
-                ...status.settings,
-                ...payload,
-              },
-            };
-            return status;
-          },
-          async start() {
-            status = { ...status, state: "running" };
-            return status;
-          },
-          async status() {
-            return status;
-          },
-          async stop() {
-            status = { ...status, state: "stopped" };
-            return status;
-          },
-        };
-      },
-    };
-  };
-
-  pluginWindow.eval(appScript);
-  await waitFor(() => {
-    const publicNetwork = dom.window.document.querySelector("input[aria-label=\"Public Network\"]");
-    return publicNetwork instanceof dom.window.HTMLInputElement && !publicNetwork.disabled;
-  });
-
-  const publicNetwork = dom.window.document.querySelector("input[aria-label=\"Public Network\"]");
-  assert.ok(publicNetwork instanceof dom.window.HTMLInputElement);
-  publicNetwork.click();
-  await waitFor(() => saveCalls.length === 1);
-
-  assert.equal(confirmMessages.length, 0);
-  assert.equal(saveCalls[0].host, "0.0.0.0");
-  assert.equal(publicNetwork.checked, true);
 });
 
 test("plugin confirms with an Eagle message box before removing a user", async () => {
@@ -1299,7 +933,7 @@ test("plugin settings inputs are disabled while the server is running", async ()
   const powerSwitch = dom.window.document.querySelector("label[aria-label=\"Start or stop server\"] input[type=\"checkbox\"]");
   assert.ok(powerSwitch instanceof dom.window.HTMLInputElement);
   assert.equal(powerSwitch.disabled, false);
-  for (const label of ["Auto start", "Password protection", "Public Network", "HTTPS"]) {
+  for (const label of ["Auto start", "Password protection", "Same network", "Built-in HTTPS (being removed)"]) {
     const checkbox = dom.window.document.querySelector(`input[type="checkbox"][aria-label="${label}"]`);
     assert.ok(checkbox instanceof dom.window.HTMLInputElement);
     assert.equal(checkbox.disabled, false);
@@ -1309,7 +943,7 @@ test("plugin settings inputs are disabled while the server is running", async ()
   assert.equal(sortCheckbox.disabled, true);
   // Each row keeps its own help; the lock is explained once, above the settings.
   assert.match(dom.window.document.body.textContent || "", /Settings are locked while the server is running\. Stop the server to edit them\./);
-  assert.match(dom.window.document.body.textContent || "", /The port the server listens on\./);
+  assert.match(dom.window.document.body.textContent || "", /The port on this computer\./);
   assert.match(dom.window.document.body.textContent || "", /Adds a Sort menu to the viewer\./);
   assert.doesNotMatch(dom.window.document.body.textContent || "", /Stop the server before changing/);
 });
@@ -1337,7 +971,7 @@ test("plugin window does not expose an unused shared URL expiration setting", as
   assert.doesNotMatch(html, /共有URL/);
   assert.doesNotMatch(html, /有効期限/);
   assert.doesNotMatch(html, /expire|expires|expiry|expiration|ttl/i);
-  assert.doesNotMatch(app, /expire|expires|expiry|expiration|ttl/i);
+  assert.doesNotMatch(app, /expire|expires|expiry|expiration|\bttl\b/i);
   assert.doesNotMatch(runtime, /shared.*url|url.*ttl|share.*expiration/i);
   assert.doesNotMatch(runtimeSource, /shared.*url|url.*ttl|share.*expiration/i);
 });
@@ -1505,7 +1139,7 @@ test("plugin app labels the status badge with the in-flight server action", asyn
 
   assert.match(app, /const busyActionLabels = Object\.freeze\(\{ restarting: "Restarting", starting: "Starting", stopping: "Stopping" \}\);/);
   assert.match(app, /busy && busyAction \? busyActionLabels\[busyAction\]/);
-  assert.match(app, /managerRef\.current\?\.start\(\), \{ action: "starting" \}/);
+  assert.match(app, /managerRef\.current\?\.start\(\);[\s\S]*?\}, \{ action: "starting" \}/);
   assert.match(app, /managerRef\.current\?\.stop\(\), \{ action: "stopping" \}/);
   assert.match(app, /action: restarting \? "restarting" : null/);
   assert.doesNotMatch(app, /busyStoppedFrames/);
@@ -2276,11 +1910,6 @@ test("plugin separates startup and restart alerts from settings save errors", as
     assert.equal(banner(), null);
 
     rejectSave = false;
-    doc.querySelector<HTMLButtonElement>("#settingsToggleButton")!.click();
-    await waitFor(() => Boolean(doc.querySelector("#settingsPanel")?.hasAttribute("hidden")));
-    doc.querySelector<HTMLButtonElement>('[aria-label="Copy endpoint URL"]')!.click();
-    await waitFor(() => Boolean(banner()?.textContent?.includes("Could not copy the endpoint URL")));
-    assert.equal(doc.querySelector("#settingsPanel")?.hasAttribute("hidden"), true);
 
     power().click();
     await waitFor(() => Boolean(banner()?.textContent?.includes("Port 41532 is already in use")));
@@ -2293,20 +1922,27 @@ test("plugin separates startup and restart alerts from settings save errors", as
     await waitFor(() => power().checked && !power().disabled);
     assert.equal(banner(), null);
 
+    // The Endpoint has a URL only while running (§7.6); a failed copy shows above, settings stay collapsed.
+    doc.querySelector<HTMLButtonElement>("#settingsToggleButton")!.click();
+    await waitFor(() => Boolean(doc.querySelector("#settingsPanel")?.hasAttribute("hidden")));
+    doc.querySelector<HTMLButtonElement>('[aria-label="Copy endpoint URL"]')!.click();
+    await waitFor(() => Boolean(banner()?.textContent?.includes("Could not copy the endpoint URL")));
+    assert.equal(doc.querySelector("#settingsPanel")?.hasAttribute("hidden"), true);
+
     failRestart = true;
-    doc.querySelector<HTMLInputElement>('input[aria-label="Public Network"]')!.click();
-    await waitFor(() => Boolean(banner()?.textContent?.includes("Port 41532 is already in use")));
+    // D4 before Same network turns on; the window.confirm fallback answers it here.
+    Object.defineProperty(win, "confirm", { value: () => true, configurable: true });
+    doc.querySelector<HTMLInputElement>('input[aria-label="Same network"]')!.click();
+    const alerts = () => Array.from(doc.querySelectorAll('[role="alert"]')).map((element) => element.textContent || "").join("\n");
+    await waitFor(() => alerts().includes("Port 41532 is already in use"));
     assert.doesNotMatch(footer(), /EADDRINUSE|Port 41532/);
 
     failRestart = false;
-    const network = () => doc.querySelector<HTMLInputElement>('input[aria-label="Public Network"]')!;
+    const network = () => doc.querySelector<HTMLInputElement>('input[aria-label="Same network"]')!;
     network().click();
     await waitFor(() => network().checked && !network().disabled);
-    Object.defineProperty(win, "confirm", { value: undefined });
-    power().click();
-    await waitFor(() => Boolean(banner()?.textContent?.includes("Enable password protection or disable Public Network")));
     network().click();
-    await waitFor(() => !network().checked && !network().disabled && banner() === null);
+    await waitFor(() => !network().checked && !network().disabled);
   } finally {
     dom.window.close();
   }

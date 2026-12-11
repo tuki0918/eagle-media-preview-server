@@ -5,6 +5,9 @@ import { AccessLogPanel, accessLogSearchKeys, RECENT_EVENT_LIMIT } from "./compo
 import { CloseIcon } from "./components/Icons";
 import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
+import { TailscaleDetails } from "./components/TailscaleDetails";
+import { banners, checkCaption, d10For, DIALOG_TITLE, dialogs, endpointState, httpsAddressError, startBlockedMessage, type DialogSpec, type ForwardingButton, type Route } from "./remoteAccess";
+import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
 import type { AccessLogEventFilter, AccessLogFilter, AccessLogRange, AccessLogSearchKeys, AccessLogSummary, AuthUser, LibraryCandidate, LibraryList, PluginSettings, PluginStatus, ServerState, SettingsTab, SharedLibrary, UserRole } from "./types";
@@ -25,6 +28,25 @@ interface ServerManager {
   status(): Promise<PluginStatus>;
   stop(): Promise<PluginStatus>;
   unblockAddress?(address: string): Promise<PluginStatus>;
+  /** The Tailscale switch's queue (design §8.3); its presence enables the switch path. */
+  whileSettled?(task: unknown): Promise<unknown>;
+  beginConnectionCheck?(target: { origin: string; port: number }): unknown;
+  signOutAllDevices?(): Promise<void>;
+  resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
+  dismissLegacyHttpsNotice?(): Promise<PluginStatus>;
+}
+
+/** The Tailscale forwarding line's service (design §8.1–§8.3); only on the plugin's switch path. */
+interface TailscaleForwarding {
+  read(override?: { externalUrl?: string }): Promise<View>;
+  act(offer: Offer): Promise<ActResult>;
+  checkConnection(offer: CheckOffer): Promise<{ outcome: CheckOutcome; view: View }>;
+  refreshProbe(view: View): Promise<View>;
+}
+
+interface ForwardingModule {
+  createTailscaleForwarding?: (options: Record<string, unknown>) => TailscaleForwarding;
+  forwardingServerFromManager?: (manager: ServerManager) => Record<string, unknown>;
 }
 
 interface EagleRuntime {
@@ -77,10 +99,16 @@ const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "St
 const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection.";
 const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
 const STALE_DIALOG_MESSAGE = "The settings were reloaded while the dialog was open, so nothing was changed. Try again on the settings shown now.";
-const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Close and reopen this window to load them before saving.";
+const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Reload the settings before saving.";
 const HTTPS_CERTIFICATE_REQUIRED_MESSAGE = "Enter certificate and key paths before enabling HTTPS.";
-const PUBLIC_NETWORK_WITHOUT_PASSWORD_MESSAGE = "Public Network is enabled and password protection is off. Anyone on this network may be able to access the viewer. Start the server anyway?";
-const PUBLIC_NETWORK_HTTP_WITH_PASSWORD_MESSAGE = "HTTPS is disabled, so the connection is not protected. Start the server?";
+const ENTER_HTTPS_ADDRESS_MESSAGE = "Enter the HTTPS address from Tailscale.";
+// The display probe on the forwarding's port while the panel is open (design §7.1).
+const TAILSCALE_PROBE_REFRESH_MS = 10000;
+// Remembers the first Turn on forwarding (D7) on this Mac.
+const TAILSCALE_SWITCH_CONFIRMED_KEY = "mediaPreviewServer.tailscaleSwitchConfirmed";
+const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
+// Port P taken in Serve: D9 after a Turn on that found it used (§7.5).
+const PORT_TAKEN_CODES = new Set(["other_settings", "foreground", "funnel", "services", "unknown_keys", "other_port"]);
 // Only the connected-device count is live; the detailed view reloads on demand or with Auto refresh.
 const CONNECTED_COUNT_REFRESH_MS = 3000;
 // How often the panel asks for the Advanced Sort index's progress until it is ready.
@@ -101,13 +129,20 @@ function App() {
   const busy = busyCount > 0;
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [serverCommandError, setServerCommandError] = useState<{ action: BusyAction | null; message: string } | null>(null);
-  const [startWarning, setStartWarning] = useState<"anonymous-lan" | "insecure-http" | null>(null);
+  const forwardingRef = useRef<TailscaleForwarding | null>(null);
+  const [tailscaleView, setTailscaleView] = useState<View | null>(null);
+  const tailscaleViewRef = useRef<View | null>(null);
+  tailscaleViewRef.current = tailscaleView;
+  const [tailscaleBusy, setTailscaleBusy] = useState(false);
+  const tailscaleBusyRef = useRef(false);
+  const [checkNote, setCheckNote] = useState<{ isError: boolean; text: string } | null>(null);
+  const [reloadFailed, setReloadFailed] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; message: string } | null>(null);
   const [message, setMessageState] = useState("");
   const [messageIsError, setMessageIsError] = useState(false);
   const [urlCopied, setUrlCopied] = useState(false);
   const [passwordVisibleByIndex, setPasswordVisibleByIndex] = useState<Record<string, boolean>>({});
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
   const [settingsExpanded, setSettingsExpanded] = useState(true);
   const [passwordDraftRevision, setPasswordDraftRevision] = useState(0);
   const userPasswordsRef = useRef<Record<string, string>>({});
@@ -170,6 +205,14 @@ function App() {
   const authUsers = normalizedAuthUsers(settings);
   const httpsEnabled = Boolean(settings.httpsEnabled);
   const publicNetwork = (settings.host || "127.0.0.1") === "0.0.0.0";
+  // Tailscale mode is a saved HTTPS address (design §4.1).
+  const tailscaleOn = String(settings.externalUrl || "").trim() !== "";
+  const switchAvailable = Boolean(forwardingRef.current && tailscaleView?.available);
+  const windows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || "");
+  const startBlock = serverState === "running" ? null : status.startBlock ?? null;
+  const blocked = startBlock ? startBlockedMessage(startBlock.code) : null;
+  const route: Route = tailscaleOn ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
+  const endpoint = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
   const qrSrc = useMemo(() => {
     if (!status.url || serverState !== "running") return "";
     return createQrDataUrl(status.url);
@@ -183,8 +226,12 @@ function App() {
       const runtimePath = pluginRequirePath("service/runtime.cjs");
       const runtime = window.require(runtimePath) as { createServerManager: () => ServerManager };
       managerRef.current = runtime.createServerManager();
+      forwardingRef.current = createForwarding(managerRef.current);
       const init = () => {
-        void runCommand(() => managerRef.current?.init(), { quiet: true }).then(() => refreshLibraries());
+        void runCommand(() => managerRef.current?.init(), { quiet: true }).then(() => {
+          void refreshTailscale();
+          return refreshLibraries();
+        });
       };
       // The viewer server must stop answering from the previous library the moment Eagle switches.
       globalThis.eagle?.onLibraryChanged?.((libraryPath) => {
@@ -206,7 +253,10 @@ function App() {
             showRefreshQueuedRef.current = false;
             return managerRef.current?.status();
           };
-          void runCommand(readStatus, { quiet: true }).then(() => refreshLibraries());
+          void runCommand(readStatus, { quiet: true }).then(() => {
+            void refreshTailscale();
+            return refreshLibraries();
+          });
         });
       } else {
         init();
@@ -278,6 +328,27 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [urlCopied]);
 
+  // The display probe every 10 s while the panel is open and the line points at a port (§7.1).
+  const probeTarget = tailscaleView?.available ? tailscaleView.forwarding.targetPort : null;
+  useEffect(() => {
+    if (probeTarget === null) return;
+    const timer = window.setInterval(() => {
+      const current = tailscaleViewRef.current;
+      const forwarding = forwardingRef.current;
+      if (document.visibilityState !== "visible" || !current || !forwarding || tailscaleBusyRef.current) return;
+      void forwarding.refreshProbe(current).then((next) => {
+        if (tailscaleViewRef.current === current) setTailscaleView(next);
+      }).catch(() => {});
+    }, TAILSCALE_PROBE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [probeTarget]);
+
+  useEffect(() => {
+    if (!checkNote || checkNote.isError) return;
+    const timer = window.setTimeout(() => setCheckNote(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [checkNote]);
+
   // Uses only refs and the state setter, so the library-change listener registered once can call it.
   async function refreshSortIndexStatus() {
     try {
@@ -334,7 +405,6 @@ function App() {
     const nextAuthEnabled = Boolean(patch.authEnabled ?? authEnabled);
     const nextHttpsEnabled = Boolean(patch.httpsEnabled ?? httpsEnabled);
     const nextHost = String(patch.host ?? settings.host ?? "127.0.0.1").trim() || "127.0.0.1";
-    const nextPublicNetwork = nextHost === "0.0.0.0";
     const nextHttpsCertPath = String(patch.httpsCertPath ?? settings.httpsCertPath ?? "").trim();
     const nextHttpsKeyPath = String(patch.httpsKeyPath ?? settings.httpsKeyPath ?? "").trim();
     if (nextAuthEnabled && authUsersMissingPassword(effectiveAuthUsers, passwordDrafts)) {
@@ -356,6 +426,8 @@ function App() {
       sessionDurationDays: settings.sessionDurationDays || 7,
       libraryProtectionEnabled: Boolean(settings.libraryProtectionEnabled),
       experimentalSort: Boolean(settings.experimentalSort),
+      externalUrl: String(settings.externalUrl || "").trim(),
+      trustForwardedFor: Boolean(settings.trustForwardedFor),
       ...patch,
       // Row keys end here: library access is saved by username, and the keys themselves never are.
       sharedLibraries: resolveLibraryUsers((patch.sharedLibraries ?? settings.sharedLibraries) as SharedLibrary[] | undefined, effectiveAuthUsers),
@@ -375,15 +447,6 @@ function App() {
       return true;
     }
 
-    function clearResolvedStartWarning() {
-      setStartWarning((warning) => {
-        if (!nextPublicNetwork) return null;
-        if (warning === "anonymous-lan" && nextAuthEnabled) return null;
-        if (warning === "insecure-http" && nextHttpsEnabled) return null;
-        return warning;
-      });
-    }
-
     // Every save, including the one before a Start, runs as a command: the form is busy until the
     // save and any re-read of the saved settings are done, so it is never editable on settings
     // that are being replaced.
@@ -397,10 +460,7 @@ function App() {
     // Undo the optimistic state, unless the settings were installed again meanwhile (a refused
     // save shows the saved settings, which may even have the same revision as before).
     if (!saved && installCountRef.current === installsBefore) setStatus(previousStatus);
-    if (saved) {
-      clearResolvedStartWarning();
-      unsharedLibrariesRef.current.clear();
-    }
+    if (saved) unsharedLibrariesRef.current.clear();
     if (saved && hasUserPasswords) clearUserPasswordDrafts();
     if (saved) setMessage(successMessage);
     // The status badges follow the saved settings, so refresh them after every save.
@@ -471,7 +531,7 @@ function App() {
     const showMessageBox = globalThis.eagle?.dialog?.showMessageBox;
     try {
       const confirmed = showMessageBox
-        ? (await showMessageBox({ type: "warning", message: confirmMessage, detail, buttons: ["Cancel", "Block"] })).response === 1
+        ? (await showMessageBox({ title: DIALOG_TITLE, type: "warning", message: confirmMessage, detail, buttons: ["Cancel", "Block"] })).response === 1
         : typeof window.confirm !== "function" || window.confirm(`${confirmMessage}\n${detail}`);
       if (!confirmed) return false;
       const nextStatus = await managerRef.current?.blockAddress?.(trimmed);
@@ -546,7 +606,7 @@ function App() {
     let confirmed = false;
     try {
       confirmed = showMessageBox
-        ? (await showMessageBox({ type: "warning", message, detail, buttons: ["Cancel", "Clear"] })).response === 1
+        ? (await showMessageBox({ title: DIALOG_TITLE, type: "warning", message, detail, buttons: ["Cancel", "Clear"] })).response === 1
         : typeof window.confirm === "function" && window.confirm(`${message}\n${detail}`);
       if (!confirmed) return;
       await managerRef.current?.clearAccessLog?.();
@@ -564,7 +624,7 @@ function App() {
     const showMessageBox = globalThis.eagle?.dialog?.showMessageBox;
     try {
       const confirmed = showMessageBox
-        ? (await showMessageBox({ type: "question", message, detail, buttons: ["Cancel", "Switch"] })).response === 1
+        ? (await showMessageBox({ title: DIALOG_TITLE, type: "question", message, detail, buttons: ["Cancel", "Switch"] })).response === 1
         : typeof window.confirm === "function" && window.confirm(`${message}\n${detail}`);
       if (!confirmed) return;
       // The list updates when Eagle reports the switch through onLibraryChanged.
@@ -611,8 +671,10 @@ function App() {
       const next = await managerRef.current?.status();
       if (!next) throw new Error("the plugin service is not available");
       installStatus(next);
+      setReloadFailed(false);
       setMessage(SETTINGS_CHANGED_MESSAGE, true);
     } catch (readError) {
+      setReloadFailed(true);
       setMessage(`${SETTINGS_RELOAD_FAILED_MESSAGE} ${errorMessage(readError)}`, true);
     }
   }
@@ -622,6 +684,7 @@ function App() {
   // for one user must not be saved as another user's password.
   function installStatus(next: PluginStatus) {
     installCountRef.current += 1;
+    setReloadFailed(false);
     formBaseRef.current = next.settings;
     setStatus(next);
     setPasswordVisibleByIndex({});
@@ -739,21 +802,33 @@ function App() {
   async function startOrStopServer(checked: boolean) {
     if (busyCountRef.current > 0) return;
     if (checked) {
-      if (!confirmUnsafePublicStart()) return;
-      setStartWarning(null);
       const saved = await saveSettings({ restartRunning: false });
       if (!saved) return;
-      await runCommand(() => managerRef.current?.start(), { action: "starting" });
+      await startServer();
     } else {
       await runCommand(() => managerRef.current?.stop(), { action: "stopping" });
+      void refreshTailscale();
     }
   }
 
-  function confirmUnsafePublicStart() {
-    if (!publicNetwork) return true;
-    if (!authEnabled) return confirmUnsafePublicNetwork();
-    if (!httpsEnabled) return confirmInsecurePublicHttp();
-    return true;
+  // Start, and D11 when another app holds the port: with forwarding on to it, Turn off is offered.
+  async function startServer() {
+    let started: PluginStatus | null | undefined = null;
+    await runCommand(() => {
+      const run = managerRef.current?.start();
+      void Promise.resolve(run).then((value) => { started = value; }, () => {});
+      return run;
+    }, { action: "starting" });
+    const view = await refreshTailscale();
+    const result = started as PluginStatus | null;
+    if (!result || result.state !== "error" || !/\bEADDRINUSE\b|port in use/i.test(result.lastError || "")) return;
+    const port = Number(result.port || result.settings?.port || settings.port);
+    const turnOff = view?.available && FORWARDING_ON_CODES.has(view.forwarding.code) && view.forwarding.targetPort === port
+      ? view.forwarding.offers.find((offer) => offer.action === "turn_off")
+      : undefined;
+    const choice = await ask(dialogs.d11(port, Boolean(turnOff)));
+    if (choice === "turn_off" && turnOff) await runForwarding(turnOff);
+    if (choice === "connection") openSettingsTab("connection");
   }
 
   async function confirmRemoveAuthUser(username: string) {
@@ -765,7 +840,7 @@ function App() {
     }
     try {
       // Cancel comes first so pressing Enter by accident keeps the user.
-      const result = await showMessageBox({ type: "warning", message, detail, buttons: ["Cancel", "Remove"] });
+      const result = await showMessageBox({ title: DIALOG_TITLE, type: "warning", message, detail, buttons: ["Cancel", "Remove"] });
       return result.response === 1;
     } catch (error) {
       setErrorMessage(error);
@@ -773,20 +848,310 @@ function App() {
     }
   }
 
-  function confirmUnsafePublicNetwork() {
-    if (typeof window.confirm !== "function") {
-      setStartWarning("anonymous-lan");
-      return false;
+  // ---- Tailscale (design §6, §7, §8): the mode, the forwarding line and its dialogs ----
+
+  /** One Eagle message box with the plugin's title; `window.confirm` is the fallback (§7). */
+  async function ask<A extends string>(spec: DialogSpec<A>): Promise<A | null> {
+    const showMessageBox = globalThis.eagle?.dialog?.showMessageBox;
+    try {
+      if (showMessageBox) {
+        const { response } = await showMessageBox({ title: DIALOG_TITLE, type: spec.type, message: spec.message, detail: spec.detail, buttons: spec.buttons });
+        return spec.actions[response] ?? null;
+      }
+      const main = spec.actions.find((action) => action !== "cancel" && action !== "close" && action !== "keep") ?? spec.actions[0];
+      if (spec.actions.length === 1) return main;
+      if (typeof window.confirm !== "function") return null;
+      return window.confirm(`${spec.message}\n${spec.detail}`) ? main : spec.actions.find((action) => action === "keep") ?? null;
+    } catch (error) {
+      setErrorMessage(error);
+      return null;
     }
-    return window.confirm(PUBLIC_NETWORK_WITHOUT_PASSWORD_MESSAGE);
   }
 
-  function confirmInsecurePublicHttp() {
-    if (typeof window.confirm !== "function") {
-      setStartWarning("insecure-http");
+  function openSettingsTab(tab: SettingsTab) {
+    setSettingsExpanded(true);
+    setSettingsTab(tab);
+  }
+
+  function usersMissing() {
+    return !authEnabled || authUsersMissingPassword(authUsers, userPasswordsRef.current);
+  }
+
+  // Reads Tailscale again: when the panel opens, after a save, Start or Stop, and after each action.
+  async function refreshTailscale(override?: { externalUrl?: string }) {
+    const forwarding = forwardingRef.current;
+    if (!forwarding) return null;
+    try {
+      const view = await forwarding.read(override);
+      if (!override) setTailscaleView(view);
+      return view;
+    } catch {
+      return null;
+    }
+  }
+
+  function confirmedBefore() {
+    try {
+      return window.localStorage?.getItem(TAILSCALE_SWITCH_CONFIRMED_KEY) === "1";
+    } catch {
       return false;
     }
-    return window.confirm(PUBLIC_NETWORK_HTTP_WITH_PASSWORD_MESSAGE);
+  }
+
+  function rememberConfirmed() {
+    try {
+      window.localStorage?.setItem(TAILSCALE_SWITCH_CONFIRMED_KEY, "1");
+    } catch {
+      // D7 is asked again next time.
+    }
+  }
+
+  // A button on the forwarding line, or the same choice again from a dialog (§7.1, §7.5).
+  async function forwardingButton(button: ForwardingButton, view: View | null = tailscaleViewRef.current) {
+    if (!forwardingRef.current || tailscaleBusyRef.current || !view?.available) return;
+    let offer: Offer | undefined = button.offer;
+    if (button.kind === "change") {
+      const turnOff = view.forwarding.offers.find((entry) => entry.action === "turn_off");
+      const move = view.forwarding.offers.find((entry) => entry.action === "move");
+      const choice = await ask(dialogs.d8(view.address.origin, view.forwarding.targetPort ?? 0, Number(settings.port), Boolean(move)));
+      offer = choice === "turn_off" ? turnOff : choice === "move" ? move : undefined;
+      if (!offer) return;
+    } else if (offer.action === "turn_on") {
+      if (!confirmedBefore()) {
+        if (await ask(dialogs.d7(view.address.origin, offer.bound.servePort, offer.bound.viewerPort ?? Number(settings.port))) !== "turn_on") return;
+        rememberConfirmed();
+      }
+      if (offer.confirm === "D14" && await ask(dialogs.d14()) !== "turn_on") return;
+    }
+    await runForwarding(offer);
+  }
+
+  // The one write of a click (§8.3), then what it found: the line, D9, the same dialog again, or D10.
+  async function runForwarding(offer: Offer, { again = false } = {}) {
+    const forwarding = forwardingRef.current;
+    if (!forwarding || tailscaleBusyRef.current) return;
+    tailscaleBusyRef.current = true;
+    setTailscaleBusy(true);
+    let result: ActResult;
+    try {
+      result = await forwarding.act(offer);
+    } catch (error) {
+      setErrorMessage(error);
+      return;
+    } finally {
+      tailscaleBusyRef.current = false;
+      setTailscaleBusy(false);
+    }
+    setTailscaleView(result.view);
+    if (result.kind === "stale") {
+      const view = result.view;
+      if (offer.action === "turn_on" && view.available && PORT_TAKEN_CODES.has(view.forwarding.code)) {
+        await portTaken(offer.bound.host, offer.bound.servePort);
+        return;
+      }
+      if (result.reoffer && result.reoffer.confirm && !again) {
+        await forwardingButton({ label: "", kind: result.reoffer.confirm === "D8" ? "change" : "turn_on", offer: result.reoffer }, view);
+      }
+      return;
+    }
+    const spec = d10For(result, offer.bound.viewerPort ?? Number(settings.port));
+    if (!spec || await ask(spec) !== "try_again") return;
+    // Try again is a new click: a new read and a new offer, never the old one.
+    const fresh = await refreshTailscale();
+    if (!fresh?.available) return;
+    const line = [fresh.forwarding, ...fresh.alsoForwarded.map((entry) => ({ servePort: entry.servePort, offers: entry.offer ? [entry.offer] : [] }))]
+      .find((candidate) => candidate.servePort === offer.bound.servePort);
+    const next = line?.offers.find((entry) => entry.action === offer.action);
+    if (next) await forwardingButton({ label: "", kind: next.confirm === "D8" ? "change" : next.action === "turn_off" ? "turn_off" : "turn_on", offer: next }, fresh);
+  }
+
+  // D9: port P is used in Tailscale Serve. Use port 8443 only when it is free there (§7.5).
+  async function portTaken(host: string, servePort: number) {
+    let free8443 = false;
+    if (servePort !== 8443) {
+      const other = await refreshTailscale({ externalUrl: `https://${host}:8443` });
+      free8443 = Boolean(other?.available && other.forwarding.code === "off");
+    }
+    if (await ask(dialogs.d9(servePort, free8443)) !== "use_8443") return;
+    const patch = { externalUrl: `https://${host}:8443` };
+    updateSettings(patch);
+    if (await saveSettings({ patch })) void refreshTailscale();
+  }
+
+  // The Tailscale switch sets the server's mode only; it never writes Tailscale settings (§7.1).
+  async function changeTailscaleMode(checked: boolean) {
+    if (busyCountRef.current > 0 || tailscaleBusyRef.current) return;
+    const view = tailscaleViewRef.current;
+    if (checked) {
+      if (publicNetwork && await ask(dialogs.d2("same_network")) !== "continue") return;
+      if (usersMissing()) {
+        if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
+        return;
+      }
+      const address = String(settings.externalUrl || "").trim() || (forwardingRef.current && view?.available ? view.address.origin : "");
+      if (!address) {
+        // The copy path: the address comes from the command's output (§6 step 4).
+        updateSettings({ host: "127.0.0.1" });
+        openSettingsTab("connection");
+        setMessage(ENTER_HTTPS_ADDRESS_MESSAGE, true);
+        return;
+      }
+      const patch = { externalUrl: address, host: "127.0.0.1" };
+      updateSettings(patch);
+      if (!await saveSettings({ patch })) return;
+      if (serverState !== "running") await startServer();
+      else void refreshTailscale();
+      return;
+    }
+    let copyPath = !forwardingRef.current || !view?.available;
+    if (view?.available && FORWARDING_ON_CODES.has(view.forwarding.code)) {
+      const turnOff = view.forwarding.offers.find((offer) => offer.action === "turn_off");
+      if (turnOff) {
+        const choice = await ask(dialogs.d12(view.address.origin, view.forwarding.targetPort ?? Number(settings.port)));
+        if (choice === null) return;
+        if (choice === "turn_off") await runForwarding(turnOff);
+      }
+      copyPath = false;
+    }
+    const servePort = servePortOf(settings.externalUrl);
+    const patch = { externalUrl: "" };
+    updateSettings(patch);
+    if (!await saveSettings({ patch })) return;
+    void refreshTailscale();
+    if (copyPath) await ask(dialogs.d3(servePort, windows ? "command window" : "Terminal window"));
+  }
+
+  async function changeSameNetwork(checked: boolean) {
+    if (busyCountRef.current > 0) return;
+    const patch: Record<string, unknown> = { host: checked ? "0.0.0.0" : "127.0.0.1" };
+    if (checked) {
+      if (tailscaleOn) {
+        if (await ask(dialogs.d2("tailscale")) !== "continue") return;
+        patch.externalUrl = "";
+      }
+      if (await ask(dialogs.d4()) !== "turn_on") return;
+    }
+    updateSettings(patch);
+    await saveSettings({ patch });
+  }
+
+  // "Use this address": the suggestion from Tailscale, saved (writes need it saved, §8.3).
+  async function useSuggestedAddress(origin: string) {
+    if (usersMissing()) {
+      if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
+      return;
+    }
+    const patch = { externalUrl: origin, host: "127.0.0.1" };
+    updateSettings(patch);
+    if (await saveSettings({ patch })) void refreshTailscale();
+  }
+
+  // Save settings, with D1 for a new address without users and D15 when the plugin's mapping
+  // points at the old port or address (§6 "Later changes").
+  async function saveFromForm() {
+    if (busyCountRef.current > 0) return;
+    const base = formBaseRef.current || {};
+    const oldUrl = String(base.externalUrl || "").trim();
+    const newUrl = String(settings.externalUrl || "").trim();
+    const oldPort = Number(base.port);
+    const newPort = Number(settings.port);
+    if (newUrl && newUrl !== oldUrl && usersMissing()) {
+      if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
+      return;
+    }
+    const view = tailscaleViewRef.current;
+    const mapped = forwardingRef.current && view?.available && FORWARDING_ON_CODES.has(view.forwarding.code) ? view : null;
+    if (mapped && mapped.available && oldUrl && newUrl !== oldUrl) {
+      const turnOff = mapped.forwarding.offers.find((offer) => offer.action === "turn_off");
+      if (turnOff) {
+        const choice = await ask(dialogs.d15Address(mapped.address.origin));
+        if (choice === null) return;
+        // Before the save: the offer is bound to the address saved now.
+        if (choice === "turn_off") await runForwarding(turnOff);
+      }
+    } else if (mapped && mapped.available && Number.isInteger(newPort) && newPort !== oldPort && mapped.forwarding.targetPort === oldPort) {
+      const before = mapped.forwarding.offers[0]?.bound;
+      const choice = await ask(dialogs.d15Port(mapped.address.origin, oldPort, newPort));
+      if (choice === null) return;
+      const saved = await saveSettings({ forceSave: true, successMessage: "Saved" });
+      if (!saved || choice !== "move" || !before) return;
+      // The read after the save must be the mapping confirmed before it: same account, name, port P,
+      // old target and ETag, now offered to the new port.
+      const after = await refreshTailscale();
+      const move = after?.available ? after.forwarding.offers.find((offer) => offer.action === "move") : undefined;
+      if (move && move.bound.profileId === before.profileId && move.bound.nodeId === before.nodeId && move.bound.host === before.host
+        && move.bound.servePort === before.servePort && move.bound.targetPort === oldPort && move.bound.etag === before.etag && move.bound.viewerPort === newPort) {
+        await runForwarding(move);
+      }
+      return;
+    }
+    if (await saveSettings({ forceSave: true, successMessage: "Saved" })) void refreshTailscale();
+  }
+
+  async function checkConnection() {
+    const forwarding = forwardingRef.current;
+    const view = tailscaleViewRef.current;
+    if (!forwarding || !view?.available || !view.check) return;
+    setCheckNote(null);
+    try {
+      const { outcome, view: next } = await forwarding.checkConnection(view.check);
+      setTailscaleView(next);
+      setCheckNote({ isError: outcome !== "ok", text: checkCaption(outcome) });
+    } catch (error) {
+      setCheckNote({ isError: true, text: errorMessage(error) });
+    }
+  }
+
+  async function signOutAll() {
+    if (await ask(dialogs.d5()) !== "sign_out") return;
+    try {
+      await managerRef.current?.signOutAllDevices?.();
+      setMessage("Signed out all devices.");
+    } catch (error) {
+      setErrorMessage(error);
+    }
+  }
+
+  // B1 and B2 (§7.5; design §5).
+  async function setUpTailscaleFromBanner() {
+    if (usersMissing()) {
+      if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
+      return;
+    }
+    const view = tailscaleViewRef.current;
+    const address = String(settings.externalUrl || "").trim() || (view?.available ? view.address.origin : "");
+    if (!address) {
+      openSettingsTab("connection");
+      setMessage(ENTER_HTTPS_ADDRESS_MESSAGE, true);
+      return;
+    }
+    const revision = status.settingsRevision;
+    await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { action: "restarting", savingSettings: true });
+    void refreshTailscale();
+  }
+
+  async function useWithoutEncryption() {
+    if (await ask(dialogs.d6()) !== "http") return;
+    const revision = status.settingsRevision;
+    await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "http", revision }), { action: "restarting", savingSettings: true });
+  }
+
+  async function fixStartBlock(kind: "access" | "connection" | "loopback" | "same_network_off") {
+    if (kind === "access" || kind === "connection") {
+      openSettingsTab(kind);
+      return;
+    }
+    const patch = { host: "127.0.0.1" };
+    updateSettings(patch);
+    await saveSettings({ patch });
+  }
+
+  async function copyText(value: string) {
+    try {
+      await globalThis.eagle?.clipboard?.writeText?.(value);
+    } catch (error) {
+      setPanelError({ title: "Could not copy the command", message: errorMessage(error) });
+    }
   }
 
   async function copyAccessUrl() {
@@ -892,10 +1257,12 @@ function App() {
             : <ServerAlert title={serverCommandError.action === "stopping" ? "Could not stop the server" : "Could not load server status"} message={serverCommandError.message} />
         ) : serverState === "error" && !busyAction ? (
           <ServerStartAlert message={status.lastError} port={status.port || settings.port} />
-        ) : startWarning ? (
-          <ServerStartAlert message={startWarning === "anonymous-lan"
-            ? "Enable password protection or disable Public Network before starting the server."
-            : "Enable HTTPS or disable Public Network before starting the server."} />
+        ) : null}
+        {reloadFailed ? (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#f3cdca] bg-[#fff5f4] px-4 py-3 text-[12px] text-[#8f231c]" role="alert">
+            <span>Reading the saved settings failed.</span>
+            <button className="h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717]" type="button" disabled={busy} onClick={() => void runCommand(() => managerRef.current?.status())}>Reload settings</button>
+          </div>
         ) : null}
         <ServerStatusPanel
           authEnabled={authEnabled}
@@ -911,6 +1278,41 @@ function App() {
           url={status.url || ""}
           urlCopied={urlCopied}
           settingsLocked={serverState === "running"}
+          endpoint={endpoint}
+          endpointAction={blocked?.action
+            ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) }
+            : serverState === "running" && tailscaleOn
+              ? tailscaleView?.available && tailscaleView.check
+                ? { label: "Check connection", disabled: tailscaleBusy, onClick: () => void checkConnection() }
+                : { label: "Open in browser", onClick: () => void openEndpointUrl() }
+              : null}
+          endpointNote={checkNote}
+          banner={status.legacyHttps?.notice ? (
+            <LegacyHttpsBanner
+              notice={status.legacyHttps.notice}
+              disabled={formDisabled}
+              onSetUpTailscale={() => void setUpTailscaleFromBanner()}
+              onUseWithoutEncryption={() => void useWithoutEncryption()}
+              onClose={() => void runCommand(() => managerRef.current?.dismissLegacyHttpsNotice?.())}
+            />
+          ) : null}
+          tailscale={{
+            checked: tailscaleOn,
+            onChange: (checked) => void changeTailscaleMode(checked),
+            details: (
+              <TailscaleDetails
+                view={forwardingRef.current ? tailscaleView : null}
+                port={Number(settings.port) || 41532}
+                servePort={servePortOf(settings.externalUrl)}
+                busy={formDisabled || tailscaleBusy}
+                copyPath={!switchAvailable}
+                showCommands={!switchAvailable && tailscaleOn}
+                windows={windows}
+                onButton={(button) => void forwardingButton(button)}
+                onCopyCommand={(command) => void copyText(command)}
+              />
+            ),
+          }}
           onAutoStartChange={(checked) => {
             updateSettings({ autoStart: checked });
             saveSettings({ patch: { autoStart: checked } });
@@ -935,11 +1337,7 @@ function App() {
             updateSettings(patch);
             saveSettings({ patch });
           }}
-          onPublicNetworkChange={(checked) => {
-            const host = checked ? "0.0.0.0" : "127.0.0.1";
-            updateSettings({ host });
-            saveSettings({ patch: { host } });
-          }}
+          onPublicNetworkChange={(checked) => void changeSameNetwork(checked)}
           onServerPowerChange={startOrStopServer}
         />
 
@@ -972,7 +1370,21 @@ function App() {
           onPortChange={(value) => updateSettings({ port: value })}
           onExperimentalSortChange={(checked) => updateSettings({ experimentalSort: checked })}
           onRemoveAuthUser={(index) => void removeAuthUser(index)}
-          onSaveSettings={() => saveSettings({ forceSave: true, successMessage: "Saved" })}
+          onSaveSettings={() => void saveFromForm()}
+          onSignOutAll={() => void signOutAll()}
+          onTrustForwardedForChange={(checked) => updateSettings({ trustForwardedFor: checked })}
+          httpsHeld={Boolean(status.legacyHttps?.held)}
+          tailscaleSection={(
+            <TailscaleAddressSection
+              value={String(settings.externalUrl || "")}
+              disabled={settingsInputDisabled}
+              tailscaleOn={tailscaleOn}
+              suggestion={switchAvailable && tailscaleView?.available && !tailscaleView.addressSet ? tailscaleView.address.origin : ""}
+              switchPath={switchAvailable}
+              onChange={(value) => updateSettings({ externalUrl: value })}
+              onUseSuggestion={(origin) => void useSuggestedAddress(origin)}
+            />
+          )}
           onSessionDurationDaysChange={(value) => updateSettings({ sessionDurationDays: value })}
           onSettingsExpandedChange={setSettingsExpanded}
           onSettingsTabChange={setSettingsTab}
@@ -1155,4 +1567,87 @@ createRoot(root).render(
 function withoutBlockList(settings: PluginSettings) {
   const { blockedAddresses: _blockedAddresses, ...rest } = settings;
   return JSON.stringify(rest);
+}
+
+/** P of a saved address: 443 without a port (§7.4). */
+function servePortOf(externalUrl: unknown) {
+  const match = /^https:\/\/[^/:?#]+:(\d+)\/?$/i.exec(String(externalUrl || "").trim());
+  return match ? Number(match[1]) : 443;
+}
+
+function createForwarding(manager: ServerManager): TailscaleForwarding | null {
+  try {
+    const module = window.require?.(pluginRequirePath("service/tailscaleForwarding.cjs")) as ForwardingModule | undefined;
+    if (typeof module?.createTailscaleForwarding !== "function" || typeof module.forwardingServerFromManager !== "function" || typeof manager.whileSettled !== "function") return null;
+    return module.createTailscaleForwarding({ ...module.forwardingServerFromManager(manager) });
+  } catch {
+    return null;
+  }
+}
+
+const bannerButtonClassName = "h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
+
+/** B1 (the removal release, held) and B2 (this release), design §7.5. */
+function LegacyHttpsBanner({ notice, disabled, onSetUpTailscale, onUseWithoutEncryption, onClose }: {
+  notice: "removal_warning" | "removed";
+  disabled: boolean;
+  onSetUpTailscale: () => void;
+  onUseWithoutEncryption: () => void;
+  onClose: () => void;
+}) {
+  const removed = notice === "removed";
+  return (
+    <div className="mb-3 grid gap-2 rounded-xl border border-[#f5dfa8] bg-[#fffaeb] px-3 py-2.5 text-[12px] text-[#8a5a00]" role="note" data-testid={removed ? "bannerB1" : "bannerB2"}>
+      <span>{removed ? banners.b1.message : banners.b2.message}</span>
+      {removed ? <span>{banners.b1.detail}</span> : null}
+      <div className="flex flex-wrap gap-2">
+        <button className={bannerButtonClassName} type="button" disabled={disabled} onClick={onSetUpTailscale}>Set up Tailscale</button>
+        {removed ? <button className={bannerButtonClassName} type="button" disabled={disabled} onClick={onUseWithoutEncryption}>Use without encryption…</button> : null}
+        <button className={bannerButtonClassName} type="button" disabled={disabled} onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
+}
+
+/** Connection → Tailscale → HTTPS address (§7.2, §7.3). */
+function TailscaleAddressSection({ value, disabled, tailscaleOn, suggestion, switchPath, onChange, onUseSuggestion }: {
+  value: string;
+  disabled: boolean;
+  tailscaleOn: boolean;
+  suggestion: string;
+  switchPath: boolean;
+  onChange: (value: string) => void;
+  onUseSuggestion: (origin: string) => void;
+}) {
+  const error = httpsAddressError(value, tailscaleOn);
+  return (
+    <div className="grid gap-1.5 border-b border-[#efeff1] py-2.5" data-testid="httpsAddressSection">
+      <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>
+      <input
+        id="externalUrlInput"
+        className="h-8 min-w-0 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[12px] text-[#171717] outline-0 disabled:cursor-not-allowed disabled:bg-[#f4f5f7] disabled:text-[#8a8f99]"
+        type="text"
+        aria-label="HTTPS address"
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        disabled={disabled}
+        placeholder="https://studio-mac.tail1234.ts.net"
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+      {error ? <span className="text-[11px] text-[#b42318]" role="status">{error}</span> : null}
+      {suggestion ? (
+        <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#5f6670]">
+          {suggestion}
+          <button className={bannerButtonClassName} type="button" disabled={disabled} onClick={() => onUseSuggestion(suggestion)}>Use this address</button>
+        </span>
+      ) : null}
+      <span className="text-[11px] leading-snug text-[#7a808a]">
+        {switchPath
+          ? "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off."
+          : "Paste the https://….ts.net address that tailscale serve printed."}
+      </span>
+    </div>
+  );
 }

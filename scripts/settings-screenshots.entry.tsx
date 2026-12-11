@@ -32,7 +32,7 @@ const settings: PluginSettings = {
 };
 const noop = () => {};
 const root = document.getElementById("root")!;
-const tab = (new URLSearchParams(location.search).get("tab") || "general") as SettingsTab;
+const tab = (new URLSearchParams(location.search).get("tab") || "connection") as SettingsTab;
 // A library only shows Online while the server runs, and a running server locks the settings.
 const serverRunning = tab === "libraries";
 

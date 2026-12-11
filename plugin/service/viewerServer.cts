@@ -276,6 +276,8 @@ interface LibraryAccessPolicy {
 type SortIndexManager = ReturnType<typeof createLibraryIndexManager>;
 
 interface ApiContext {
+  /** The page came through the Tailscale address (design §4.2): the upload screen says Wi-Fi is best (§4.11). */
+  viaTailscale?: boolean;
   /** Present only when the experimental sort is on. */
   sortIndexes: SortIndexManager | null;
   /**
@@ -745,6 +747,7 @@ function createViewerServer({
           libraryGeneration: () => libraryGeneration,
           uploadDirectory,
           uploadMaxBytes,
+          viaTailscale: route === "external",
         });
         return;
       }
@@ -1262,7 +1265,7 @@ async function cachedItemTypes(
   return { complete: scan.complete && !scan.stopped, items: scan.items };
 }
 
-async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadDirectory, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
+async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadDirectory, uploadMaxBytes, viaTailscale = false }: ApiContext & { auth: AuthContext }) {
   const session = getSession();
 
   if (url.pathname === "/api/connect") {
@@ -1270,7 +1273,7 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       sendMethodNotAllowed(res, ["POST"]);
       return;
     }
-    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null);
+    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null, viaTailscale);
     return;
   }
 
@@ -1839,7 +1842,7 @@ function sendLoginRateLimited(res: ServerResponse, retryAfterSeconds: number) {
 }
 
 // The Eagle API connection is fixed server-side; viewer clients can only check it, never repoint it.
-async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null) {
+async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null, viaTailscale = false) {
   await readJson(req);
   try {
     const [app, library] = await Promise.all([
@@ -1862,6 +1865,7 @@ async function handleConnect(req: IncomingMessage, res: ServerResponse, session:
       // Nothing can be changed through this server, whatever the user's role (the standalone server).
       ...(session.write ? {} : { readOnly: true }),
       uploadMaxBytes,
+      ...(viaTailscale ? { viaTailscale: true } : {}),
       ...(checkSortIndex ? { features: { sort: true }, ...sortIndexField(library?.path ? checkSortIndex(String(library.path)) : null) } : {}),
     });
   } catch (error) {
