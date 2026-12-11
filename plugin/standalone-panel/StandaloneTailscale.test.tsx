@@ -9,12 +9,14 @@ import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 
 const render = (node: JSX.Element) => new JSDOM(renderToStaticMarkup(node)).window.document;
 
-test("before an address: the command from the real viewer port and 443, start, run, paste; no --bg", () => {
+test("before an address: the command from the real viewer port and 443; run, paste and save, then start; no --bg", () => {
   const doc = render(<StandaloneTailscaleSection value="" saved="" port={41533} disabled={false} onChange={() => {}} onCopy={() => {}} />);
   expect(doc.querySelector('[data-testid="setupCommand"]')?.textContent).toBe("tailscale serve --https=443 --set-path=/ http://127.0.0.1:41533");
   const text = doc.body.textContent || "";
-  expect(text).toContain("Start the server, then run this in Terminal and keep the window open:");
-  expect(text).toContain("Paste the https://….ts.net address it prints in Settings, Connection.");
+  // Hammer S6b-2 1: settings are saved only while stopped here, so the command comes first.
+  expect(text).toContain("Run this in Terminal and keep the window open:");
+  expect(text).toContain("Paste the https://….ts.net address it prints in HTTPS address, save, then start the server.");
+  expect(text).not.toContain("Start the server, then");
   expect(text).not.toMatch(/--bg/);
   expect(doc.querySelector('[aria-label="HTTPS address"]')).not.toBeNull();
 });

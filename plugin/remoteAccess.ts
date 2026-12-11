@@ -110,7 +110,7 @@ export function unavailableText(reason: CopyReason) {
   switch (reason) {
     case "not_installed": return "Tailscale isn't installed.";
     case "not_connected": return "Sign in to Tailscale.";
-    case "app_store": return "Use the commands below with the App Store app.";
+    case "app_store": return "Tailscale (App Store app) can't be changed from the plugin. Run the command below.";
     case "not_allowlisted": return "This Tailscale version hasn't been checked with the plugin yet. Use the commands below.";
     case "not_admin": return "Only an administrator account can change Tailscale settings. Use the commands below.";
     case "multiple_accounts": return "This Mac has more than one Tailscale account. Use the commands below.";
@@ -142,6 +142,11 @@ export function lineOrigin(view: Extract<View, { available: true }>, servePort: 
 /** The copy-path command built here, for when the panel can't load the forwarding service (§7.4). */
 export function serveCommand(servePort: number, port: number) {
   return `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
+}
+
+/** The App Store app has no tailscale on the PATH: the same command with the app's own executable, quoted. */
+export function withCli(command: string, cli: string | null) {
+  return cli ? command.replace(/^tailscale /, `"${cli}" `) : command;
 }
 
 export type ForwardingButton = { label: string; kind: "turn_on" | "turn_off" | "change"; offer: Offer; d14?: boolean };
@@ -215,6 +220,7 @@ export const CONNECTION_HELP = {
   port: (defaultPort: number) => `The port on this computer. Default: ${defaultPort}.`,
   httpsAddressCopy: "Paste the https://….ts.net address that tailscale serve printed.",
   pasteAddress: "Paste the https://….ts.net address it prints in Settings, Connection.",
+  pasteAddressStandalone: "Paste the https://….ts.net address it prints in HTTPS address, save, then start the server.",
   forwarding: "Tailscale forwards your address to this server's port. It stays on when the server stops, until you turn it off.",
   hostname: "For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.",
   deviceAddresses: "Only for Tailscale. When off, Tailscale devices appear as this computer and can't be blocked one by one.",
@@ -223,17 +229,19 @@ export const CONNECTION_HELP = {
 
 /**
  * §7.4: the copy path, from the real ports. Before an address is saved (`firstRun`) the order is:
- * start, run the command, paste the address it prints. The rest of the details are in the guide.
+ * start, run the command, paste the address it prints. The standalone panel saves settings only
+ * while the server is stopped, so there the order is: run the command, paste and save, then start
+ * (the command doesn't need the server running). The rest of the details are in the guide.
  */
-export function copyPathHelp(command: string | null, { windows = false, firstRun = false, appStoreCli = null }: { windows?: boolean; firstRun?: boolean; appStoreCli?: string | null } = {}) {
+export function copyPathHelp(command: string | null, { windows = false, firstRun = false, standalone = false }: { windows?: boolean; firstRun?: boolean; standalone?: boolean } = {}) {
   const where = windows ? "a command window" : "Terminal";
   const windowName = windows ? "command window" : "Terminal window";
+  const intro = standalone ? `Run this in ${where} and keep the window open:` : `Start the server, then run this in ${where} and keep the window open:`;
   return {
-    intro: firstRun ? `Start the server, then run this in ${where} and keep the window open:` : null,
+    intro: firstRun ? intro : null,
     command,
     keepOpen: firstRun ? null : `Keep the ${windowName} open while your devices connect. To stop, press Control-C.`,
-    paste: firstRun ? CONNECTION_HELP.pasteAddress : null,
-    appStore: appStoreCli && !windows ? `Use ${appStoreCli} in place of tailscale.` : null,
+    paste: firstRun ? (standalone ? CONNECTION_HELP.pasteAddressStandalone : CONNECTION_HELP.pasteAddress) : null,
   };
 }
 
@@ -295,9 +303,10 @@ export function allTexts(): string[] {
   add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d5()); add(dialogs.d6());
   add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d9(443, true)); add(dialogs.d11(41532, true));
   add(dialogs.d12("https://a.ts.net", 41532)); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net"));
-  const help = copyPathHelp("tailscale serve", { firstRun: true, appStoreCli: "/Applications/Tailscale.app/Contents/MacOS/Tailscale" });
+  const help = copyPathHelp("tailscale serve", { firstRun: true });
+  const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, help.appStore!, later.keepOpen!);
+  texts.push(HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
   texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

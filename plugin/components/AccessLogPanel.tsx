@@ -597,7 +597,7 @@ function EventTable({ emptyText, entries, filters, libraryNames, searchedText, o
             </span>
             <span className="grid min-w-0" role="cell" title={entry.path}>
               <span className="truncate font-mono text-[10.5px] text-[#6b7079]"><Match query={searchedText} text={entry.itemId || entry.path || ""} /></span>
-              {details.length ? <span className="truncate text-[10px] leading-tight text-[#9a9ea6]">{details.map((detail, detailIndex) => <Fragment key={detailIndex}>{detailIndex ? " · " : ""}{detail}</Fragment>)}</span> : null}
+              {details.length ? <span className="truncate text-[10px] leading-tight text-[#9a9ea6]">{details.map((detail, detailIndex) => <Fragment key={detailIndex}>{detailIndex ? ", " : ""}{detail}</Fragment>)}</span> : null}
             </span>
             <span className="grid place-items-center" role="cell">
               {entry.itemId && onSelectItem ? (

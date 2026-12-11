@@ -156,9 +156,9 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(app, /if \(saved && hasUserPasswords\) clearUserPasswordDrafts\(\);/);
   assert.match(app, /if \(saved\) setMessage\(successMessage\);/);
   assert.match(app, /if \(saved && hasUserPasswords\) clearUserPasswordDrafts\(\);/);
-  assert.match(app, /if \(!forceSave && !hasUserPasswords && !settingsPayloadChanged\(settings, payload\)\)/);
+  assert.match(app, /if \(!forceSave && !hasUserPasswords && !settingsPayloadChanged\(source, payload\)\)/);
   assert.match(app, /const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection\.";/);
-  assert.match(app, /const nextAuthEnabled = Boolean\(patch\.authEnabled \?\? authEnabled\);/);
+  assert.match(app, /const nextAuthEnabled = Boolean\(patch\.authEnabled \?\? source\.authEnabled\);/);
   assert.match(app, /if \(nextAuthEnabled && authUsersMissingPassword\(effectiveAuthUsers, passwordDrafts\)\)/);
   assert.match(app, /setMessage\(AUTH_PASSWORD_REQUIRED_MESSAGE, true\);/);
   assert.doesNotMatch(app, /const nextAllowMetadataEditing = nextAuthEnabled && authUsersCanEditMetadata\(effectiveAuthUsers\);/);
@@ -198,7 +198,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(uiSource, /userPasswords\[String\(index\)\]/);
   assert.match(app, /removeIndexedValue\(userPasswordsRef\.current, index\)/);
   assert.match(app, /setPasswordVisibleByIndex\(\(current\) => removeIndexedValue\(current, index\)\);/);
-  assert.match(app, /passwordDrafts = userPasswordsRef\.current/);
+  assert.match(app, /passwordDrafts: formPasswordDrafts = userPasswordsRef\.current/);
   assert.match(uiSource, /defaultValue=\{userPasswords\[String\(index\)\] \|\| ""\}/);
   assert.match(uiSource, /onChange=\{\(event\) => onUserPasswordDraftChange\(index, event\.currentTarget\.value\)\}/);
   assert.match(uiSource, /key=\{`\$\{passwordDraftRevision\}-\$\{index\}`\}/);
@@ -2343,7 +2343,14 @@ test("plugin form: random save actions, re-read outcomes and Eagle window and li
     save.resolve(null);
     if (outcome === "saved") {
       await waitFor(() => editable(), { timeoutMs: 3000 });
-      assert.equal(port().value, String(draft), `${label}: saved draft not shown`);
+      if (action === "switch") {
+        // Hammer S6b-2 4: a status toggle saves only itself; the port stays a draft, unless a window
+        // re-read replaced the form with the saved settings.
+        assert.equal(Number((control.payloads.at(-1) as { port?: number }).port), before, `${label}: the toggle saved the port draft`);
+        assert.equal(port().value, shown ? String(before) : String(draft), `${label}: port draft lost`);
+      } else {
+        assert.equal(port().value, String(draft), `${label}: saved draft not shown`);
+      }
       assert.equal(statusCalls(), statusBefore + libraryEvents + (shown ? 1 : 0), `${label}: window re-reads not coalesced`);
       continue;
     }

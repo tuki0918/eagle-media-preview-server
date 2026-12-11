@@ -142,6 +142,7 @@ function App() {
   // The last Check connection result, for the state it was made in (`key`): ok clears itself, an
   // error stays until the next action or until that state changes (Hammer S6b 11, Jelly 4).
   const [checkNote, setCheckNote] = useState<{ isError: boolean; text: string; key: string } | null>(null);
+  const checkRequestRef = useRef(0);
   // The copy path before an address is saved: the command is shown under the Tailscale row (§6 step 3).
   const [copySetup, setCopySetup] = useState(false);
   const [reloadFailed, setReloadFailed] = useState(false);
@@ -222,10 +223,16 @@ function App() {
   const startBlock = serverState === "running" ? null : status.startBlock ?? null;
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
   const route: Route = tailscaleOn ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
+  // The service's classification describes the configured address only when that address names
+  // this Mac; a manual address it doesn't classify keeps its QR, action and route line (Hammer S6b-2 5).
+  const verifiedView = tailscaleOn && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
   // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet (Jelly S6b 2).
-  const forwardingMissing = serverState === "running" && tailscaleOn && switchAvailable && Boolean(tailscaleView?.available && FORWARDING_MISSING_CODES.has(tailscaleView.forwarding.code));
+  const forwardingMissing = serverState === "running" && Boolean(verifiedView && FORWARDING_MISSING_CODES.has(verifiedView.forwarding.code));
   const endpointBase = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
-  const endpoint = forwardingMissing ? { ...endpointBase, caption: "Turn on forwarding to open this address." } : endpointBase;
+  // "Via Tailscale, encrypted" only while it is true: running with this server's forwarding on (Jelly S6b-2 N3).
+  const routeUnverified = Boolean(verifiedView) && !(serverState === "running" && verifiedView!.forwarding.code === "on");
+  const endpointRouted = routeUnverified && !endpointBase.blocked ? { ...endpointBase, routeLine: "" } : endpointBase;
+  const endpoint = forwardingMissing ? { ...endpointRouted, caption: "Turn on forwarding to open this address." } : endpointRouted;
   // The address the Endpoint shows, for naming mappings on the forwarding line (Hammer S6b 5, Jelly 8).
   const endpointOrigin = tailscaleView?.available && tailscaleView.addressSet ? tailscaleView.address.origin : null;
   const checkKey = `${serverState}|${tailscaleOn}`;
@@ -412,19 +419,29 @@ function App() {
     }
   }
 
-  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts = userPasswordsRef.current, successMessage = "" }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string } = {}) {
+  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts: formPasswordDrafts = userPasswordsRef.current, successMessage = "", scoped = false }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string; scoped?: boolean } = {}) {
     // A save is built from the form as shown, so it may start only when no command is queued that
     // could replace the form first (the queue is empty whenever the count is zero).
     if (busyCountRef.current > 0) return false;
+    // A scoped save (the status toggles) sends the saved settings with only `patch` changed, so it
+    // never commits a draft (an address or port without D15); the drafts stay in the form (Hammer S6b-2 4).
+    const formSettings = settings;
+    const settingsBase = formBaseRef.current ?? formSettings;
+    const source: PluginSettings = scoped ? settingsBase : formSettings;
+    // Users and their password drafts go along only when the patch names them (Password protection).
+    const withUsers = !scoped || Array.isArray(patch.authUsers);
+    const passwordDrafts = withUsers ? formPasswordDrafts : {};
+    const keptDrafts = scoped ? draftsOutside(formSettings, settingsBase, patch) : null;
+    const keptPasswordDrafts = withUsers ? {} : userPasswordsRef.current;
     const effectiveAuthUsers = Array.isArray(patch.authUsers)
       ? patch.authUsers.map((user) => normalizeAuthUser(user as AuthUser))
-      : authUsers;
+      : scoped ? normalizedAuthUsers(source) : authUsers;
     if (!validateAuthUsers(effectiveAuthUsers)) return false;
-    const nextAuthEnabled = Boolean(patch.authEnabled ?? authEnabled);
-    const nextHttpsEnabled = Boolean(patch.httpsEnabled ?? httpsEnabled);
-    const nextHost = String(patch.host ?? settings.host ?? "127.0.0.1").trim() || "127.0.0.1";
-    const nextHttpsCertPath = String(patch.httpsCertPath ?? settings.httpsCertPath ?? "").trim();
-    const nextHttpsKeyPath = String(patch.httpsKeyPath ?? settings.httpsKeyPath ?? "").trim();
+    const nextAuthEnabled = Boolean(patch.authEnabled ?? source.authEnabled);
+    const nextHttpsEnabled = Boolean(patch.httpsEnabled ?? source.httpsEnabled);
+    const nextHost = String(patch.host ?? source.host ?? "127.0.0.1").trim() || "127.0.0.1";
+    const nextHttpsCertPath = String(patch.httpsCertPath ?? source.httpsCertPath ?? "").trim();
+    const nextHttpsKeyPath = String(patch.httpsKeyPath ?? source.httpsKeyPath ?? "").trim();
     if (nextAuthEnabled && authUsersMissingPassword(effectiveAuthUsers, passwordDrafts)) {
       setMessage(AUTH_PASSWORD_REQUIRED_MESSAGE, true);
       return false;
@@ -434,21 +451,21 @@ function App() {
       return false;
     }
     const payload: Record<string, unknown> = {
-      customDomain: settings.customDomain || "",
-      autoStart: settings.autoStart,
+      customDomain: source.customDomain || "",
+      autoStart: source.autoStart,
       host: nextHost,
-      httpsCertPath: settings.httpsCertPath || "",
+      httpsCertPath: source.httpsCertPath || "",
       httpsEnabled: nextHttpsEnabled,
-      httpsKeyPath: settings.httpsKeyPath || "",
-      port: settings.port || 41532,
-      sessionDurationDays: settings.sessionDurationDays || 7,
-      libraryProtectionEnabled: Boolean(settings.libraryProtectionEnabled),
-      experimentalSort: Boolean(settings.experimentalSort),
-      externalUrl: String(settings.externalUrl || "").trim(),
-      trustForwardedFor: Boolean(settings.trustForwardedFor),
+      httpsKeyPath: source.httpsKeyPath || "",
+      port: source.port || 41532,
+      sessionDurationDays: source.sessionDurationDays || 7,
+      libraryProtectionEnabled: Boolean(source.libraryProtectionEnabled),
+      experimentalSort: Boolean(source.experimentalSort),
+      externalUrl: String(source.externalUrl || "").trim(),
+      trustForwardedFor: Boolean(source.trustForwardedFor),
       ...patch,
       // Row keys end here: library access is saved by username, and the keys themselves never are.
-      sharedLibraries: resolveLibraryUsers((patch.sharedLibraries ?? settings.sharedLibraries) as SharedLibrary[] | undefined, effectiveAuthUsers),
+      sharedLibraries: resolveLibraryUsers((patch.sharedLibraries ?? source.sharedLibraries) as SharedLibrary[] | undefined, effectiveAuthUsers),
       authEnabled: nextAuthEnabled,
       authUsers: effectiveAuthUsers.map(({ rowKey: _rowKey, ...user }) => user),
     };
@@ -460,7 +477,7 @@ function App() {
     if (hasUserPasswords) {
       payload.userPasswords = cleanUserPasswords;
     }
-    if (!forceSave && !hasUserPasswords && !settingsPayloadChanged(settings, payload)) {
+    if (!forceSave && !hasUserPasswords && !settingsPayloadChanged(source, payload)) {
       setMessage(successMessage);
       return true;
     }
@@ -469,7 +486,7 @@ function App() {
     // save and any re-read of the saved settings are done, so it is never editable on settings
     // that are being replaced.
     const previousStatus = status;
-    const restarting = restartRunning && willRestartServer(status, payload);
+    const restarting = restartRunning && willRestartServer({ ...status, settings: source }, payload);
     if (restarting) {
       setStatus((current) => ({ ...current, state: "stopped" }));
     }
@@ -481,6 +498,11 @@ function App() {
     if (saved) unsharedLibrariesRef.current.clear();
     if (saved && hasUserPasswords) clearUserPasswordDrafts();
     if (saved) setMessage(successMessage);
+    // The saved settings replaced the form; the drafts a scoped save left out go back on top of them.
+    if (saved && keptDrafts && installCountRef.current !== installsBefore) {
+      if (Object.keys(keptDrafts).length) updateSettings(keptDrafts);
+      if (Object.keys(keptPasswordDrafts).length) replaceUserPasswordDrafts(keptPasswordDrafts);
+    }
     // The status badges follow the saved settings, so refresh them after every save.
     if (saved) void refreshLibraries();
     return saved;
@@ -928,7 +950,10 @@ function App() {
     }
   }
 
+  // Any action that clears the note also invalidates a Check still in flight: its result is dropped,
+  // the note and the view both (Hammer S6b-2 6).
   function clearCheckNote() {
+    checkRequestRef.current += 1;
     setCheckNote(null);
   }
 
@@ -1074,7 +1099,7 @@ function App() {
         if (publicNetwork) {
           const patch = { host: "127.0.0.1" };
           updateSettings(patch);
-          if (!await saveSettings({ patch })) return;
+          if (!await saveSettings({ patch, scoped: true })) return;
         }
         setCopySetup(true);
         return;
@@ -1094,7 +1119,7 @@ function App() {
     if (!leaving) return;
     const patch = { externalUrl: "" };
     updateSettings(patch);
-    if (!await saveSettings({ patch })) return;
+    if (!await saveSettings({ patch, scoped: true })) return;
     await afterLeavingTailscale(leaving);
   }
 
@@ -1116,7 +1141,7 @@ function App() {
       }
     }
     updateSettings(patch);
-    if (!await saveSettings({ patch })) return;
+    if (!await saveSettings({ patch, scoped: true })) return;
     setCopySetup(false);
     if (leaving) await afterLeavingTailscale(leaving);
   }
@@ -1213,13 +1238,16 @@ function App() {
     const forwarding = forwardingRef.current;
     const view = tailscaleViewRef.current;
     if (!forwarding || !view?.available || !view.check) return;
-    setCheckNote(null);
+    clearCheckNote();
+    const request = checkRequestRef.current;
     const key = checkKey;
     try {
       const { outcome, view: next } = await forwarding.checkConnection(view.check);
+      if (request !== checkRequestRef.current) return;
       setTailscaleView(next);
       setCheckNote({ isError: outcome !== "ok", text: checkCaption(outcome), key });
     } catch (error) {
+      if (request !== checkRequestRef.current) return;
       setCheckNote({ isError: true, text: errorMessage(error), key });
     }
   }
@@ -1270,7 +1298,7 @@ function App() {
     }
     const patch = { host: "127.0.0.1" };
     updateSettings(patch);
-    await saveSettings({ patch });
+    await saveSettings({ patch, scoped: true });
   }
 
   async function copyText(value: string) {
@@ -1450,17 +1478,17 @@ function App() {
           }}
           onAutoStartChange={(checked) => {
             updateSettings({ autoStart: checked });
-            saveSettings({ patch: { autoStart: checked } });
+            saveSettings({ patch: { autoStart: checked }, scoped: true });
           }}
           onCopyAccessUrl={copyAccessUrl}
           onHttpsDocsOpen={openHttpsDocs}
           onHttpsEnabledChange={(checked) => {
-            if (checked && (!String(settings.httpsCertPath || "").trim() || !String(settings.httpsKeyPath || "").trim())) {
+            if (checked && (!String(savedSettings.httpsCertPath || "").trim() || !String(savedSettings.httpsKeyPath || "").trim())) {
               setMessage(HTTPS_CERTIFICATE_REQUIRED_MESSAGE, true);
               return;
             }
             updateSettings({ httpsEnabled: checked });
-            saveSettings({ patch: { httpsEnabled: checked } });
+            saveSettings({ patch: { httpsEnabled: checked }, scoped: true });
           }}
           onOpenEndpointUrl={openEndpointUrl}
           onPasswordProtectionChange={(checked) => {
@@ -1468,9 +1496,9 @@ function App() {
               setMessage(AUTH_PASSWORD_REQUIRED_MESSAGE, true);
               return;
             }
-            const patch = { authEnabled: checked };
-            updateSettings(patch);
-            saveSettings({ patch });
+            // The users belong to this switch; the rest of the form's drafts stay drafts.
+            updateSettings({ authEnabled: checked });
+            saveSettings({ patch: { authEnabled: checked, authUsers, sharedLibraries: settings.sharedLibraries }, scoped: true });
           }}
           onPublicNetworkChange={(checked) => void changeSameNetwork(checked)}
           onServerPowerChange={startOrStopServer}
@@ -1568,6 +1596,17 @@ function App() {
       </div>
     </main>
   );
+}
+
+/** The form's fields that differ from the saved settings, except those a scoped save changes. */
+function draftsOutside(form: PluginSettings, saved: PluginSettings, patch: Record<string, unknown>): PluginSettings {
+  const drafts: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(form), ...Object.keys(saved)])) {
+    if (key in patch) continue;
+    const value = (form as Record<string, unknown>)[key];
+    if (JSON.stringify(value) !== JSON.stringify((saved as Record<string, unknown>)[key])) drafts[key] = value;
+  }
+  return drafts as PluginSettings;
 }
 
 function willRestartServer(status: PluginStatus, nextSettings: Record<string, unknown>) {

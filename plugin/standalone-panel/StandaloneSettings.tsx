@@ -12,8 +12,10 @@ import type { AuthUser, LibraryCandidate, PluginSettings, SettingsTab, SharedLib
 import { errorMessage, PanelApiError, postJson, request } from "./panelApi";
 import { LibrarySortIndexes } from "./LibrarySortIndexes";
 
-export function StandaloneServerStatus({ server, autoStart, pending, busy, onPower, onSwitch, onLegacyHttps }: {
+export function StandaloneServerStatus({ server, autoStart, pending, busy, showBuiltInHttps, onPower, onSwitch, onLegacyHttps }: {
   server: PanelServer;
+  /** The Settings form's decision, so the row and the form section show or hide together (Hammer S6b-2 7). */
+  showBuiltInHttps?: boolean;
   autoStart?: boolean;
   pending: "Starting" | "Stopping" | "Restarting" | null;
   busy: boolean;
@@ -56,7 +58,7 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, onPow
             onClose={() => onLegacyHttps("dismiss")}
           />
         ) : null}
-        showBuiltInHttps={server.httpsEnabled || Boolean(server.legacyHttps?.held || server.legacyHttps?.notice)}
+        showBuiltInHttps={showBuiltInHttps ?? (server.httpsEnabled || Boolean(server.legacyHttps?.held || server.legacyHttps?.notice))}
         authEnabled={server.authEnabled}
         formDisabled={pending !== null || busy}
         powerDisabled={!server.libraries.length}
@@ -244,20 +246,16 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             : library),
         },
       };
-      // A first address while built-in HTTPS is on: the other changes are saved, then the address
-      // is the explicit resolution of B1 or B2 (design §5; Hammer S6b 6, 7).
+      // A first address while built-in HTTPS is on: the address is the explicit resolution of B1 or
+      // B2 (design §5; Hammer S6b 6, 7), saved together with the form's other changes.
       const newUrl = String(draft.externalUrl || "").trim();
       const resolving = newUrl !== "" && !String(form.settings.externalUrl || "").trim() && Boolean(form.settings.httpsEnabled);
-      if (resolving) payload.settings = { ...payload.settings, externalUrl: form.settings.externalUrl || "" };
-      const saved = await submitSettings("/api/settings", payload);
-      if (!saved) return;
       if (resolving) {
-        const response = await postJson("/api/settings/legacy-https", { action: "tailscale", externalUrl: newUrl, revision: saved.form.revision });
-        onSnapshot(await response.json());
-        await load();
-        setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
+        await resolveWithAddress(payload, newUrl);
         return;
       }
+      const saved = await submitSettings("/api/settings", payload);
+      if (!saved) return;
       applyForm(saved.form);
       onSnapshot(saved.snapshot);
       setNotice({ message: "Settings saved. They apply when the viewer starts.", error: false });
@@ -266,6 +264,18 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     } finally {
       setBusy(false);
     }
+  }
+
+  // The form and the address in one request: nothing is saved unless the server can start with the
+  // result, and a refused or stale request changes nothing (Hammer S6b-2 2).
+  async function resolveWithAddress(payload: { revision: string; settings: PluginSettings }, address: string) {
+    const response = await postJson("/api/settings/legacy-https", { action: "tailscale", externalUrl: address, revision: payload.revision, settings: payload.settings });
+    const snapshot: PanelSnapshot = await response.json();
+    onSnapshot(snapshot);
+    await load();
+    const failed = snapshot.servers.find((entry) => entry.state === "error");
+    if (failed) showSettingsError(`Built-in HTTPS is off and the address is saved, but the server didn't start. ${failed.error}`);
+    else setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
   }
 
   function showSettingsError(message: string) {
@@ -322,8 +332,11 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     }
   }
 
+  // One decision for the status row and the form section: saved HTTPS, saved paths, or B1/B2.
+  const builtInHttpsShown = Boolean(form?.settings.httpsEnabled || form?.settings.httpsCertPath || form?.settings.httpsKeyPath || server.legacyHttps?.held || server.legacyHttps?.notice);
   const status = (
     <StandaloneServerStatus
+      showBuiltInHttps={form ? builtInHttpsShown : undefined}
       onLegacyHttps={form ? (action) => void legacyHttps(action) : undefined}
       server={server}
       autoStart={form?.settings.autoStart}
@@ -350,7 +363,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       {status}
       <SettingsForm
         standalone
-        showBuiltInHttps={Boolean(form.settings.httpsEnabled || form.settings.httpsCertPath || form.settings.httpsKeyPath || server.legacyHttps?.held || server.legacyHttps?.notice)}
+        showBuiltInHttps={builtInHttpsShown}
         httpsHeld={Boolean(server.legacyHttps?.held)}
         tailscaleSection={(
           <StandaloneTailscaleSection

@@ -41,7 +41,7 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, onCha
       <CopyCommandsBlock
         command={serveCommand(servePortOf(saved || value), port)}
         firstRun={!saved.trim()}
-        appStoreCli={null}
+        standalone
         onCopy={onCopy}
         onOpenGuide={() => window.open(REMOTE_ACCESS_GUIDE_URL, "_blank", "noopener")}
       />

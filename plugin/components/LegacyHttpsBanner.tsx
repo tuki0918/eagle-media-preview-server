@@ -23,4 +23,3 @@ export function LegacyHttpsBanner({ notice, disabled, onSetUpTailscale, onUseWit
     </div>
   );
 }
-

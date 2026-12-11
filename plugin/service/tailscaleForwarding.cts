@@ -359,7 +359,8 @@ async function consistentRead(api: LocalApi): Promise<ConsistentRead> {
   const second = await readIdentity(api);
   if ("reason" in second) return { ok: false, reason: second.reason };
   if (!sameIdentity(first, second)) return { ok: false, reason: "account_changed" };
-  return { ok: true, identity: first, parsed, etag };
+  // A certificate name missing from either status read blocks creating a mapping.
+  return { ok: true, identity: { ...second, httpsReady: first.httpsReady && second.httpsReady }, parsed, etag };
 }
 
 function lineStyle(code: LineCode): ForwardingLine["style"] {

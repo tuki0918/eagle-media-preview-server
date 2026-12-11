@@ -200,6 +200,14 @@ function tailscaleCommandLines(index: number, command: string | null): string[] 
   ];
 }
 
+/** A B1 or B2 resolution refused by the start check: the old settings stay as they are. */
+function legacyResolutionBlocked(block: { code: string; fix: string }) {
+  const reason = block.code === "remote_requires_password"
+    ? "Add a user with a password in Settings → Access, and turn on Password protection."
+    : block.fix;
+  return `Nothing was changed. ${reason}`;
+}
+
 function tildePath(path: string) {
   const home = homedir();
   return path === home || path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
@@ -698,6 +706,11 @@ async function runStandalone(argv: string[], {
           throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
         }
       }
+      // The form's other changes go with the resolution in one write (Hammer S6b-2 2): saved apart
+      // first, they would be checked against the built-in HTTPS being given up (an expired
+      // certificate refuses them), and a second request could fail after the first was saved.
+      const withForm = !dismiss && payload.settings !== undefined;
+      if (withForm && running.size) throw new PanelRequestError("Stop the viewer server before saving settings", 409);
       const { before, settings, result } = await settingsStore.update((current) => {
         if (!dismiss) {
           if (typeof payload.revision !== "string" || payload.revision !== panelSettingsRevision(current.settings)) {
@@ -705,13 +718,33 @@ async function runStandalone(argv: string[], {
           }
           const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps, legacyHttpsHold, resolution);
           if (refusal) throw new PanelRequestError(refusal, 409);
-          return { ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
+          const form = withForm ? settingsPatch(payload.settings, current.settings) : {};
+          return { ...form, ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
         }
         const notice = legacyHttpsNotice(current.settings.legacyHttps, legacyHttpsHold);
         return { legacyHttpsNoticeDismissed: notice || current.settings.legacyHttpsNoticeDismissed };
-      }, async (next) => resolveStandaloneConfig(overrides, next).catch((error: Error) => {
-        throw new SettingsValidationError(error.message, { cause: error });
-      }), dismiss ? { legacyHttpsHold } : { legacyHttpsHold, resolveLegacyHttps: true });
+      }, async (next) => {
+        const proposed: StandaloneConfig = await resolveStandaloneConfig(overrides, next).catch((error: Error) => {
+          throw new SettingsValidationError(error.message, { cause: error });
+        });
+        // The old mode is given up only for settings every server can start with (Hammer S6b-2 2):
+        // the same start check startServer runs, on the settings this resolution would write.
+        if (!dismiss) {
+          for (const server of proposed.servers) {
+            if (!server.libraries.length) continue;
+            const block = startBlock(planServer({
+              externalUrl: server.externalUrl,
+              host: server.host,
+              httpsEnabled: server.httpsEnabled,
+              hasUsers: resolveAuthUsers({ authUsers: proposed.common.authUsers }).length > 0,
+              legacyHttps: server.legacyHttps.value,
+              legacyHttpsHold,
+            }));
+            if (block) throw new PanelRequestError(legacyResolutionBlocked(block), 409, block.code);
+          }
+        }
+        return proposed;
+      }, dismiss ? { legacyHttpsHold } : { legacyHttpsHold, resolveLegacyHttps: true });
       if (dismiss) {
         config.common.legacyHttpsNoticeDismissed = settings.legacyHttpsNoticeDismissed;
         return snapshot();

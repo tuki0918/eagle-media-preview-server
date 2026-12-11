@@ -2,7 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { allTexts, checkCaption, copyPathHelp, d10For, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText } from "./remoteAccess";
+import { allTexts, checkCaption, copyPathHelp, d10For, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText, withCli } from "./remoteAccess";
 
 // S6 Shell rows (design §9): the words of §7.1, §7.3–§7.6 as the panel shows them.
 
@@ -71,7 +71,7 @@ test("the status line from detection (§6 step 1, §8.0)", () => {
   assert.equal(statusLine({ available: false, reason: "not_installed", commands: copyCommands(443, 1) } as any), "Tailscale isn't installed.");
   assert.equal(statusLine({ available: false, reason: "not_connected", commands: copyCommands(443, 1) } as any), "Sign in to Tailscale.");
   assert.equal(statusLine(null), "Tailscale can't be checked on this Mac.");
-  for (const reason of ["app_store", "not_allowlisted", "not_admin", "multiple_accounts", "unconfirmed", "not_macos"]) assert.match(unavailableText(reason as any), /Use the commands below/);
+  for (const reason of ["not_allowlisted", "not_admin", "multiple_accounts", "unconfirmed", "not_macos"]) assert.match(unavailableText(reason as any), /Use the commands below/);
 });
 
 test("§7.6 Endpoint and QR, row by row, and the check results", () => {
@@ -102,11 +102,18 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   // The panel's own command (no service loaded) is the service's, character for character.
   assert.equal(serveCommand(8443, 41600), commands.serve);
   assert.equal(serveCommand(443, 41532), copyCommands(443, 41532).serve);
-  const help = copyPathHelp(commands.serve, { appStoreCli: commands.appStoreCli });
+  const help = copyPathHelp(commands.serve);
   assert.equal(help.command, "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
   assert.doesNotMatch(help.command!, /--bg/);
   assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
-  assert.equal(help.appStore, "Use /Applications/Tailscale.app/Contents/MacOS/Tailscale in place of tailscale.");
+  // The App Store app (Jelly S6b-2 N1): the command itself uses the app's executable, quoted; no "in place of" line.
+  assert.equal(withCli(commands.serve!, commands.appStoreCli), '"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=8443 --set-path=/ http://127.0.0.1:41600');
+  assert.equal(withCli(commands.serve!, null), commands.serve);
+  assert.equal(unavailableText("app_store"), "Tailscale (App Store app) can't be changed from the plugin. Run the command below.");
+  assert.doesNotMatch(JSON.stringify(help), /in place of/);
+  // The standalone panel (Hammer S6b-2 1): run, paste and save, then start; the command doesn't need the server.
+  const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true, standalone: true });
+  assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints in HTTPS address, save, then start the server."]);
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
   // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
