@@ -279,7 +279,7 @@ test("copy path: the Tailscale row shows the setup command from the real ports, 
     assert.equal(p.doc.querySelector('[data-testid="setupCommand"]')?.textContent, "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41600");
     const block = p.doc.querySelector('[data-testid="copyCommands"]')!.textContent || "";
     assert.match(block, /Keep the Terminal window open while your devices connect\. To stop, press Control-C\./);
-    assert.match(block, /With the App Store app, use \/Applications\/Tailscale\.app\/Contents\/MacOS\/Tailscale in place of tailscale\./);
+    assert.match(block, /Use \/Applications\/Tailscale\.app\/Contents\/MacOS\/Tailscale in place of tailscale\./);
     // The unreadable-setup warning stays on the copy path (Hammer S6b 5).
     assert.match(p.doc.querySelector('[data-testid="forwardingLine"]')?.textContent || "", /Stopping the server doesn't turn off Tailscale forwarding\. Check with tailscale serve status --json\./);
     assert.doesNotMatch(block, /--bg|set-path=\/ off/);

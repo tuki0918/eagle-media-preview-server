@@ -106,7 +106,7 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   assert.equal(help.command, "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
   assert.doesNotMatch(help.command!, /--bg/);
   assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
-  assert.equal(help.appStore, "With the App Store app, use /Applications/Tailscale.app/Contents/MacOS/Tailscale in place of tailscale.");
+  assert.equal(help.appStore, "Use /Applications/Tailscale.app/Contents/MacOS/Tailscale in place of tailscale.");
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
   // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });

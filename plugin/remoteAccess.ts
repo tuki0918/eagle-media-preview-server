@@ -233,7 +233,7 @@ export function copyPathHelp(command: string | null, { windows = false, firstRun
     command,
     keepOpen: firstRun ? null : `Keep the ${windowName} open while your devices connect. To stop, press Control-C.`,
     paste: firstRun ? CONNECTION_HELP.pasteAddress : null,
-    appStore: appStoreCli && !windows ? `With the App Store app, use ${appStoreCli} in place of tailscale.` : null,
+    appStore: appStoreCli && !windows ? `Use ${appStoreCli} in place of tailscale.` : null,
   };
 }
 
