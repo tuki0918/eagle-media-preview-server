@@ -310,7 +310,14 @@ interface Identity { profileId: string; nodeId: string; dnsName: string; ips: un
 
 type ConsistentRead =
   | { ok: true; identity: Identity; parsed: ParsedServeConfig; etag: string | null }
-  | { ok: false; reason: CopyReason };
+  | { ok: false; reason: CopyReason; display?: CopyReason };
+
+/**
+ * A refusal: `reason` decides what a write's after-check reports (D10, decision 13), in the order
+ * approved in S6a. `display` is what the panel's status line says instead, when it differs: a Mac
+ * whose Tailscale isn't Running is "not connected" whatever its account list says (S6c 5).
+ */
+type Refusal = { reason: CopyReason; display?: CopyReason };
 
 function jsonBody(response: { status: number; body: Buffer }): unknown {
   if (response.status !== 200) throw new TailscaleAccessError("unconfirmed", "Tailscale answered with an error");
@@ -326,18 +333,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Identity: `profiles/`, `profiles/current`, `status` (§8.3 "Consistent read" steps 1 and 3). */
-async function readIdentity(api: LocalApi): Promise<Identity | { reason: CopyReason }> {
+async function readIdentity(api: LocalApi): Promise<Identity | Refusal> {
   const profiles = jsonBody(await api.request("profiles"));
   const current = jsonBody(await api.request("currentProfile"));
   const status = jsonBody(await api.request("status"));
   if (!Array.isArray(profiles) || !isRecord(current) || !isRecord(status)) return { reason: "unconfirmed" };
-  // Not connected first: a signed-out Mac has no profile, which isn't "more than one account" (S6c 5).
   const self = status.Self;
-  if (status.BackendState !== "Running" || !isRecord(self)) return { reason: "not_connected" };
-  if (profiles.length !== 1) return { reason: "multiple_accounts" };
+  const connected = status.BackendState === "Running" && isRecord(self);
+  // A signed-out Mac has no profile: shown as not connected, still refused as before (Hammer S6c 4).
+  const accounts: Refusal = connected ? { reason: "multiple_accounts" } : { reason: "multiple_accounts", display: "not_connected" };
+  if (profiles.length !== 1) return accounts;
   const only = profiles[0];
   const profileId = isRecord(only) && typeof only.ID === "string" ? only.ID : "";
-  if (!profileId || current.ID !== profileId) return { reason: "multiple_accounts" };
+  if (!profileId || current.ID !== profileId) return accounts;
+  if (!connected) return { reason: "not_connected" };
   if (typeof self.ID !== "string" || !self.ID || typeof self.DNSName !== "string" || !self.DNSName) return { reason: "not_connected" };
   const dnsName = normalizeDnsName(self.DNSName);
   const certDomains = Array.isArray(status.CertDomains) ? status.CertDomains.filter((entry): entry is string => typeof entry === "string").map(normalizeDnsName) : [];
@@ -351,14 +360,14 @@ function sameIdentity(a: Identity, b: Identity) {
 /** Identity, serve-config with its ETag, identity again; the read is discarded if they differ. */
 async function consistentRead(api: LocalApi): Promise<ConsistentRead> {
   const first = await readIdentity(api);
-  if ("reason" in first) return { ok: false, reason: first.reason };
+  if ("reason" in first) return { ok: false, ...first };
   const response = await api.request("getServeConfig");
   if (response.status !== 200) throw new TailscaleAccessError("unconfirmed", "Tailscale answered with an error");
   const header = response.headers.etag;
   const etag = typeof header === "string" && /^[0-9a-f]{64}$/.test(header) ? header : null;
   const parsed = parseServeConfig(response.body.toString("utf8"));
   const second = await readIdentity(api);
-  if ("reason" in second) return { ok: false, reason: second.reason };
+  if ("reason" in second) return { ok: false, ...second };
   if (!sameIdentity(first, second)) return { ok: false, reason: "account_changed" };
   // A certificate name missing from either status read blocks creating a mapping.
   return { ok: true, identity: { ...second, httpsReady: first.httpsReady && second.httpsReady }, parsed, etag };
@@ -468,7 +477,7 @@ function createTailscaleForwarding({
   }
 
   async function viewFrom(read: ConsistentRead, server: ServerState, build: AllowedBuild | null, override?: { externalUrl?: string }): Promise<View> {
-    if (!read.ok) return { available: false, reason: read.reason, commands: commandsFor(server) };
+    if (!read.ok) return { available: false, reason: read.display ?? read.reason, commands: commandsFor(server) };
     const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
     const permitted = permissions(address, scope);

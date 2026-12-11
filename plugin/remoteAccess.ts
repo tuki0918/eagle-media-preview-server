@@ -281,15 +281,33 @@ export function endpointState({ state, route, url, externalOrigin, blocked }: { 
 }
 
 /**
- * Check connection when Tailscale offers no check for the running server (S6c 6): why, and the next
- * step. Nothing is sent; the panel has only read Tailscale again.
+ * Check connection when Tailscale offers no check for the running server (S6c 6): why, and only a
+ * next step whose control is there (Hammer S6c 5). Nothing is sent; the panel has only read again.
  */
-export function checkNotOfferedText(view: View | null) {
+export function checkNotOfferedText(view: View | null, port: number) {
   if (!view || !view.available) return statusLine(view);
   if (!view.httpsReady) return HTTPS_OFF_LINE;
   if (!view.addressSet || !view.addressMatches) return "The HTTPS address doesn't name this Mac. Use this address in Settings, Tailscale.";
-  if (view.forwarding.code !== "on") return "Forwarding isn't on for this server. Turn on forwarding, then check.";
-  return checkCaption("not_offered");
+  const line = view.forwarding;
+  const has = (action: Offer["action"]) => line.offers.some((offer) => offer.action === action);
+  switch (line.code) {
+    case "off":
+    case "null_config":
+      return has("turn_on") ? "Forwarding isn't on for this server. Turn on forwarding, then check." : "Forwarding isn't on for this server.";
+    case "other_port":
+      return line.offers.length ? `Tailscale forwards this address to port ${line.targetPort}, not to this server's port ${port}. Use Change…, then check.` : `Tailscale forwards this address to port ${line.targetPort}, not to this server's port ${port}.`;
+    case "foreground":
+      return "This address is forwarded from a Terminal window, which the plugin can't check.";
+    case "on_listener":
+      return `Something else is listening on port ${line.targetPort}. Turn off forwarding, or stop that app.`;
+    case "funnel":
+    case "services":
+    case "unknown_keys":
+    case "other_settings":
+      return "Tailscale has other settings for this address, so the plugin can't check it. See Settings, Tailscale.";
+    default:
+      return checkCaption("not_offered");
+  }
 }
 
 /** §7.6: the result of Check connection. */

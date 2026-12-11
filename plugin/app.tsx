@@ -5,7 +5,7 @@ import { AccessLogPanel, accessLogSearchKeys, RECENT_EVENT_LIMIT } from "./compo
 import { CloseIcon } from "./components/Icons";
 import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
-import { shownForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
+import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
 import { CHECK_STOPPED, checkCaption, checkNotOfferedText, d10For, DIALOG_TITLE, dialogs, endpointState, lineOrigin, startBlockedMessage, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
@@ -240,13 +240,14 @@ function App() {
   const endpointOrigin = tailscaleView?.available && tailscaleView.addressSet ? tailscaleView.address.origin : null;
   const checkKey = `${serverState}|${tailscaleOn}`;
   const notConnected = Boolean(tailscaleView && !tailscaleView.available && tailscaleView.reason === "not_connected");
-  // Check connection is offered whenever Tailscale mode is on for this Mac's verified address, or
-  // Tailscale isn't connected yet (S6c 6). The copy path and a manual address naming another device
-  // keep Open in browser while running: the plugin can't check them (§8.2; Hammer S6b-2 5).
-  const checkShown = tailscaleOn && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected));
+  // Check connection whenever Tailscale mode is on and the server is stopped, on every path: the
+  // answer is local (S6c 6; Hammer S6c 2). Running, it is offered for this Mac's verified address or
+  // while Tailscale isn't connected; the copy path and a manual address naming another device keep
+  // Open in browser: the plugin can't check them (§8.2; Hammer S6b-2 5).
+  const checkShown = tailscaleOn && (serverState !== "running" || Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected));
   const tailscalePort = Number(savedSettings.port) || 41532;
   // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
-  const statusForwarding = switchAvailable ? shownForwardingLine(tailscaleView, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: false }) : null;
+  const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: !switchAvailable });
   const shownCheckNote = checkNote && checkNote.key === checkKey ? checkNote : null;
   const showBuiltInHttps = Boolean(savedSettings.httpsEnabled || String(savedSettings.httpsCertPath || "").trim() || String(savedSettings.httpsKeyPath || "").trim() || status.legacyHttps?.held || status.legacyHttps?.notice);
   const qrSrc = useMemo(() => {
@@ -379,15 +380,22 @@ function App() {
     return () => window.clearInterval(timer);
   }, [probeTarget]);
 
-  // Tailscale installed but not connected: read it again every 10 s, so the panel sees it connect (S6c 5).
+  // Connected or not connected: read Tailscale again every 10 s while the window is visible, so the
+  // status line follows a connect and a disconnect (S6c 5; Hammer S6c 3). Reads only.
+  const statusRefresh = Boolean(forwardingRef.current) && (Boolean(tailscaleView?.available) || notConnected);
   useEffect(() => {
-    if (!notConnected) return;
+    if (!statusRefresh) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== "visible" || tailscaleBusyRef.current) return;
-      void refreshTailscale();
+      const forwarding = forwardingRef.current;
+      if (document.visibilityState !== "visible" || !forwarding || tailscaleBusyRef.current || busyCountRef.current > 0) return;
+      // A newer view (an action's result, a check) set meanwhile wins over this read.
+      const before = tailscaleViewRef.current;
+      void forwarding.read().then((next) => {
+        if (tailscaleViewRef.current === before) setTailscaleView(next);
+      }).catch(() => {});
     }, TAILSCALE_PROBE_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [notConnected]);
+  }, [statusRefresh]);
 
   useEffect(() => {
     if (!checkNote || checkNote.isError) return;
@@ -1282,7 +1290,7 @@ function App() {
       view = await refreshTailscale();
       if (request !== checkRequestRef.current) return;
       if (!view?.available || !view.check) {
-        setCheckNote({ isError: true, text: checkNotOfferedText(view), key });
+        setCheckNote({ isError: true, text: checkNotOfferedText(view, tailscalePort), key });
         return;
       }
     }
@@ -1502,7 +1510,7 @@ function App() {
           forwarding={statusForwarding ? {
             text: statusForwarding.text,
             style: statusForwarding.style,
-            button: statusForwarding.buttons[0] ? { label: statusForwarding.buttons[0].label, disabled: formDisabled || tailscaleBusy, onClick: () => void forwardingButton(statusForwarding.buttons[0]) } : null,
+            button: statusForwarding.button ? { label: statusForwarding.button.label, disabled: formDisabled || tailscaleBusy, onClick: () => void forwardingButton(statusForwarding.button!) } : null,
           } : null}
           onAutoStartChange={(checked) => {
             updateSettings({ autoStart: checked });

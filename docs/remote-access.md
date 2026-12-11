@@ -35,7 +35,7 @@ Read the linked pages for the full terms. They can change.
 2. Make Tailscale forward to the server, with the switch or with the command below.
 3. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
-When the **HTTPS address** is empty, turning on Tailscale fills it in with this Mac's Tailscale address, such as `https://studio-mac.tail1234.ts.net`, saves it and says so. You can change it in the same field. If the saved address isn't this Mac's, the field offers **Use this address**.
+When the plugin can read Tailscale (the switch below is offered) and the **HTTPS address** is empty, turning on Tailscale fills it in with this Mac's Tailscale address, such as `https://studio-mac.tail1234.ts.net`, saves it and says so. You can change it in the same field. If the saved address isn't this Mac's, the field offers **Use this address**.
 
 ### With the switch
 
@@ -132,7 +132,7 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - If pages load but videos stall on one network only, try another network.
 - With the command: the Terminal window is still open.
 - The panel says "Something is listening on port <port>, and Tailscale is set to forward to it": turn forwarding off, or stop that app.
-- **Check connection** in **Server Status** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. It's there whenever Tailscale mode is on; while the server is stopped it says "The server is stopped. Start it, then check."
+- **Check connection** in **Server Status** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs with the command or with an address of another device, **Open in browser** is there instead.
 
 ## 7. Moving from built-in HTTPS
 

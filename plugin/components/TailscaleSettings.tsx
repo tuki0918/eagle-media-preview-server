@@ -23,6 +23,33 @@ export function shownForwardingLine(view: View | null, { port, endpointOrigin, t
   return forwardingLine(view, port, endpointOrigin);
 }
 
+/** "Also forwarded" lines as both places show them: with Tailscale mode off, only those with Turn off. */
+export function shownAlsoForwarded(view: View | null, { port, tailscaleOn, copyPath }: { port: number; tailscaleOn: boolean; copyPath: boolean }) {
+  const also = alsoForwardedLines(view, port);
+  return copyPath ? [] : tailscaleOn ? also : also.filter((entry) => entry.button);
+}
+
+/**
+ * Server Status's one forwarding line with its one action (S6c 2). Beyond the main line it says
+ * when a forwarding can outlive the server: another mapping still forwarded (Also forwarded), or
+ * Tailscale mode on where the plugin can't see Tailscale's settings (the copy path's warning).
+ * The commands are only in Settings, Tailscale, so the line says where they are (Hammer S6c 1, 5).
+ */
+export function statusForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean }): { text: string; style: LineText["style"]; button: ForwardingButton | null } | null {
+  if (copyPath) return tailscaleOn ? { text: forwardingLine(null, port).text, style: "normal", button: null } : null;
+  const main = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
+  const also = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
+  if (!main && !also.length) return null;
+  const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
+  const mainText = main ? main.text.replace("Use the commands below.", "Use the commands in Settings, Tailscale.") : null;
+  const text = [mainText, ...also.map((entry) => entry.text)].filter((part): part is string => Boolean(part)).map(sentence).join(" ");
+  return {
+    text: main && !also.length ? mainText! : text,
+    style: main?.style ?? "normal",
+    button: main?.buttons[0] ?? also.find((entry) => entry.button)?.button ?? null,
+  };
+}
+
 export interface AddressField {
   value: string;
   saved: string;
@@ -69,8 +96,7 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
   const status = statusLine(view);
   const notConnected = Boolean(view && !view.available && view.reason === "not_connected");
   const line = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
-  const also = alsoForwardedLines(view, port);
-  const shownAlso = copyPath ? [] : tailscaleOn ? also : also.filter((entry) => entry.button);
+  const shownAlso = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
   // From the service when it loaded; otherwise built here from the same ports (§7.4).
   const appStoreCli = view && !view.available && view.reason === "app_store" ? view.commands.appStoreCli : null;
   const serve = view ? view.commands.serve : serveCommand(servePort, port);

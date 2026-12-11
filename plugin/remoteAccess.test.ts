@@ -2,7 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { allTexts, checkCaption, copyPathHelp, d10For, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText, withCli } from "./remoteAccess";
+import { allTexts, checkCaption, checkNotOfferedText, copyPathHelp, d10For, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLine, alsoForwardedLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText, withCli } from "./remoteAccess";
 
 // S6 Shell rows (design §9): the words of §7.1, §7.3–§7.6 as the panel shows them.
 
@@ -191,5 +191,16 @@ test("no keyboard hints and no middle-dot separators in any text the panel shows
   for (const text of allTexts()) {
     assert.doesNotMatch(text, /⌘|Ctrl\+|Cmd\+/, text);
     assert.doesNotMatch(text, /[·•・]/, text);
+  }
+});
+
+test("Hammer S6c 5: Check connection without an offer names only a next step that exists", () => {
+  assert.equal(checkNotOfferedText(view("off", { offers: [offer("turn_on")] }) as any, 41532), "Forwarding isn't on for this server. Turn on forwarding, then check.");
+  assert.equal(checkNotOfferedText(view("off") as any, 41532), "Forwarding isn't on for this server.");
+  assert.equal(checkNotOfferedText(view("foreground", { targetPort: null }) as any, 41532), "This address is forwarded from a Terminal window, which the plugin can't check.");
+  assert.equal(checkNotOfferedText(view("other_port", { targetPort: 3000 }) as any, 41532), "Tailscale forwards this address to port 3000, not to this server's port 41532.");
+  assert.match(checkNotOfferedText(view("funnel") as any, 41532), /See Settings, Tailscale\.$/);
+  for (const code of ["off", "foreground", "other_port", "funnel", "services", "unknown_keys", "other_settings", "on_listener"]) {
+    assert.doesNotMatch(checkNotOfferedText(view(code) as any, 41532), /below/);
   }
 });

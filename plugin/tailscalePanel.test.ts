@@ -1005,7 +1005,9 @@ test("S6c 3: on the copy path the HTTPS address stays editable while the server 
     const input = () => p.doc.querySelector<HTMLInputElement>('[aria-label="HTTPS address"]')!;
     await waitFor(() => input().disabled === false);
     assert.equal(p.doc.querySelector<HTMLInputElement>('[aria-label="Port"]')!.disabled, true, "the rest of the form stays locked");
-    assert.equal(statusSection(p).querySelector('[data-testid="statusForwarding"]'), null, "no forwarding line in Server Status on the copy path");
+    // The copy path's warning, with no button (Hammer S6c 1).
+    assert.match(statusLineText(p), /Stopping the server doesn't turn off Tailscale forwarding\./);
+    assert.equal(statusSection(p).querySelectorAll('[data-testid="statusForwarding"] button').length, 0);
     setInput(p, '[aria-label="HTTPS address"]', `${ORIGIN}:8443`);
     await waitFor(() => Boolean(p.button("Save address")));
     p.button("Save address")!.click();
@@ -1046,24 +1048,34 @@ test("S6c 4: turning Tailscale on with the address empty fills in this Mac's add
   }
 });
 
-test("S6c 5: installed but not connected: the status line says so with the next step, turning Tailscale on saves nothing, and the 10 s refresh shows the connection", async () => {
-  const forwarding = fakeForwarding({ available: false, reason: "not_connected", commands: copyCommands(443, 41532) });
+test("S6c 5, Hammer S6c 3: the 10 s status refresh shows a disconnect and a connect; while not connected the switch saves nothing", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [] }));
+  let reads = 0;
+  const read = forwarding.read;
+  forwarding.read = async (override?: Json) => { if (!override) reads += 1; return read(override); };
   const p = await panel({ status: stoppedLocal(), forwarding });
   try {
     // The refresh runs only while the window is visible; JSDOM reports it hidden by default.
     Object.defineProperty(p.doc, "visibilityState", { value: "visible", configurable: true });
     const status = () => p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent;
-    await waitFor(() => status() === "Tailscale is installed but not connected. Open Tailscale and connect.");
+    await waitFor(() => status() === "Tailscale connected, this Mac is studio-mac.");
+    // Connected, then the Mac disconnects: shown within about 10 s, by reading again.
+    const before = reads;
+    forwarding.current = { available: false, reason: "not_connected", commands: copyCommands(443, 41532) };
+    await waitFor(() => status() === "Tailscale is installed but not connected. Open Tailscale and connect.", { timeoutMs: 12000 });
+    assert.ok(reads > before, "the status was read again");
     p.toggle("Tailscale").click();
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(p.calls.filter(([call]) => call === "save").length, 0);
     assert.equal(p.doc.querySelector('[data-testid="setupCommand"]'), null, "no command: the next step is to connect");
+    // And it connects again.
     forwarding.current = view("off", { targetPort: null, addressSet: false, offers: [] });
     await waitFor(() => status() === "Tailscale connected, this Mac is studio-mac.", { timeoutMs: 12000 });
+    assert.equal(forwarding.acts.length, 0);
   } finally {
     p.close();
   }
-}, 20000);
+}, 35000);
 
 test("S6c 6: Check connection whenever Tailscale mode is on; stopped, it answers without sending or reading anything; running with forwarding off, it says to turn it on", async () => {
   const check = { bound: { profileId: "p", nodeId: "n", host: DNS, servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: ORIGIN } };
@@ -1091,5 +1103,106 @@ test("S6c 6: Check connection whenever Tailscale mode is on; stopped, it answers
     assert.equal(off.acts.length, 0);
   } finally {
     q.close();
+  }
+});
+
+// ---- S6c code review round 1 (code-review-s6c-1.md) ----
+
+const collapse = async (p: Awaited<ReturnType<typeof panel>>) => {
+  p.doc.querySelector<HTMLButtonElement>("#settingsToggleButton")!.click();
+  await waitFor(() => p.doc.querySelector("#settingsPanel")?.hasAttribute("hidden") === true);
+};
+const statusLineText = (p: Awaited<ReturnType<typeof panel>>) => statusSection(p).querySelector('[data-testid="statusForwarding"]')?.textContent || "";
+
+test("Hammer S6c 1: Server Status says when forwarding can outlive the server: the copy path's warning, and a mapping still forwarded at another address", async () => {
+  const unreadable = { available: false, reason: "app_store", commands: copyCommands(443, 41532) };
+  const p = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(unreadable) });
+  try {
+    await collapse(p);
+    await waitFor(() => statusLineText(p).includes("Stopping the server doesn't turn off Tailscale forwarding."));
+    assert.equal(statusSection(p).querySelectorAll('[data-testid="statusForwarding"] button').length, 0);
+  } finally {
+    p.close();
+  }
+  // The address moved to :8443 with Keep in D15: the old mapping on 443 is still forwarded.
+  const oldOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const moved = { ...view("off", { targetPort: null, offers: [offer("turn_on", { bound: { servePort: 8443 } })] }), address: { host: DNS, servePort: 8443, origin: `${ORIGIN}:8443` }, forwarding: { code: "off", style: "normal", servePort: 8443, targetPort: null, listener: null, offers: [offer("turn_on", { bound: { servePort: 8443 } })] }, alsoForwarded: [{ servePort: 443, origin: ORIGIN, offer: oldOff }] };
+  const forwarding = fakeForwarding(moved);
+  const q = await panel({ status: stoppedTailscale({ externalUrl: `${ORIGIN}:8443` }), forwarding, answers: ["Turn on"] });
+  try {
+    await collapse(q);
+    await waitFor(() => statusLineText(q).includes(`Also forwarded: ${ORIGIN} to port 41532.`));
+    assert.match(statusLineText(q), /^Forwarding: off\. Also forwarded:/);
+    assert.equal(statusSection(q).querySelectorAll('[data-testid="statusForwarding"] button').length, 1, "one action");
+  } finally {
+    q.close();
+  }
+  // Tailscale mode off: the old mapping alone, with its Turn off, which acts once.
+  const off = fakeForwarding({ ...moved, alsoForwarded: [{ servePort: 443, origin: ORIGIN, offer: oldOff }] }, { act: async () => ({ kind: "done", view: { ...moved, alsoForwarded: [] } }) });
+  const r = await panel({ status: stoppedLocal(), forwarding: off });
+  try {
+    await collapse(r);
+    await waitFor(() => statusLineText(r).startsWith(`Also forwarded: ${ORIGIN} to port 41532.`));
+    buttonIn(statusSection(r), "Turn off forwarding")!.click();
+    await waitFor(() => off.acts.length === 1);
+    assert.deepEqual(off.acts[0], oldOff);
+  } finally {
+    r.close();
+  }
+});
+
+test("Hammer S6c 2: stopped in Tailscale mode, Check connection is there on the copy path and with a manual address, and answers locally; running keeps Open in browser", async () => {
+  const other = "https://other-mac.tail1234.ts.net";
+  const manual = { ...view("off", { targetPort: null, offers: [] }), address: { host: "other-mac.tail1234.ts.net", servePort: 443, origin: other }, addressMatches: false };
+  for (const [name, current, extra] of [
+    ["copy path", { available: false, reason: "app_store", commands: copyCommands(443, 41532) }, {}],
+    ["manual address", manual, { externalUrl: other }],
+    ["no service", null, {}],
+  ] as const) {
+    const forwarding = current ? fakeForwarding(current as Json) : null;
+    let calls = 0;
+    if (forwarding) {
+      const read = forwarding.read;
+      forwarding.read = async (override?: Json) => { calls += 1; return read(override); };
+      forwarding.checkConnection = async () => { calls += 1000; return { outcome: "ok", view: forwarding.current }; };
+    }
+    const p = await panel({ status: stoppedTailscale(extra), forwarding });
+    try {
+      await waitFor(() => Boolean(p.button("Check connection")), { timeoutMs: 3000 });
+      const before = calls;
+      p.button("Check connection")!.click();
+      await waitFor(() => p.doc.querySelector('[data-testid="checkResult"]')?.textContent === "The server is stopped. Start it, then check.");
+      assert.equal(calls, before, `${name}: nothing sent or read`);
+      assert.equal(p.button("Open in browser"), undefined);
+    } finally {
+      p.close();
+    }
+    const q = await panel({ status: { ...stoppedTailscale(extra), state: "running", ...(extra.externalUrl ? { url: extra.externalUrl } : {}) }, forwarding: current ? fakeForwarding(current as Json) : null });
+    try {
+      await waitFor(() => Boolean(q.button("Open in browser")), { timeoutMs: 3000 });
+      assert.equal(q.button("Check connection"), undefined, `${name}: running keeps Open in browser`);
+    } finally {
+      q.close();
+    }
+  }
+});
+
+test("Hammer S6c 5: messages point only to controls that are there: a Terminal forwarding's check result, and Funnel's commands in Settings, Tailscale", async () => {
+  const fg = await panel({ status: { ...stoppedTailscale(), state: "running" }, forwarding: fakeForwarding(view("foreground", { targetPort: null })) });
+  try {
+    await waitFor(() => Boolean(fg.button("Check connection")));
+    fg.button("Check connection")!.click();
+    await waitFor(() => fg.doc.querySelector('[data-testid="checkResult"]')?.textContent === "This address is forwarded from a Terminal window, which the plugin can't check.");
+    assert.equal(fg.button("Turn on forwarding"), undefined);
+  } finally {
+    fg.close();
+  }
+  const funnel = await panel({ status: stoppedTailscale(), forwarding: fakeForwarding(view("funnel", { targetPort: null })) });
+  try {
+    await collapse(funnel);
+    await waitFor(() => statusLineText(funnel) === "Port 443 has Funnel settings in Tailscale. Use the commands in Settings, Tailscale.");
+    assert.doesNotMatch(statusLineText(funnel), /below/);
+  } finally {
+    funnel.close();
   }
 });

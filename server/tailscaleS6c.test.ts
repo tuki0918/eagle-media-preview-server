@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { profile } from "./fixtures/fakeTailscale";
-import { harness } from "./fixtures/tailscaleHarness";
+import { harness, offerFor } from "./fixtures/tailscaleHarness";
 
 // S6c 5: Tailscale installed but not connected says so, whatever the account list looks like.
 
@@ -18,7 +18,7 @@ test("S6c 5: a signed-out Mac (no profile, BackendState NeedsLogin) is not_conne
   assert.equal(signedOut.available, false);
   assert.equal(signedOut.reason, "not_connected");
   assert.ok(signedOut.commands.serve);
-  // Two accounts while Stopped: the next step is still to connect.
+  // Two accounts while Stopped: the status line still says to connect.
   h.api.profiles.push(...profiles, profile("b", {}));
   h.api.status.BackendState = "Stopped";
   assert.equal((await h.forwarding.read()).reason, "not_connected");
@@ -26,4 +26,22 @@ test("S6c 5: a signed-out Mac (no profile, BackendState NeedsLogin) is not_conne
   h.api.status.BackendState = "Running";
   assert.equal((await h.forwarding.read()).available, true);
   assert.equal(h.api.posts().length, 0, "reading never writes");
+});
+
+test("Hammer S6c 4: an accepted Turn on followed by an account switch to B with Tailscale Stopped is still account_changed (the D10 per-account warning)", async () => {
+  const h = await harness(cleanups, { profiles: [profile("a", {})] });
+  const offer = offerFor(await h.forwarding.read(), "turn_on");
+  let switched = false;
+  h.api.before = (request) => {
+    // The readback after the accepted POST: account B appears, is current, and Tailscale is Stopped.
+    if (!switched && h.api.posts().length === 1 && request.method === "GET") {
+      switched = true;
+      h.api.profiles.push(profile("b", {}));
+      h.api.current = "b";
+      h.api.status.BackendState = "Stopped";
+    }
+  };
+  const result = await h.forwarding.act(offer);
+  assert.equal(h.api.posts().length, 1);
+  assert.equal(result.kind, "account_changed");
 });
