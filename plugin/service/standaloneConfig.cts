@@ -245,7 +245,7 @@ function storedExternalUrl(value: unknown) {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-// Design §4.1 and §4.9: one Tailscale address per server, and one port per host name within one
+// One Tailscale address per server, and one port per host name within one
 // configuration (settings.json and its standalone.json). Cookies don't tell ports apart, so two
 // servers on one name with different ports would sign each other out. An invalid address is left
 // to the start check, which refuses only that server.

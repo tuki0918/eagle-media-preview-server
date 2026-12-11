@@ -19,7 +19,7 @@ const { runStandalone } = require(`${GENERATED}/standalone.cjs`);
 
 const EXTERNAL_HOST = "viewer.emps-test.ts.net";
 const EXTERNAL_ORIGIN = `https://${EXTERNAL_HOST}`;
-// A manual address that isn't a Tailscale name: only there does the saved switch decide (S6e).
+// A manual address that isn't a Tailscale name: only there does the saved switch decide.
 const MANUAL_HOST = "viewer.example.test";
 const MANUAL_ORIGIN = `https://${MANUAL_HOST}`;
 const PASSWORD = "correct horse";
@@ -199,7 +199,7 @@ test("local route: X-Forwarded-For is never read, with or without the Tailscale 
     const { entries, port, viewer } = await startViewer({ trustForwardedFor: true, externalUrl });
     const local = { host: "127.0.0.1", port };
     const host = `Host: 127.0.0.1:${port}`;
-    // A proxied request isn't served on the local route at all (design §4.2).
+    // A proxied request isn't served on the local route at all.
     assert.equal((await raw(local, "GET /api/auth/status HTTP/1.1", [host, "X-Forwarded-For: 203.0.113.7"])).status, 421, externalUrl);
     viewer.setBlockedAddresses([{ address: "203.0.113.7" }]);
     const login = await raw(local, "POST /api/auth/login HTTP/1.1", [host, `Origin: http://127.0.0.1:${port}`], JSON.stringify({ username: "nobody", password: "wrong" }));
@@ -209,7 +209,7 @@ test("local route: X-Forwarded-For is never read, with or without the Tailscale 
 });
 
 test.skipIf(!lan)("LAN route: X-Forwarded-For is never read; the device's own address is used", async () => {
-  // Same network and the Tailscale address are exclusive (design §4.8), so the switch is on alone.
+  // Same network and the Tailscale address are exclusive, so the switch is on alone.
   const { entries, port, viewer } = await startViewer({ trustForwardedFor: true, externalUrl: "", host: "0.0.0.0" });
   const address = { host: lan, port };
   const host = `Host: ${lan}:${port}`;
@@ -444,7 +444,7 @@ test("recordOnce: an entry past the log's age doesn't hold back a new one", asyn
   assert.ok(log.recordOnce(notice));
 });
 
-// The panel answers on its own port, on this computer only; a proxy never reaches it (design §4.10).
+// The panel answers on its own port, on this computer only; a proxy never reaches it.
 test("panel: a proxied request is refused even with the right Host, Origin and token", async () => {
   const assets = await tempDir();
   await writeFile(join(assets, "index.html"), "<title>Panel</title>");

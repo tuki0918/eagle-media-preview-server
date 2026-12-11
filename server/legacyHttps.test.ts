@@ -256,7 +256,7 @@ test("held: Close hides the notice and resolves nothing; the previous release's 
   assert.equal(status.startBlock.code, "legacy_https_unresolved");
 });
 
-test("held: resolve to Tailscale or to plain HTTP (D6) starts the server, signs everyone out, and leaves the certificates alone (plugin)", async () => {
+test("held: resolve to Tailscale or to plain HTTP starts the server, signs everyone out, and leaves the certificates alone (plugin)", async () => {
   for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
     const dir = await tempDir();
     const { certPath, keyPath, untouched } = await certificates(dir);
@@ -440,7 +440,7 @@ async function managementPath(kind: "plugin" | "panel", dir: string, settings: R
 
 const PATHS = ["plugin", "panel"] as const;
 
-test("finding 1: a resolution writes false and reads off, also for a stored null, 0, \"\" or \"false\"", async () => {
+test("a resolution writes false and reads off, also for a stored null, 0, \"\" or \"false\"", async () => {
   for (const kind of PATHS) {
     for (const httpsEnabled of [null, 0, "", "false"]) {
       for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
@@ -458,7 +458,7 @@ test("finding 1: a resolution writes false and reads off, also for a stored null
   }
 });
 
-test("finding 2: a stale, repeated or unconfirmed resolution writes nothing, keeps the epoch and starts nothing", async () => {
+test("a stale, repeated or unconfirmed resolution writes nothing, keeps the epoch and starts nothing", async () => {
   const other = "https://other.tail1234.ts.net";
   for (const kind of PATHS) {
     const dir = await tempDir();
@@ -492,7 +492,7 @@ test("finding 2: a stale, repeated or unconfirmed resolution writes nothing, kee
   }
 });
 
-test("finding 3: D6 clears a saved Tailscale address and keeps where the server listens", async () => {
+test("D6 clears a saved Tailscale address and keeps where the server listens", async () => {
   for (const kind of PATHS) {
     for (const host of ["127.0.0.1", "0.0.0.0"]) {
       const label = `${kind} ${host}`;
@@ -512,7 +512,7 @@ test("finding 3: D6 clears a saved Tailscale address and keeps where the server 
   }
 });
 
-test("finding 4: a held save keeps certificate fields the file doesn't have out of it", async () => {
+test("a held save keeps certificate fields the file doesn't have out of it", async () => {
   for (const kind of PATHS) {
     const dir = await tempDir();
     const path = await managementPath(kind, dir, { port: await freePort(), httpsEnabled: true });
@@ -525,9 +525,9 @@ test("finding 4: a held save keeps certificate fields the file doesn't have out 
   }
 });
 
-// Review round 2 (code-review-s5-2.md).
+// Review round 2.
 
-test("round 2 finding 1: a panel resolution checks the forwarded-address switch like start-up, reload and save do", async () => {
+test("a panel resolution checks the forwarded-address switch like start-up, reload and save do", async () => {
   const ignored = async (panel: Awaited<ReturnType<typeof standalonePanel>>) =>
     ((await panel.get("/api/activity?type=system")).recent as { event: string }[]).filter((entry) => entry.event === "forwarded_for_ignored").length;
   for (const host of ["127.0.0.1", "0.0.0.0"]) {

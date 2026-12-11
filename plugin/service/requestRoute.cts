@@ -74,7 +74,7 @@ function admitBeforeExpectations(server: Server, { admit, expectationFailed }: {
 }
 
 /**
- * The device behind the Tailscale proxy (design §4.7): only for the external route, and only when
+ * The device behind the Tailscale proxy: only for the external route, and only when
  * the admin turned the switch on. Serve and the verified Caddy recipe replace X-Forwarded-For with
  * the one address they saw, so exactly one line holding exactly one IP is believed. Anything else
  * (no line, two lines, a list, a port, brackets, a zone or garbage) is not what those proxies send,

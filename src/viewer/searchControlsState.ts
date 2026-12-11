@@ -7,7 +7,7 @@ export interface SearchControlsState {
   canUpload?: boolean;
   /** The server's limit per file, known once connected. */
   uploadMaxBytes?: number;
-  /** Opened through the Tailscale address: the upload screen says Wi-Fi is best (design §4.11). */
+  /** Opened through the Tailscale address: the upload screen says Wi-Fi is best. */
   uploadViaTailscale?: boolean;
   /** File extensions present in the current library; empty until loaded. */
   availableExts?: readonly string[];

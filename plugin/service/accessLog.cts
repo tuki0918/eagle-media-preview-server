@@ -473,7 +473,7 @@ function accessLogCsv(entries: AccessLogEntry[]) {
   return `${columns.join(",")}\n${rows.join("\n")}${rows.length ? "\n" : ""}`;
 }
 
-/** The upgrade notice of design §4.7, shown once in Activity. */
+/** The upgrade notice shown once in Activity. */
 const FORWARDED_FOR_IGNORED = "forwarded_for_ignored";
 
 module.exports = {

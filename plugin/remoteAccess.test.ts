@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { actFailureText, allTexts, checkFailureText, COPY_PATH_FORWARDING_LINE, copyPathHelp, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText, withCli } from "./remoteAccess";
 
-// S6 Shell rows (design §9): the words of §7.1, §7.3–§7.6 as the panel shows them.
+// S6 Shell rows: the words of §7.1, §7.3–§7.6 as the panel shows them.
 
 const require = createRequire(import.meta.url);
 const { copyCommands } = require(resolve("dist/.generated/plugin-service/tailscaleForwarding.cjs"));
@@ -28,7 +28,7 @@ function view(code: string, { targetPort = 41532 as number | null, offers = [] a
   } as any;
 }
 
-test("S6e: the tab's lines for the forwarding states the switch doesn't show, each with a link only where the state needs one", () => {
+test("the tab's lines for the forwarding states the switch doesn't show, each with a link only where the state needs one", () => {
   const origin = `https://${DNS}`;
   type Row = [string, Parameters<typeof view>[1], boolean, string | null, string, string | null];
   const rows: Row[] = [
@@ -97,14 +97,14 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
     [{ state: "running", route: "lan", url: "http://192.168.1.20:41532", externalOrigin: "", blocked: null }, { value: "http://192.168.1.20:41532", muted: false, routeLine: "Public network, not encrypted", caption: "Open on a device on this Wi-Fi.", blocked: false }],
   ];
   for (const [input, expected] of rows) assert.deepEqual(endpointState(input), expected, JSON.stringify(input));
-  // S6e: the automatic check shows only a failure.
+  // The automatic check shows only a failure.
   assert.equal(checkFailureText("ok"), null);
   assert.equal(checkFailureText("not_offered"), null);
   assert.equal(checkFailureText("no_answer"), "Connection check failed: no answer at this address. Check that Tailscale is running on this Mac.");
   assert.equal(checkFailureText("certificate"), "Connection check failed: the address's certificate isn't ready yet. Restart the server in a minute to check again.");
   assert.equal(checkFailureText("another_server"), "Connection check failed: another server answered at this address.");
   assert.equal(checkFailureText("address_mismatch"), "Connection check failed: the server answered for another address. Restart the server.");
-  // S6c 1: an invalid address is fixed in the Tailscale tab.
+  // An invalid address is fixed in the Tailscale tab.
   assert.deepEqual(startBlockedMessage("remote_url_invalid", "").action, { label: "Open Tailscale settings", kind: "tailscale" });
   // Hammer S6b 11: an invalid address shows the §7.3 detail with the refusal.
   assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
@@ -121,16 +121,16 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   assert.equal(help.command, "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
   assert.doesNotMatch(help.command!, /--bg/);
   assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
-  // The App Store app (Jelly S6b-2 N1): the command itself uses the app's executable, quoted; no "in place of" line.
+  // The App Store app: the command itself uses the app's executable, quoted; no "in place of" line.
   assert.equal(withCli(commands.serve!, commands.appStoreCli), '"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=8443 --set-path=/ http://127.0.0.1:41600');
   assert.equal(withCli(commands.serve!, null), commands.serve);
   assert.equal(unavailableText("app_store"), "Tailscale (App Store app) can't be changed from the plugin. Run the command below.");
   assert.doesNotMatch(JSON.stringify(help), /in place of/);
-  // The standalone panel (Hammer S6b-2 1): run, paste and save, then start; the command doesn't need the server.
+  // The standalone panel: run, paste and save, then start; the command doesn't need the server.
   const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true, standalone: true });
   assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints above, save, then start the server."]);
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
-  // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in General.
+  // First run: start, run, then paste the printed address in General.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
   assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, then click Save address."]);
   // No off command on this path; the hand-made --bg off command is never part of the help.
@@ -151,7 +151,7 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
   expect(dialogs.d2("tailscale"), "D2", "question", "Turn off Tailscale?", ["Turn off and continue", "Cancel"]);
   expect(dialogs.d4(), "D4", "warning", "Devices on this Wi-Fi connect without encryption.", ["Cancel", "Turn on"]);
   expect(dialogs.d6(), "D6", "warning", "Use this server without encryption?", ["Cancel", "Use without encryption"]);
-  // S6e: the switch's own dialogs.
+  // The switch's own dialogs.
   expect(dialogs.d7(origin), "D7", "question", "Turn on Tailscale?", ["Cancel", "Turn on"]);
   assert.equal(dialogs.d7(origin).detail, `Tailscale will forward ${origin} to this server. The forwarding stays on when the server stops, until you turn Tailscale off here.`);
   expect(dialogs.d12(origin), "D12", "question", "Turn off Tailscale?", ["Cancel", "Turn off"]);
@@ -166,7 +166,7 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
   assert.equal(DIALOG_TITLE, "Media Preview Server");
 });
 
-test("S6e: one line by the result of a write, none when it was done", () => {
+test("one line by the result of a write, none when it was done", () => {
   const v = view("off");
   const line = (kind: string, extra: Record<string, unknown> = {}) => actFailureText({ kind, view: v, ...extra } as any, 41532);
   assert.equal(line("done"), null);

@@ -29,7 +29,7 @@ interface ServerManager {
   status(): Promise<PluginStatus>;
   stop(): Promise<PluginStatus>;
   unblockAddress?(address: string): Promise<PluginStatus>;
-  /** The Tailscale switch's queue (design §8.3); its presence enables the switch path. */
+  /** The Tailscale switch's queue; its presence enables the switch path. */
   whileSettled?(task: unknown): Promise<unknown>;
   beginConnectionCheck?(target: { origin: string; port: number }): unknown;
   resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
@@ -38,7 +38,7 @@ interface ServerManager {
   describeAddress?(value: string): { origin: string; tailscaleName: boolean; servePort: number | null };
 }
 
-/** The Tailscale forwarding line's service (design §8.1–§8.3); only on the plugin's switch path. */
+/** The Tailscale forwarding line's service; only on the plugin's switch path. */
 interface TailscaleForwarding {
   read(override?: { externalUrl?: string }): Promise<View>;
   act(offer: Offer): Promise<ActResult>;
@@ -96,7 +96,7 @@ declare global {
 }
 
 type BusyAction = "restarting" | "starting" | "stopping";
-/** What turning Tailscale on confirmed: the switch writes only for this (review s6e-1 finding 1). `state` is null when no write was confirmed. */
+/** What turning Tailscale on confirmed: the switch writes only for this. `state` is null when no write was confirmed. */
 type SwitchTarget = { profileId: string; nodeId: string; host: string; servePort: number; viewerPort: number; state: "off" | "null_config" | null };
 
 const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "Starting", stopping: "Stopping" });
@@ -104,22 +104,22 @@ const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before e
 const SETTINGS_CHANGED_MESSAGE = "Settings were changed in another window. The saved settings are shown now; make your change again.";
 const STALE_DIALOG_MESSAGE = "The settings were reloaded while the dialog was open, so nothing was changed. Try again on the settings shown now.";
 const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window, and reading them again failed. Reload the settings before saving.";
-// The display probe on the forwarding's port while the panel is open (design §7.1).
+// The display probe on the forwarding's port while the panel is open.
 const TAILSCALE_PROBE_REFRESH_MS = 10000;
 const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
 const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
-// Tailscale turned off while it couldn't be read (S6e): the forwarding shows once it can be read.
+// Tailscale turned off while it couldn't be read: the forwarding shows once it can be read.
 const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
-// The switch's write failed, and its address couldn't be taken back: the settings as reloaded (S6e fix 3).
+// The switch's write failed, and its address couldn't be taken back: the settings as reloaded.
 const addressAfterRefusal = (address: string) => address
   ? `The settings changed meanwhile, so ${address} stays saved.`
   : "The settings changed meanwhile, and no address is saved now.";
 const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. Settings, Tailscale shows it now.";
 // Nothing at all on P: the only read after a removal that shows it gone.
 const FORWARDING_ABSENT_CODES = new Set(["off", "null_config"]);
-// Lines where the configured address doesn't reach this server (Jelly S6b 2).
+// Lines where the configured address doesn't reach this server.
 const FORWARDING_MISSING_CODES = new Set(["off", "null_config", "other_port"]);
-// Port P taken in Serve: what a Turn on that found it used says (§7.5).
+// Port P taken in Serve: what a Turn on that found it used says.
 const PORT_TAKEN_CODES = new Set(["other_settings", "foreground", "funnel", "services", "unknown_keys", "other_port"]);
 // Only the connected-device count is live; the detailed view reloads on demand or with Auto refresh.
 const CONNECTED_COUNT_REFRESH_MS = 3000;
@@ -145,23 +145,23 @@ function App() {
   tailscaleViewRef.current = tailscaleView;
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const tailscaleBusyRef = useRef(false);
-  // The tab's one failure line (S6e): why the last switch or link click didn't do what it asked, or
+  // The tab's one failure line: why the last switch or link click didn't do what it asked, or
   // the automatic check's failure, for the state it was made in (`key`). It stays until the next
-  // action or until that state changes (Hammer S6b 11, Jelly 4).
+  // action or until that state changes.
   const [checkNote, setCheckNote] = useState<{ text: string; key: string } | null>(null);
   const checkRequestRef = useRef(0);
   // The request a check has run for: one check per action and per start, whoever asks for it and
   // whether or not the first one is still running (the switch's check and the start check after its
   // render would otherwise both run).
   const checkedRequestRef = useRef(-1);
-  // The switch's own flow (S6e): it shows off until the forwarding is created, and takes no click.
+  // The switch's own flow: it shows off until the forwarding is created, and takes no click.
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
-  // The switch's transition (save, write, rollback) holds the whole panel too (review s6e-3 finding 1).
+  // The switch's transition (save, write, rollback) holds the whole panel too.
   const busy = busyCount > 0 || switching;
-  // The copy path before an address is saved: the command is shown in Settings, Tailscale (§6 step 3).
+  // The copy path before an address is saved: the command is shown in Settings, Tailscale.
   const [copySetup, setCopySetup] = useState(false);
-  // The address Tailscale mode filled in from this Mac's name, for the one line that says so (S6c 4).
+  // The address Tailscale mode filled in from this Mac's name, for the one line that says so.
   const [reloadFailed, setReloadFailed] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; message: string } | null>(null);
   const [message, setMessageState] = useState("");
@@ -229,27 +229,26 @@ function App() {
   // The removed built-in HTTPS, as stored: on means the server is held until resolved.
   const httpsEnabled = Boolean(settings.httpsEnabled);
   const publicNetwork = (settings.host || "127.0.0.1") === "0.0.0.0";
-  // Tailscale mode is a saved HTTPS address (design §4.1): the saved one, not the field being edited.
+  // Tailscale mode is a saved HTTPS address: the saved one, not the field being edited.
   const savedSettings = formBaseRef.current ?? settings;
   const savedExternalUrl = String(savedSettings.externalUrl || "").trim();
   const tailscaleOn = savedExternalUrl !== "";
   const switchAvailable = Boolean(forwardingRef.current && tailscaleView?.available);
-  // S6d 3: this Mac reads its name from Tailscale (the service says when it can't by design: the copy
+  // This Mac reads its name from Tailscale (the service says when it can't by design: the copy
   // path): no HTTPS address field, and a reason with the next step when the name can't be used now.
   const verifiedPath = Boolean(forwardingRef.current && tailscaleView && (tailscaleView.available || tailscaleView.verified));
   // A saved address for another name (a reverse proxy) keeps its field.
-  // Whether it names a Tailscale host is the manager's reading of the saved address (review s6d-3).
+  // Whether it names a Tailscale host is the manager's reading of the saved address.
   const showAddress = !verifiedPath || (savedExternalUrl !== "" && status.configuredTailscaleName !== true);
-  // S6d 3: the running viewer started without its Tailscale address; its Endpoint is local or LAN.
+  // The running viewer started without its Tailscale address; its Endpoint is local or LAN.
   const runningWithoutName = serverState === "running" && status.tailscaleName?.kind === "unusable" ? status.tailscaleName.reason || "unconfirmed" : null;
-  // The running viewer doesn't answer on the saved address (review s6d-1 finding 5): its Endpoint and
+  // The running viewer doesn't answer on the saved address: its Endpoint and
   // QR are local or LAN, and nothing offers Check or forwarding to it until a restart.
   const runningWithoutRoute = serverState === "running" && tailscaleOn && (Boolean(runningWithoutName) || status.activeOrigin === "");
   // The origin the running viewer answers on, as the manager reports it; null while stopped or from a
   // manager that doesn't report it (then the saved address is the running one).
   const activeOrigin = serverState === "running" && typeof status.activeOrigin === "string" ? status.activeOrigin : null;
-  // The running viewer's origin isn't the saved one, in either direction, to or from none (review
-  // s6d-2 finding 2, s6d-3 findings 1 and 2): the view describes the saved address, so none of its
+  // The running viewer's origin isn't the saved one, in either direction, to or from none: the view describes the saved address, so none of its
   // state is shown as the running viewer's, and a restart applies the saved one. Both are the
   // manager's canonical origins; the panel doesn't read addresses itself.
   const restartForAddress = activeOrigin !== null && typeof status.configuredOrigin === "string" && activeOrigin !== status.configuredOrigin;
@@ -266,28 +265,28 @@ function App() {
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
   const route: Route = (activeOrigin !== null ? activeOrigin !== "" : tailscaleOn && !runningWithoutRoute) ? "tailscale" : publicNetwork ? "lan" : "local";
   // The service's classification describes the configured address only when that address names
-  // this Mac; a manual address it doesn't classify keeps its QR, action and route line (Hammer S6b-2 5).
+  // this Mac; a manual address it doesn't classify keeps its QR, action and route line.
   const verifiedView = tailscaleOn && !runningWithoutRoute && viewIsForRunning && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
-  // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet (Jelly S6b 2).
+  // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet.
   const forwardingMissing = serverState === "running" && Boolean(verifiedView && FORWARDING_MISSING_CODES.has(verifiedView.forwarding.code));
   const endpointBase = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
   // "Via Tailscale, encrypted" only while it is true: running with this server's forwarding on and
-  // HTTPS Certificates on (Jelly S6b-2 N3; Hammer S6b-3 3).
+  // HTTPS Certificates on.
   const routeUnverified = Boolean(verifiedView) && !(serverState === "running" && verifiedView!.forwarding.code === "on" && verifiedView!.httpsReady);
   const endpointRouted = routeUnverified && !endpointBase.blocked ? { ...endpointBase, routeLine: "" } : endpointBase;
   const endpoint = forwardingMissing ? { ...endpointRouted, caption: "Tailscale doesn't forward to this server. See Settings, Tailscale." } : endpointRouted;
   const checkKey = `${serverState}|${tailscaleOn}`;
-  // The switch on the verified path shows on only once its forwarding is created (S6e).
+  // The switch on the verified path shows on only once its forwarding is created.
   const switchOn = tailscaleOn && !switching;
-  // The automatic check (S6e, decision 19.4): at each start the panel sees, for this Mac's verified
-  // address only; the copy path and a manual address keep Open in browser (§8.2; Hammer S6b-2 5).
+  // The automatic check: at each start the panel sees, for this Mac's verified
+  // address only; the copy path and a manual address keep Open in browser.
   const checkOnStart = serverState === "running" && tailscaleOn && !runningWithoutRoute && !restartForAddress && verifiedPath;
   const tailscalePort = Number(savedSettings.port) || 41532;
-  // P of the saved address (§7.4), as the manager reads it: 443 without one.
+  // P of the saved address, as the manager reads it: 443 without one.
   const configuredServePort = status.configuredServePort ?? 443;
-  // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
+  // One line with its one action in Server Status, the same line the Tailscale tab shows.
   const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, tailscaleOn: switchOn, copyPath: !verifiedPath, running: serverState === "running" });
-  // Server Status's one warning line (S6d 1): Tailscale's name not usable first, then forwarding.
+  // Server Status's one warning line: Tailscale's name not usable first, then forwarding.
   const statusWarning = problemText ? { text: problemText, style: "warning" as const } : statusForwarding;
   const shownCheckNote = checkNote && checkNote.key === checkKey ? checkNote : null;
   const qrSrc = useMemo(() => {
@@ -302,7 +301,7 @@ function App() {
       }
       const runtimePath = pluginRequirePath("service/runtime.cjs");
       const runtime = window.require(runtimePath) as { createServerManager: (options?: Record<string, unknown>) => ServerManager };
-      // S6d: each start reads this Mac's Tailscale name (GETs only) for the external origin.
+      // Each start reads this Mac's Tailscale name (GETs only) for the external origin.
       const tailscaleName = createNameReader();
       managerRef.current = runtime.createServerManager(tailscaleName ? { tailscaleName } : {});
       forwardingRef.current = createForwarding(managerRef.current);
@@ -408,10 +407,10 @@ function App() {
   }, [urlCopied]);
 
   // One refresh every 10 s while the window is visible: a full read of Tailscale, which also runs the
-  // display probe on the mapping's port (§7.1). So the status line follows a connect and a disconnect
-  // (S6c 5; Hammer S6c 3), and no cached probe result can replace a fresher read (Hammer S6c-2 1).
+  // display probe on the mapping's port. So the status line follows a connect and a disconnect, and
+  // no cached probe result can replace a fresher read.
   // Reads only. Also after an account refusal, which a sign-in or sign-out can clear.
-  // A failed read on the verified path (S6d fix 1, finding 3) is refreshed too, so it clears.
+  // A failed read on the verified path is refreshed too, so it clears.
   const statusRefresh = Boolean(forwardingRef.current) && Boolean(tailscaleView && (tailscaleView.available || tailscaleView.verified || ["not_connected", "multiple_accounts", "account_changed"].includes(tailscaleView.reason)));
   useEffect(() => {
     if (!statusRefresh) return;
@@ -427,7 +426,7 @@ function App() {
     return () => window.clearInterval(timer);
   }, [statusRefresh]);
 
-  // The connection check at each server start (S6e, decision 19.4), once Tailscale is read again.
+  // The connection check at each server start, once Tailscale is read again.
   // The switch's own flow checks when it is done.
   useEffect(() => {
     if (!checkOnStart || switchingRef.current) return;
@@ -495,7 +494,7 @@ function App() {
     // transition saves with `own` and a revision, so a command that changed the file first refuses it.
     if (panelBusy(own)) return false;
     // A scoped save (the status toggles) sends the saved settings with only `patch` changed, so it
-    // never commits a draft (an address or port without D15); the drafts stay in the form (Hammer S6b-2 4).
+    // never commits a draft (an address or port without D15); the drafts stay in the form.
     const formSettings = settings;
     const settingsBase = formBaseRef.current ?? formSettings;
     const source: PluginSettings = scoped ? settingsBase : formSettings;
@@ -908,7 +907,7 @@ function App() {
     }));
   }
 
-  // The power button: unsaved drafts go through the same checks as Save settings (D1, D2, D15).
+  // The power button: unsaved drafts go through the same checks as Save settings.
   async function startOrStopServer(checked: boolean) {
     if (panelBusy()) return;
     clearCheckNote();
@@ -961,9 +960,9 @@ function App() {
     }
   }
 
-  // ---- Tailscale (design §6, §7, §8): the mode, the forwarding line and its dialogs ----
+  // ---- Tailscale: the mode, the forwarding line and its dialogs ----
 
-  /** One Eagle message box with the plugin's title; `window.confirm` is the fallback (§7). */
+  /** One Eagle message box with the plugin's title; `window.confirm` is the fallback. */
   async function ask<A extends string>(spec: DialogSpec<A>): Promise<A | null> {
     const showMessageBox = globalThis.eagle?.dialog?.showMessageBox;
     try {
@@ -1004,16 +1003,16 @@ function App() {
   }
 
   // Any action that clears the note also invalidates a check still in flight: its result is dropped,
-  // the note and the view both (Hammer S6b-2 6).
+  // the note and the view both.
   function clearCheckNote() {
     checkRequestRef.current += 1;
     setCheckNote(null);
   }
 
   /**
-   * The one write of a click (§8.3) and its result, or null when it didn't run. An error is shown in
+   * The one write of a click and its result, or null when it didn't run. An error is shown in
    * the panel's message line, or thrown to the caller with `rethrow` (the switch, which says it in
-   * its own line; review s6e-4).
+   * its own line).
    */
   async function act(offer: Offer, { rethrow = false } = {}): Promise<ActResult | null> {
     const forwarding = forwardingRef.current;
@@ -1034,7 +1033,7 @@ function App() {
     }
   }
 
-  /** Why a write didn't do what the click asked, or null when it did (S6e). */
+  /** Why a write didn't do what the click asked, or null when it did. */
   function failureOf(offer: Offer, result: ActResult) {
     const view = result.view;
     if (result.kind === "stale" && offer.action === "turn_on" && view.available && PORT_TAKEN_CODES.has(view.forwarding.code)) return portTakenText(offer.bound.servePort);
@@ -1050,8 +1049,8 @@ function App() {
     return !failure;
   }
 
-  // A line's link (S6e, decision 19.5): Turn on where the switch is on without its forwarding,
-  // Turn off for a forwarding left on, Change… (D8) for a forwarding to another port.
+  // A line's link: Turn on where the switch is on without its forwarding,
+  // Turn off for a forwarding left on, Change… for a forwarding to another port.
   async function forwardingLink(button: ForwardingButton) {
     const view = tailscaleViewRef.current;
     if (!forwardingRef.current || tailscaleBusyRef.current || switchingRef.current || !view?.available) return;
@@ -1068,7 +1067,7 @@ function App() {
       if (offer.confirm === "D14" && await ask(dialogs.d14()) !== "turn_on") return;
     }
     const done = await runForwarding(offer);
-    // Right after turning on: the check, which shows only a failure (decision 19.4).
+    // Right after turning on: the check, which shows only a failure.
     if (done && offer.action !== "turn_off" && serverState === "running") void autoCheck(checkKey);
   }
 
@@ -1078,12 +1077,12 @@ function App() {
   }
 
   /**
-   * Turning Tailscale on on the verified path (S6e, decision 19.3): the switch, B2's switch and Use
-   * this address. D7 (and D14) first when the forwarding is off, then the address is saved, which the
+   * Turning Tailscale on on the verified path: the switch, B2's switch and Use
+   * this address. D7 first when the forwarding is off, then the address is saved, which the
    * offer is bound to, then the one write. The switch shows on only when the forwarding is there;
    * otherwise the address goes back to `previous` and one line says why. A forwarding already on for
    * this server needs no write; any other Serve setting on the port keeps the switch as it was, and
-   * the tab's line says why (review s6e-1 finding 3). `before` is a new read for `origin`.
+   * the tab's line says why. `before` is a new read for `origin`.
    */
   async function turnOnWithForwarding(origin: string, before: View, previous = "") {
     if (!before.available) return;
@@ -1103,7 +1102,7 @@ function App() {
       if (await ask(dialogs.d7(origin)) !== "turn_on") return;
       if (line.code === "null_config" && await ask(dialogs.d14()) !== "turn_on") return;
     }
-    // What the click confirmed (review s6e-1 finding 1): the write after the save may go only to the
+    // What the click confirmed: the write after the save may go only to the
     // same account, device, name and P, to this port, from the same Serve state.
     const target: SwitchTarget = { profileId: before.identity.profileId, nodeId: before.identity.nodeId, host: before.identity.dnsName, servePort: line.servePort, viewerPort, state: create ? line.code as SwitchTarget["state"] : null };
     // B2: the save is the built-in HTTPS resolution, which also starts the server.
@@ -1116,7 +1115,7 @@ function App() {
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true, own: true })) return;
       // The settings this click saved: the rollback goes only onto them, so a change made elsewhere
-      // meanwhile stays, and the line says the address stays (review s6e-2 finding 1).
+      // meanwhile stays, and the line says the address stays.
       const savedRevision = statusRef.current.settingsRevision;
       const failure = await establishSwitchForwarding(target);
       if (failure !== null) {
@@ -1125,7 +1124,7 @@ function App() {
         const restored = await saveSettings({ patch: back, scoped: true, revision: savedRevision, own: true });
         void refreshTailscale();
         // Keyed to the settings now shown, whichever save they came from; a refused rollback says
-        // which address they hold (review s6e-3 finding 2).
+        // which address they hold.
         const shown = statusRef.current;
         const address = String(shown.settings?.externalUrl || "").trim();
         const text = restored ? failure : [failure, addressAfterRefusal(address)].filter(Boolean).join(" ");
@@ -1144,7 +1143,7 @@ function App() {
   /**
    * The switch's one write, on a new read after the save: null when the forwarding is there, "" when
    * cancelled, otherwise why not. It acts only on an offer for exactly what the click confirmed
-   * (`target`; Hammer S6b 1, review s6e-1 finding 1); anything else needs a new click.
+   * (`target`); anything else needs a new click.
    */
   async function establishSwitchForwarding(target: SwitchTarget): Promise<string | null> {
     const fresh = await refreshTailscale();
@@ -1184,7 +1183,7 @@ function App() {
    * Leaving Tailscale mode, from any entry point (the switch, Same network, an emptied address):
    * on the verified path with this server's forwarding on, D12 (unless the entry point already asked)
    * and the removal first. A removal that fails or can't be confirmed keeps Tailscale on with one
-   * line (decision 19.3). D3 afterwards on the copy path or for a Terminal command. Null when
+   * line. D3 afterwards on the copy path or for a Terminal command. Null when
    * Tailscale stays on; otherwise whether D3 is due after the save.
    */
   async function confirmLeavingTailscale({ asked = false, view = tailscaleViewRef.current }: { asked?: boolean; view?: View | null } = {}): Promise<{ d3: boolean; servePort: number; unread: boolean } | null> {
@@ -1201,7 +1200,7 @@ function App() {
         const result = await act(turnOff);
         if (!result) return null;
         // Removed when the write says so, or when the read after it shows nothing on P for the same
-        // account, device and name (review s6e-1 finding 2). Any other read keeps Tailscale on.
+        // account, device and name. Any other read keeps Tailscale on.
         const removed = result.kind === "done" || (sameTarget(result.view, turnOff.bound) && result.view.available && FORWARDING_ABSENT_CODES.has(result.view.forwarding.code));
         if (!removed) {
           setCheckNote({ text: failureOf(turnOff, result) ?? CHANGED_MEANWHILE, key: checkKey });
@@ -1222,8 +1221,8 @@ function App() {
 
   /**
    * This Mac's address on 443 from a new read, for a save: the read the status line shows, made now,
-   * one account, the same account and device through the read, and its name in CertDomains (review
-   * s6d-1 finding 4). Null when it can't be used; the new view says why. GETs only.
+   * one account, the same account and device through the read, and its name in CertDomains.
+   * Null when it can't be used; the new view says why. GETs only.
    */
   async function freshTailscaleRead(): Promise<{ origin: string; view: View } | null> {
     const fresh = await refreshTailscale();
@@ -1231,14 +1230,14 @@ function App() {
   }
 
   // The Tailscale switch sets the server's mode; on the verified path it also creates and removes
-  // the forwarding, on its own click and after its dialog only (S6e, decision 19.3; decision 9).
+  // the forwarding, on its own click and after its dialog only.
   async function changeTailscaleMode(checked: boolean) {
     if (panelBusy() || tailscaleBusyRef.current) return;
     clearCheckNote();
     const view = tailscaleViewRef.current;
     if (checked) {
       // Installed but not connected, and no address typed: the status line under the switch says to
-      // connect first; nothing is saved (S6c 5).
+      // connect first; nothing is saved.
       if (!String(settings.externalUrl || "").trim() && view && !view.available && view.reason === "not_connected") return;
       if (usersMissing()) {
         if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
@@ -1246,14 +1245,14 @@ function App() {
       }
       if (publicNetwork && await ask(dialogs.d2("same_network")) !== "continue") return;
       const typed = String(settings.externalUrl || "").trim();
-      // S6d 3: on the verified path the address is this Mac's Tailscale name on 443, read again now
-      // (review s6d-1 finding 4) and at each start; while it can't be used, the tab says why and
+      // On the verified path the address is this Mac's Tailscale name on 443, read again now
+      // and at each start; while it can't be used, the tab says why and
       // nothing is saved.
       const read = verifiedPath ? await freshTailscaleRead() : null;
       const fresh = read?.origin ?? null;
       if (verifiedPath && !fresh) return;
-      // With built-in HTTPS on (B2), the save is its resolution (S6d 3), after the same dialogs and
-      // before the same write (review s6e-1 finding 3).
+      // With built-in HTTPS on, the save is its resolution, after the same dialogs and
+      // before the same write.
       if (fresh) {
         await turnOnWithForwarding(read!.origin, read!.view);
         return;
@@ -1265,7 +1264,7 @@ function App() {
       }
       const address = typed;
       if (!address) {
-        // The copy path before any address (§6 step 3): this server listens on this computer only,
+        // The copy path before any address: this server listens on this computer only,
         // and the command is shown under the row, then the address it prints goes in General.
         if (publicNetwork) {
           const patch = { host: "127.0.0.1" };
@@ -1319,8 +1318,8 @@ function App() {
   }
 
   // "Use this address" (the verified path, a saved address for another name): this Mac's name on 443,
-  // the address each start uses (S6d 3; review s6e-2 finding 2), through the switch's own transition
-  // from a new read for it, so the switch never shows an address without its forwarding (S6e fix 1).
+  // the address each start uses, through the switch's own transition
+  // from a new read for it, so the switch never shows an address without its forwarding.
   async function useSuggestedAddress(origin: string) {
     if (panelBusy() || tailscaleBusyRef.current || !switchAvailable) return;
     clearCheckNote();
@@ -1334,12 +1333,12 @@ function App() {
   /**
    * Save settings and every other path that saves a new address or port (the power button, Use this
    * address, D9): D1 for an address without users, D2 when Same network is on, the built-in HTTPS
-   * resolution for a first address while it is on (B1, B2), D12 or D15 for the plugin's mapping, and
-   * D3 when the address is emptied on the copy path (§6 "Later changes"; Hammer S6b 4, 6, 9).
+   * resolution for a first address while it is on, D12 or D15 for the plugin's mapping, and
+   * D3 when the address is emptied on the copy path.
    * Nothing is written to Tailscale unless a dialog's own button asks for it.
    */
   // Two typed addresses are the same when the manager reads them as one origin (a trailing dot, case,
-  // :443); one it can't read is the same only as typed (review s6d-3).
+  // :443); one it can't read is the same only as typed.
   function sameAddress(a: string, b: string) {
     if (a === b) return true;
     const describe = managerRef.current?.describeAddress;
@@ -1369,7 +1368,7 @@ function App() {
     } else if (newUrl && !oldUrl && hostIfNeeded) {
       nextPatch.host = hostIfNeeded;
     }
-    // A first address while built-in HTTPS is on: the explicit resolution of B1 and B2 (design §5).
+    // A first address while built-in HTTPS is on: the explicit resolution of B1 and B2.
     if (newUrl && !oldUrl && (Boolean(base.httpsEnabled) || Boolean(status.legacyHttps?.held))) {
       if (!sameSettingsExcept(draft, base, ["externalUrl", "host"]) || Object.values(userPasswordsRef.current).some((value) => value.trim())) {
         setMessage(SAVE_OTHER_CHANGES_FIRST_MESSAGE, true);
@@ -1423,9 +1422,9 @@ function App() {
     return true;
   }
 
-  // The connection check (§8.2; S6e, decision 19.4): right after turning on and at each start, for
+  // The connection check: right after turning on and at each start, for
   // the running server's own address only. Only a failure shows, as the tab's one line. An action
-  // or a stop meanwhile drops its result (Hammer S6b-2 6).
+  // or a stop meanwhile drops its result.
   async function autoCheck(key: string) {
     const forwarding = forwardingRef.current;
     if (!forwarding) return;
@@ -1451,8 +1450,8 @@ function App() {
     }
   }
 
-  // B1 and B2 (§7.5; design §5): Set up Tailscale opens the Tailscale tab. The resolution comes
-  // only when the user saves or accepts an address there (saveWithChecks; Hammer S6b 6).
+  // B1 and B2: Set up Tailscale opens the Tailscale tab. The resolution comes
+  // only when the user saves or accepts an address there (saveWithChecks).
   async function setUpTailscaleFromBanner() {
     if (usersMissing()) {
       if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
@@ -1586,7 +1585,7 @@ function App() {
           urlCopied={urlCopied}
           settingsLocked={serverState === "running"}
           endpoint={endpoint}
-          // S6d 1, S6e: the Tailscale switch and its lines are in Settings, Tailscale.
+          // S6e: the Tailscale switch and its lines are in Settings, Tailscale.
           endpointAction={blocked?.action ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) } : null}
           qrMuted={forwardingMissing}
           banner={status.legacyHttps?.notice ? (
@@ -1663,10 +1662,10 @@ function App() {
               address={{
                 value: String(settings.externalUrl || ""),
                 saved: savedExternalUrl,
-                // The copy path saves the printed address while the server runs (§6 step 4, S6c 3).
+                // The copy path saves the printed address while the server runs.
                 disabled: formDisabled || (serverState === "running" && switchAvailable),
                 running: serverState === "running",
-                // This Mac's name on 443, as each start uses it; a manual port is the copy path's (review s6e-2 finding 2).
+                // This Mac's name on 443, as each start uses it; a manual port is the copy path's.
                 suggestion: switchAvailable && tailscaleView?.available && (!tailscaleView.addressSet || !tailscaleView.addressMatches) ? tailscaleView.identity.origin : "",
                 onChange: (value) => updateSettings({ externalUrl: value }),
                 onSave: () => void saveWithChecks(),

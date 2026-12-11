@@ -748,7 +748,7 @@ test("createViewerServer refuses requests to a non-localhost hostname even when 
       body: { star: 4 },
     });
 
-    // An address this server doesn't serve is refused before the Origin check (design §4.2).
+    // An address this server doesn't serve is refused before the Origin check.
     assert.equal(response.status, 421);
     assert.deepEqual(response.body, { error: "This address isn't served here." });
     assert.deepEqual(calls, []);
@@ -1134,8 +1134,8 @@ test("a local proxy's logins are refused, so its X-Forwarded-For can't lock anyo
       headers: { "Content-Type": "application/json", Origin: origin, "X-Forwarded-For": forwardedFor },
       body: JSON.stringify({ username: "eagle", password }),
     });
-    // Proxy headers on a loopback request mean it isn't this computer's own browser (design §4.2).
-    // Per-client lockout behind a proxy comes back with the Tailscale route (S3/S4).
+    // Proxy headers on a loopback request mean it isn't this computer's own browser.
+    // Per-client lockout behind a proxy comes back with the Tailscale route.
     for (let attempt = 0; attempt < 5; attempt += 1) assert.equal((await login("203.0.113.5", "wrong")).status, 421);
     assert.equal((await login("203.0.113.5", "secret")).status, 421);
     const direct = await fetch(`${origin}/api/auth/login`, {
@@ -4192,7 +4192,7 @@ test("createViewerServer never takes a loopback request's address from X-Forward
     await viewer.start();
     try {
       const origin = `http://127.0.0.1:${viewer.status().port}`;
-      // Until the Tailscale route (S3/S4), a request with proxy headers is refused before sign-in
+      // Until the Tailscale route, a request with proxy headers is refused before sign-in
       // and logged with its socket address, trusted or not.
       for (const header of ["192.168.1.50, 10.0.0.1", "192.168.1.50:51234", "[2001:db8::1]:443", "2001:db8::2"]) {
         const response = await fetch(`${origin}/api/auth/login`, {
@@ -4212,7 +4212,7 @@ test("createViewerServer never takes a loopback request's address from X-Forward
 const lanIpv4 = Object.values(networkInterfaces()).flat().find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address || "";
 
 // A device on the network: this computer's own LAN address, which the server sees as a LAN peer.
-// Before the Tailscale route (S3/S4), proxy headers on a loopback request get 421 instead, so the
+// Before the Tailscale route, proxy headers on a loopback request get 421 instead, so the
 // block list is only reachable this way.
 test.skipIf(!lanIpv4)("createViewerServer refuses blocked addresses and applies changes live", async () => {
   const entries: Array<Record<string, unknown>> = [];

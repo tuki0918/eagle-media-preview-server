@@ -3,14 +3,14 @@ import { afterEach, test } from "vitest";
 import { profile } from "./fixtures/fakeTailscale";
 import { harness, offerFor } from "./fixtures/tailscaleHarness";
 
-// S6c 5: Tailscale installed but not connected says so, whatever the account list looks like.
+// Tailscale installed but not connected says so, whatever the account list looks like.
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-test("S6c 5: a signed-out Mac (no profile, BackendState NeedsLogin) is not_connected, not more than one account; connecting makes it available", async () => {
+test("a signed-out Mac (no profile, BackendState NeedsLogin) is not_connected, not more than one account; connecting makes it available", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   const profiles = h.api.profiles.splice(0);
   h.api.status.BackendState = "NeedsLogin";
@@ -28,7 +28,7 @@ test("S6c 5: a signed-out Mac (no profile, BackendState NeedsLogin) is not_conne
   assert.equal(h.api.posts().length, 0, "reading never writes");
 });
 
-test("Hammer S6c 4: an accepted Turn on followed by an account switch to B with Tailscale Stopped is still account_changed (the D10 per-account warning)", async () => {
+test("an accepted Turn on followed by an account switch to B with Tailscale Stopped is still account_changed (the D10 per-account warning)", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   let switched = false;
@@ -51,7 +51,7 @@ test("Hammer S6c 4: an accepted Turn on followed by an account switch to B with 
   assert.equal(h.api.posts().length, 1);
 });
 
-test("Hammer S6c-2 5: a POST with no answer, then account B with Tailscale Stopped: unknown_applied, and the view says not connected", async () => {
+test("a POST with no answer, then account B with Tailscale Stopped: unknown_applied, and the view says not connected", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})], probe: async () => "refused", requestDeadlineMs: 300 });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   h.api.holdPosts = true;

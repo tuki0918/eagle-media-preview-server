@@ -5,7 +5,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Test stand-ins for design §9 S6 "Access", "Switch": a fake LocalAPI that follows upstream v1.106.4
+// Test stand-ins for LocalAPI access and the Serve switch: a fake LocalAPI that follows upstream v1.106.4
 // (ipnlocal/serve.go: If-Match compared with the hash of the config loaded for the current profile;
 // a POST saved into the profile current when it lands; null with a valid ETag both for an unset
 // store and for a store that failed to load), a fake /Library/Tailscale tree, and a fake codesign.
@@ -73,7 +73,7 @@ export interface FakeLocalApi {
   /** Answers the next request with these headers only and never sends the body. */
   headersOnly: { status: number; version?: string } | null;
   /**
-   * Owner decision 14: the profile a POST is saved into, when it isn't the one whose loaded config
+   * The profile a POST is saved into, when it isn't the one whose loaded config
    * If-Match is compared with (an implicit profile switch upstream). Null: the current profile.
    */
   storeProfile: string | null;

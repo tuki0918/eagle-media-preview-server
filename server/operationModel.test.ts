@@ -6,7 +6,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-// A model-based test of the plugin manager's operations (design §4.4, §4.6): random interleavings
+// A model-based test of the plugin manager's operations: random interleavings
 // of every entry point that starts, stops or changes the listener, or writes the settings, with
 // pauses at the await points inside them. The invariants are checked after every step:
 // - once a Stop returns, no listener is open;

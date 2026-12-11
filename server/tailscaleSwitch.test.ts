@@ -88,7 +88,7 @@ test("another writer between read and write → 412 → nothing changed; a missi
   assert.equal(h.api.posts().length, 1);
 });
 
-test("P used by anything → no Turn on (D9); a use that appears before the click → no POST", async () => {
+test("P used by anything → no Turn on; a use that appears before the click → no POST", async () => {
   const port = await freePort();
   const used = [
     { TCP: { "443": { HTTPS: true } }, Web: { [`${DNS}:443`]: { Handlers: { "/x": { Proxy: "http://127.0.0.1:1" } } } } },
@@ -131,7 +131,7 @@ test("Turn off removes only the exact mapping; other handlers on P → nothing r
   assert.equal(h.api.posts().length, 1);
 });
 
-test("null (decision 13): unset store and a store read failure → 'no Serve settings' → D14; Turn on replaces what was stored", async () => {
+test("null: unset store and a store read failure → 'no Serve settings' → D14; Turn on replaces what was stored", async () => {
   for (const storeFailure of [undefined, mapping(8443, 3000)]) {
     const h = await harness(cleanups, { profiles: [profile("a", null, storeFailure ? { storeFailure } : {})] });
     const view = await h.forwarding.read();
@@ -204,7 +204,7 @@ test("bound target: n changes to m with the same structure while D8/D15 or D11/D
   assert.equal(h.api.posts().length, 1);
 });
 
-test("profile (decision 13): one account before and after; two profiles or a name that isn't the address → copy path or no button", async () => {
+test("profile: one account before and after; two profiles or a name that isn't the address → copy path or no button", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   assert.equal((await h.forwarding.act(offerFor(await h.forwarding.read(), "turn_on"))).kind, "done");
   h.api.profiles.push(profile("b", {}));
@@ -255,7 +255,7 @@ test("profile: a switch to a profile with a different config before the POST →
   }
 });
 
-test("consistent read (review 12) for Turn on, Turn off, Move and after D14: (1) ETag ≠ E0 → no POST, (2) identities differ → no POST, (3) identical config → the write goes ahead", async () => {
+test("consistent read for Turn on, Turn off, Move and after D14: (1) ETag ≠ E0 → no POST, (2) identities differ → no POST, (3) identical config → the write goes ahead", async () => {
   const starts: Array<[string, (port: number) => any]> = [
     ["turn_on", () => ({})],
     ["turn_on after D14", () => null],

@@ -36,7 +36,7 @@ interface ServeOptions {
   libraries: string[];
   panel: boolean;
   panelPort?: number;
-  /** With --panel: the panel's own folder; its settings file is settings.json there (design §4.4). */
+  /** With --panel: the panel's own folder; its settings file is settings.json there. */
   panelStateDir: string;
   port: string;
   settingsPath: string;
@@ -160,7 +160,7 @@ function parseArgs(argv: string[]): LogsOptions | ServeOptions {
   if (command === "serve" && !serve.help) {
     if (!serve.panel && serve.panelPort !== undefined) throw new Error("--panel-port requires --panel.");
     if (!serve.panel && flags.has("--panel-state-dir")) throw new Error("--panel-state-dir requires --panel.");
-    // The panel's settings file (design §4.4): --panel-state-dir, --settings, or the default.
+    // The panel's settings file: --panel-state-dir, --settings, or the default.
     const panelFlags = new Set(["--panel", "--panel-port", "--panel-state-dir", "--settings"]);
     if (serve.panel && [...flags].some((flag) => !panelFlags.has(flag))) {
       throw new Error("--panel can only be combined with --panel-port, --panel-state-dir or --settings. Configure libraries in the panel.");
@@ -188,7 +188,7 @@ async function isLibraryFolder(path: string) {
 }
 
 // Paths in the home folder are shown the way the design's messages show them: "~/…".
-/** Per server with a Tailscale address: the command and the keep-open rule (owner decision 7). */
+/** Per server with a Tailscale address: the command and the keep-open rule. */
 function tailscaleCommandLines(index: number, command: string | null): string[] {
   if (!command) return [`  Server ${index + 1}: the Tailscale address can't be read, so no command is shown.`];
   return [
@@ -287,7 +287,7 @@ async function runStandalone(argv: string[], {
     },
   };
 
-  // The switch applies to the Tailscale address only (design §4.7); a server without one ignores
+  // The switch applies to the Tailscale address only; a server without one ignores
   // it, and Activity says so once. Checked whenever the settings are read (start-up, which opens the
   // panel, a reload before a start, a save), so it never waits for a viewer to listen.
   function noteIgnoredForwardedFor() {
@@ -333,7 +333,7 @@ async function runStandalone(argv: string[], {
       return;
     }
     blockFixes.delete(index);
-    // A first start creates the session epoch next to the settings file (design §4.4).
+    // A first start creates the session epoch next to the settings file.
     await settingsStore.ensureEpoch().catch(() => {});
     const served = new Set<Backend>();
     for (const library of server.libraries) {
@@ -368,7 +368,7 @@ async function runStandalone(argv: string[], {
       const viewer = createViewerServer({
         ...config.common,
         accessLog: recorder,
-        // The settings file's epoch, shared with the plugin when it uses the same file (design §4.4).
+        // The settings file's epoch, shared with the plugin when it uses the same file.
         sessionEpochFile: await settingsStore.epochFile(),
         backends: [...served],
         customDomain: server.customDomain,
@@ -385,7 +385,7 @@ async function runStandalone(argv: string[], {
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
     } catch (error) {
       if (error instanceof StartBlockedError) {
-        // The viewer's own check on what it was given (design §4.6): the same typed refusal.
+        // The viewer's own check on what it was given: the same typed refusal.
         const { code, fix } = error as { code: string; fix: string };
         serverStatus[index] = `blocked: ${code}`;
         blockFixes.set(index, fix);
@@ -502,7 +502,7 @@ async function runStandalone(argv: string[], {
         for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw })) log(line);
       } else {
         if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
-        // The copy path (design §4.9, §7.4; owner decision 7): no switch in the CLI.
+        // The copy path: no switch in the CLI.
         if (status === "running" && externalUrlIsSet(server.externalUrl)) {
           for (const line of tailscaleCommandLines(index, commandsFor({ port: running.get(index)?.viewer.status().boundPort || server.port, listeningPort: null, externalUrl: server.externalUrl }).serve)) log(line);
         }
@@ -579,7 +579,7 @@ async function runStandalone(argv: string[], {
   }
 
   // A start with nothing running uses the settings as they are now: the file may have been edited
-  // since the panel opened or last saved, and the start check must see what will listen (§4.6).
+  // since the panel opened or last saved, and the start check must see what will listen.
   async function reloadConfig() {
     let next: StandaloneConfig;
     try {
@@ -675,7 +675,7 @@ async function runStandalone(argv: string[], {
     });
   }
 
-  // The legacy banner in the panel (design §5): Set up Tailscale, Use without encryption (D6), or
+  // The legacy banner in the panel: Set up Tailscale, Use without encryption, or
   // Close. A resolution is written under the settings lock with a new epoch, then the server starts:
   // the hold was all that kept it from starting. Close hides the notice and changes nothing else.
   // A resolution applies only to the settings the banner was shown for: `revision` is the one
@@ -694,7 +694,7 @@ async function runStandalone(argv: string[], {
           throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
         }
       }
-      // The form's other changes go with the resolution in one write (Hammer S6b-2 2): saved apart
+      // The form's other changes go with the resolution in one write: saved apart
       // first, they would be checked against the built-in HTTPS being given up (an expired
       // certificate refuses them), and a second request could fail after the first was saved.
       const withForm = !dismiss && payload.settings !== undefined;
@@ -715,10 +715,9 @@ async function runStandalone(argv: string[], {
         const proposed: StandaloneConfig = await resolveStandaloneConfig(overrides, next).catch((error: Error) => {
           throw new SettingsValidationError(error.message, { cause: error });
         });
-        // The old mode is given up only for settings every server can start with (Hammer S6b-2 2):
+        // The old mode is given up only for settings every server can start with:
         // the same start check startServer runs, on the settings this resolution would write. A server
-        // with no library yet is checked too, so the saved address already meets its prerequisites
-        // (Hammer S6b-3 4).
+        // with no library yet is checked too, so the saved address already meets its prerequisites.
         if (!dismiss) {
           for (const server of proposed.servers) {
             const block = startBlock(planServer({

@@ -21,7 +21,7 @@ interface AuthSession {
 }
 
 /**
- * Where a session lives, by the route a request came in on (design §4.4). Each route reads only its
+ * Where a session lives, by the route a request came in on. Each route reads only its
  * own cookie and accepts only tokens signed for its own audience: no fallback between them.
  */
 interface SessionRoute {

@@ -6,9 +6,9 @@ const { join } = require("path");
 
 import type { Duplex } from "stream";
 
-// Verified LocalAPI access (design §8.0). Before every operation, and with nothing cached, the plugin
+// Verified LocalAPI access. Before every operation, and with nothing cached, the plugin
 // checks the Tailscale app it will talk to and reads the credential tailscaled left for admins.
-// Anything it can't verify sends the panel to the copy path (§7.4) with a reason, and no request is
+// Anything it can't verify sends the panel to the copy path with a reason, and no request is
 // sent after the first refusal.
 
 const TAILSCALE_APP = "/Applications/Tailscale.app";
@@ -23,7 +23,7 @@ const TAILSCALE_STATE_DIR = "/Library/Tailscale";
 const ADMIN_GID = 80;
 
 /**
- * Exact build pairs checked in G1 (design §8.0 "Allowlist", §9 "Enablement order"): the bundle's
+ * Exact build pairs checked in G1: the bundle's
  * CFBundleShortVersionString and CFBundleVersion, and the daemon's version.Long() from the
  * Tailscale-Version header. No ranges. The release-N candidate for G1 carries the installed macsys
  * pair, read from the app (plutil, codesign) and `tailscale version --daemon`; public release N
@@ -31,7 +31,7 @@ const ADMIN_GID = 80;
  */
 const TAILSCALE_ALLOWLIST: readonly AllowedBuild[] = Object.freeze([{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);
 
-/** The only LocalAPI requests the plugin makes (§8.0 item 5). */
+/** The only LocalAPI requests the plugin makes. */
 const LOCALAPI_ENDPOINTS = Object.freeze({
   status: { method: "GET", path: "/localapi/v0/status?peers=false" },
   profiles: { method: "GET", path: "/localapi/v0/profiles/" },
@@ -52,8 +52,8 @@ interface AllowedBuild {
 }
 
 /**
- * Why the plugin can't use LocalAPI. Each maps to a copy-path line (§8.0 "Scope"):
- * - `not_macos`: Windows and Linux (owner decision 6);
+ * Why the plugin can't use LocalAPI. Each maps to a copy-path line:
+ * - `not_macos`: Windows and Linux;
  * - `not_installed`: no app in /Applications;
  * - `app_store`: "Use the commands below with the App Store app.";
  * - `not_allowlisted`: "This Tailscale version hasn't been checked with the plugin yet.";
@@ -116,7 +116,7 @@ async function bundleValue(runCommand: RunCommand, appPath: string, key: string)
 
 /**
  * Whether the bundle is absent: only a path that doesn't exist is. Anything else (it exists, or
- * lstat fails another way) is a bundle the plugin couldn't read (review s6d-2 finding 3).
+ * lstat fails another way) is a bundle the plugin couldn't read.
  */
 async function appExistsDefault(appPath: string): Promise<boolean> {
   try {
@@ -127,7 +127,7 @@ async function appExistsDefault(appPath: string): Promise<boolean> {
   }
 }
 
-/** The app checks of §8.0 items 1 and 2 (the bundle half of the pair). */
+/** The app checks (the bundle half of the pair). */
 async function verifyApp({ appPath = TAILSCALE_APP, allowlist = TAILSCALE_ALLOWLIST, runCommand = runCommandDefault, appExists = appExistsDefault }: AccessOptions) {
   const identifier = await bundleValue(runCommand, appPath, "CFBundleIdentifier");
   // Not installed only when the bundle is absent; an identifier that can't be read from a bundle
@@ -151,7 +151,7 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
 }
 
-/** §8.0 item 3: the port and token tailscaled publishes for admins, checked before use. */
+/** the port and token tailscaled publishes for admins, checked before use. */
 async function readCredential({ stateDir = TAILSCALE_STATE_DIR, expectedOwnerUid = 0, expectedAdminGid = ADMIN_GID }: AccessOptions) {
   const unconfirmed = () => new TailscaleAccessError("unconfirmed", "Tailscale's credential didn't look as expected");
   try {
@@ -181,7 +181,7 @@ async function readCredential({ stateDir = TAILSCALE_STATE_DIR, expectedOwnerUid
 /**
  * The request options for one LocalAPI call. The socket comes only from `createConnection`: there
  * is deliberately no `agent` key, because with `agent: false` Node ignores the factory and opens
- * its own connection (review 5 finding 1). No proxy, pool or lookup is involved.
+ * its own connection. No proxy, pool or lookup is involved.
  */
 function localApiRequestOptions({ port, token, endpoint, connect, body, ifMatch }: { port: number; token: string; endpoint: LocalApiEndpoint; connect: () => Duplex; body?: string; ifMatch?: string }) {
   const { method, path } = LOCALAPI_ENDPOINTS[endpoint];
@@ -243,7 +243,7 @@ function sendLocalApiRequest(options: ReturnType<typeof localApiRequestOptions>,
 }
 
 /**
- * Runs every §8.0 check and returns a LocalAPI session, or throws TailscaleAccessError with the
+ * Runs every LocalAPI access check and returns a LocalAPI session, or throws TailscaleAccessError with the
  * copy-path reason. Called before every operation; nothing is cached between calls.
  */
 async function openLocalApi(options: AccessOptions = {}): Promise<LocalApi> {

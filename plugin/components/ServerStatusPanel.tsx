@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { ServerState, SortIndexStatus } from "../types";
 import { CheckIcon, CopyIcon, EmptyQrIcon, GlobeIcon, KeyIcon, LockIcon, PowerIcon, ServerIcon } from "./Icons";
 
-/** The Endpoint field, its route line and the QR caption for one state (design §7.6). */
+/** The Endpoint field, its route line and the QR caption for one state. */
 export interface EndpointView {
   value: string;
   /** The saved address shown grey while the server is stopped. */
@@ -38,12 +38,12 @@ interface ServerStatusPanelProps {
   onPasswordProtectionChange?: (checked: boolean) => void;
   onPublicNetworkChange?: (checked: boolean) => void;
   onServerPowerChange: (checked: boolean) => void;
-  /** Design §7.6. Without it, the Endpoint shows `url` as before (the standalone panel). */
+  /** Without it, the Endpoint shows `url` as before (the standalone panel). */
   endpoint?: EndpointView;
-  /** The fix for a blocked start (§7.5), beside its message on the route line. */
+  /** The fix for a blocked start, beside its message on the route line. */
   endpointAction?: { label: string; disabled?: boolean; onClick: () => void } | null;
   /**
-   * The one warning line (S6d 1): shown only when the user must act; null in normal states. Its
+   * The one warning line: shown only when the user must act; null in normal states. Its
    * buttons are in Settings, Tailscale; `button` is for callers that keep one here.
    */
   forwarding?: { text: string; style: "normal" | "warning" | "error"; button: { label: string; disabled: boolean; onClick: () => void } | null } | null;

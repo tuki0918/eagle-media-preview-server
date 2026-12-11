@@ -29,7 +29,7 @@ const settle = (ms: number) => new Promise((resolveWait) => setTimeout(resolveWa
 
 /**
  * The plugin's manager on a scratch settings file with a stopped viewer, the forwarding line on its
- * adapter, and a second real settings store on the same file: the standalone panel or the CLI (§4.4).
+ * adapter, and a second real settings store on the same file: the standalone panel or the CLI.
  */
 async function twoStores(probe: (port: number) => Promise<string>) {
   const dir = await mkdtemp(join(tmpdir(), "emps-r2-"));
@@ -63,7 +63,7 @@ async function twoStores(probe: (port: number) => Promise<string>) {
 
 const proxyOf = (api: FakeLocalApi) => JSON.parse(api.posts()[0].body).Web[`${DNS}:443`].Handlers["/"].Proxy;
 
-test.skipIf(!settingsLockSupported)("round 2 finding 1: another settings store saves a new port during the final probe → no POST to the old port", async () => {
+test.skipIf(!settingsLockSupported)("another settings store saves a new port during the final probe → no POST to the old port", async () => {
   let other: ReturnType<typeof createSettingsStore> | null = null;
   const newPort = await freePort();
   const setup = await twoStores(async () => {
@@ -81,7 +81,7 @@ test.skipIf(!settingsLockSupported)("round 2 finding 1: another settings store s
   assert.equal(result.reoffer?.bound.viewerPort, newPort);
 });
 
-test.skipIf(!settingsLockSupported)("round 2 finding 1: another store's save started during the POST waits for its answer; the POST goes to the port that was saved", async () => {
+test.skipIf(!settingsLockSupported)("another store's save started during the POST waits for its answer; the POST goes to the port that was saved", async () => {
   const setup = await twoStores(async () => "refused");
   const newPort = await freePort();
   const offer = offerFor(await setup.forwarding.read(), "turn_on");
@@ -103,7 +103,7 @@ test.skipIf(!settingsLockSupported)("round 2 finding 1: another store's save sta
   assert.equal((await setup.manager.status()).settings.port, newPort);
 });
 
-test.skipIf(!settingsLockSupported)("round 2 finding 1: when the settings lock is held by another window past its wait, nothing is sent", async () => {
+test.skipIf(!settingsLockSupported)("when the settings lock is held by another window past its wait, nothing is sent", async () => {
   const setup = await twoStores(async () => "refused");
   const offer = offerFor(await setup.forwarding.read(), "turn_on");
   let release: () => void = () => {};
@@ -120,7 +120,7 @@ test.skipIf(!settingsLockSupported)("round 2 finding 1: when the settings lock i
   assert.equal(setup.api.posts().length, 0);
 }, 10000);
 
-test("round 2 finding 2: a POST with no answer, then a Serve config that can't be parsed → unknown_applied with the copy commands; one POST", async () => {
+test("a POST with no answer, then a Serve config that can't be parsed → unknown_applied with the copy commands; one POST", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})], probe: async () => "refused", requestDeadlineMs: 300 });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   h.api.holdPosts = true;
@@ -135,7 +135,7 @@ test("round 2 finding 2: a POST with no answer, then a Serve config that can't b
   assert.equal(h.api.requests.at(-1)?.path, "/localapi/v0/status?peers=false", "the readback ran; nothing was sent after it");
 });
 
-test("round 2 finding 3: a verified view with a saved address that can't be parsed has no port-specific command; the status command stays", async () => {
+test("a verified view with a saved address that can't be parsed has no port-specific command; the status command stays", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})], externalUrl: "https://bad host" });
   const view = await h.forwarding.read();
   assert.equal(view.available, true);

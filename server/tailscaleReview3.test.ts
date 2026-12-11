@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-test("review 3: releasing the settings lock fails after an acknowledged POST → the POST's result, not refused; one POST", async () => {
+test("releasing the settings lock fails after an acknowledged POST → the POST's result, not refused; one POST", async () => {
   let server: { port: number; listeningPort: number | null; externalUrl: string } | null = null;
   const h = await harness(cleanups, {
     profiles: [profile("a", {})],
@@ -30,7 +30,7 @@ test("review 3: releasing the settings lock fails after an acknowledged POST →
   assert.equal(h.api.posts().length, 1);
 });
 
-test("review 3: the lock can't be had before the POST → stale, nothing sent", async () => {
+test("the lock can't be had before the POST → stale, nothing sent", async () => {
   let server: { port: number; listeningPort: number | null; externalUrl: string } | null = null;
   const h = await harness(cleanups, {
     profiles: [profile("a", {})],

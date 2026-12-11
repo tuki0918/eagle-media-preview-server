@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 import { createViewerServer } from "./viewerServer.js";
 
-// Request parsing and routing (design §4.2, step S1): what reaches a handler, and what is refused
+// Request parsing and routing: what reaches a handler, and what is refused
 // before the block list, sign-in or any handler. Raw sockets are used because fetch and
 // http.request can't send most of these requests.
 

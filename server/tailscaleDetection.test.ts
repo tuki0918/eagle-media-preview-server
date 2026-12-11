@@ -91,7 +91,7 @@ test("detection through LocalAPI: each line, with offers only where a button wri
   assert.equal(h.api.posts().length, 0);
 });
 
-test("the exact structure to another port n → 'Forwarding to another port n' with only Change… (D8), in every mode and with the server stopped", async () => {
+test("the exact structure to another port n → 'Forwarding to another port n' with only Change…, in every mode and with the server stopped", async () => {
   const unrelated = 3000;
   for (const [externalUrl, listening] of [[`https://${DNS}`, true], [`https://${DNS}`, false], ["", false], ["", true]] as const) {
     const h = await harness(cleanups, { profiles: [profile("a", mapping(443, unrelated))], externalUrl, listening, probe: async () => "refused" });

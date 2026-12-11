@@ -1,6 +1,6 @@
 import type { ActResult, CheckOutcome, CopyCommands, CopyReason, ForwardingLine, Offer, View } from "./service/tailscaleForwarding.cjs";
 
-// The words of design §6 and §7: the Tailscale row, the forwarding line, the dialogs D1–D15, the
+// The panel's words: the Tailscale row, the forwarding line, the dialogs, the
 // banners and the Endpoint captions. One place, so the panel, its tests and the guide say the same
 // thing. Writing rules for this text are in the README ("Writing the panel's text").
 
@@ -24,7 +24,7 @@ function dialog<A extends string>(id: string, type: DialogType, message: string,
 
 const STATUS_COMMAND = "tailscale serve status --json";
 
-/** "port P neither at the top level nor under Foreground": the only check that the copy path stopped (§7.4). */
+/** "port P neither at the top level nor under Foreground": the only check that the copy path stopped. */
 export function stoppedCheck(servePort: number) {
   return `check that ${STATUS_COMMAND} shows port ${servePort} neither at the top level nor under Foreground`;
 }
@@ -38,7 +38,7 @@ export const dialogs = {
     `Press Control-C in the ${windowName} running tailscale serve, then ${stoppedCheck(servePort)}. Closing the window also stops it, but you can't see the result.`, [["Done", "done"]]),
   d4: () => dialog("D4", "warning", "Devices on this Wi-Fi connect without encryption.", "Passwords and photos can be read by others on the network. For encryption, use Tailscale.", [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
   d6: () => dialog("D6", "warning", "Use this server without encryption?", "It will run on this network over unencrypted HTTP. Bookmarks to the old https:// address stop working.", [["Cancel", "cancel"], ["Use without encryption", "http"]]),
-  // The switch on (S6e): the one consent for creating the forwarding.
+  // The switch on: the one consent for creating the forwarding.
   d7: (origin: string) => dialog("D7", "question", "Turn on Tailscale?",
     `Tailscale will forward ${origin} to this server. The forwarding stays on when the server stops, until you turn Tailscale off here.`,
     [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
@@ -50,7 +50,7 @@ export const dialogs = {
       ? "Tailscale forwards to this port, so your devices can reach that app. Turn off forwarding, or choose another port in General."
       : "Choose another port in General.",
     [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open General settings", "general"], ["Close", "close"]]),
-  // The switch off (S6e): the forwarding is removed before Tailscale is turned off.
+  // The switch off: the forwarding is removed before Tailscale is turned off.
   d12: (origin: string) => dialog("D12", "question", "Turn off Tailscale?",
     `Tailscale will stop forwarding ${origin} to this server.`, [["Cancel", "cancel"], ["Turn off", "turn_off"]]),
   d14: () => dialog("D14", "question", "Tailscale has no Serve settings for this account.",
@@ -66,7 +66,7 @@ export const dialogs = {
 export const CHANGED_MEANWHILE = "Tailscale's settings changed meanwhile. Nothing was changed.";
 
 /**
- * The one line after a write that didn't do what the click asked (S6e, decision 19.3 and 19.9), or
+ * The one line after a write that didn't do what the click asked, or
  * null when it did. The switch stays as it was; the line says why.
  */
 export function actFailureText(result: ActResult, port: number): string | null {
@@ -97,7 +97,7 @@ export function actFailureText(result: ActResult, port: number): string | null {
   }
 }
 
-/** Turning on found port P already used in Tailscale Serve (S6d: the address is on 443). */
+/** Turning on found port P already used in Tailscale Serve (the address is on 443). */
 export function portTakenText(servePort: number) {
   return `Port ${servePort} is already used in Tailscale Serve. Nothing was changed.`;
 }
@@ -110,7 +110,7 @@ export const banners = {
   },
 };
 
-/** The status line under the Tailscale row when the panel can't read Tailscale (§6 step 1, §8.0). */
+/** The status line under the Tailscale row when the panel can't read Tailscale. */
 export function unavailableText(reason: CopyReason) {
   switch (reason) {
     case "not_installed": return "Tailscale isn't installed.";
@@ -126,12 +126,12 @@ export function unavailableText(reason: CopyReason) {
   }
 }
 
-/** BackendState isn't Running: the app is installed, and the next step is in the app (S6c 5). */
+/** BackendState isn't Running: the app is installed, and the next step is in the app. */
 export const NOT_CONNECTED_LINE = "Tailscale is installed but not connected. Open Tailscale and connect.";
 
-/** The one line after Tailscale mode filled in the empty address from this Mac's name (S6c 4). */
+/** The one line after Tailscale mode filled in the empty address from this Mac's name. */
 /**
- * S6d: why Tailscale's name can't be used, with the next step. `started`: the running server started
+ * Why Tailscale's name can't be used, with the next step. `started`: the running server started
  * without its Tailscale address, so the step ends with a restart.
  */
 export function tailscaleProblemLine(reason: string, started: boolean) {
@@ -145,7 +145,7 @@ export function tailscaleProblemLine(reason: string, started: boolean) {
 /**
  * The running server answers on another Tailscale address than the saved one, or on none, or the
  * saved one was cleared (saved since it started, by another window or the CLI): the restart applies
- * it (review s6d-2 finding 2, s6d-3 finding 2).
+ * it.
  */
 export const RESTART_FOR_ADDRESS = "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one.";
 
@@ -156,7 +156,7 @@ export function statusLine(view: View | null) {
   return `Tailscale connected, this Mac is ${view.identity.dnsName.split(".")[0]}.`;
 }
 
-/** §6 step 4': HTTPS Certificates are off for the tailnet; the fixed link, never Tailscale's own text. */
+/** HTTPS Certificates are off for the tailnet; the fixed link, never Tailscale's own text. */
 export const HTTPS_OFF_TEXT = "Turn on HTTPS Certificates in the Tailscale admin console first. Nothing was changed.";
 export const HTTPS_OFF_LINE = "Turn on HTTPS Certificates in the Tailscale admin console.";
 export const ADMIN_DNS_URL = "https://login.tailscale.com/admin/dns";
@@ -167,7 +167,7 @@ export function lineOrigin(view: Extract<View, { available: true }>, servePort: 
   return `https://${view.identity.dnsName}${servePort === 443 ? "" : `:${servePort}`}`;
 }
 
-/** The copy-path command built here, for when the panel can't load the forwarding service (§7.4). */
+/** The copy-path command built here, for when the panel can't load the forwarding service. */
 export function serveCommand(servePort: number, port: number) {
   return `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
 }
@@ -182,7 +182,7 @@ export type ForwardingButton = { label: string; kind: "turn_on" | "turn_off" | "
 /** "Also forwarded" or the main mapping's code. */
 export type TabLineCode = ForwardingLine["code"] | "also";
 
-/** One line in the Tailscale tab for a forwarding state the switch doesn't show (S6e, decision 19.5). */
+/** One line in the Tailscale tab for a forwarding state the switch doesn't show. */
 export interface TabLine {
   code: TabLineCode;
   text: string;
@@ -195,7 +195,7 @@ export interface TabLine {
 export const COPY_PATH_FORWARDING_LINE = `Stopping the server doesn't turn off Tailscale forwarding. Check with ${STATUS_COMMAND}.`;
 
 /**
- * The tab's lines for one view on the verified path (S6e, decision 19.5): nothing in the normal
+ * The tab's lines for one view on the verified path: nothing in the normal
  * states (the switch on with its forwarding, or off with none), one line for every other state.
  */
 export function forwardingLines(view: View | null, { port, tailscaleOn }: { port: number; tailscaleOn: boolean }): TabLine[] {
@@ -254,7 +254,7 @@ export const CONNECTION_HELP = {
 };
 
 /**
- * §7.4: the copy path, from the real ports. Before an address is saved (`firstRun`) the order is:
+ * The copy path, from the real ports. Before an address is saved (`firstRun`) the order is:
  * start, run the command, paste the address it prints. The standalone panel saves settings only
  * while the server is stopped, so there the order is: run the command, paste and save, then start
  * (the command doesn't need the server running). The rest of the details are in the guide.
@@ -271,7 +271,7 @@ export function copyPathHelp(command: string | null, { windows = false, firstRun
   };
 }
 
-/** §7.3: the HTTPS address field's errors. */
+/** the HTTPS address field's errors. */
 export function httpsAddressError(value: string, tailscaleOn: boolean): string | null {
   const trimmed = value.trim();
   if (!trimmed) return tailscaleOn ? "Enter the HTTPS address from Tailscale." : null;
@@ -285,9 +285,9 @@ export function httpsAddressError(value: string, tailscaleOn: boolean): string |
 
 export type Route = "tailscale" | "lan" | "local";
 
-/** §7.6: the Endpoint field, route line and QR caption. */
+/** the Endpoint field, route line and QR caption. */
 export function endpointState({ state, route, url, externalOrigin, blocked }: { state: "running" | "stopped" | "error"; route: Route; url: string; externalOrigin: string; blocked: string | null }) {
-  // S6d: no Tailscale route line in Server Status; the Tailscale tab says what isn't working.
+  // No Tailscale route line in Server Status; the Tailscale tab says what isn't working.
   const routeLine = { tailscale: "", lan: "Public network, not encrypted", local: "This computer only" }[route];
   if (blocked) return { value: "", muted: false, routeLine: blocked, caption: "", blocked: true };
   if (state !== "running") {
@@ -299,7 +299,7 @@ export function endpointState({ state, route, url, externalOrigin, blocked }: { 
 }
 
 /**
- * The automatic connection check's line (S6e, decision 19.4): only a failure shows, with its next
+ * The automatic connection check's line: only a failure shows, with its next
  * step. Null when the check passed or there was nothing to check.
  */
 export function checkFailureText(outcome: CheckOutcome): string | null {
@@ -316,7 +316,7 @@ export function checkFailureText(outcome: CheckOutcome): string | null {
   }
 }
 
-/** §7.5 start-blocked messages, with the button that fixes each. */
+/** start-blocked messages, with the button that fixes each. */
 export type StartFix = "access" | "general" | "tailscale" | "loopback" | "same_network_off";
 
 export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: StartFix } | null } {

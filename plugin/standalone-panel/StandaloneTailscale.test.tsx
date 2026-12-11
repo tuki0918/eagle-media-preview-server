@@ -4,8 +4,8 @@ import { expect, test } from "vitest";
 import type { PanelServer } from "../service/standalonePanel.cjs";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 
-// Hammer S6b finding 7: the standalone panel's copy path (design §4.9, §7.4) and the B2 notice.
-// No Serve switch here (owner decision 6).
+// Hammer S6b finding 7: the standalone panel's copy path and the B2 notice.
+// No Serve switch here.
 
 const render = (node: JSX.Element) => new JSDOM(renderToStaticMarkup(node)).window.document;
 

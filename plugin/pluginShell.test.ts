@@ -605,7 +605,7 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     assert.equal(saves.length, 0);
     doc.querySelector("form")?.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => saves.length === 1);
-    // Stopped and not in Tailscale mode: the Endpoint is empty until the server runs (§7.6).
+    // Stopped and not in Tailscale mode: the Endpoint is empty until the server runs.
     assert.equal(doc.querySelector<HTMLInputElement>("#accessUrl")?.value, "");
     assert.equal(saves[0].customDomain, "dummy.local");
 
@@ -622,7 +622,7 @@ test("plugin saves a custom domain and uses the resulting URL for display, QR, c
     assert.ok(copyButton instanceof dom.window.HTMLButtonElement);
     copyButton.click();
     const endpoint = doc.querySelector("#accessUrl");
-    // A textarea, so a long address wraps at narrow widths (Hammer S6b 11).
+    // A textarea, so a long address wraps at narrow widths.
     assert.ok(endpoint instanceof dom.window.HTMLTextAreaElement);
     endpoint.click();
     await waitFor(() => copied.length === 1 && opened.length === 1);
@@ -1897,7 +1897,7 @@ test("plugin separates startup and restart alerts from settings save errors", as
     await waitFor(() => power().checked && !power().disabled);
     assert.equal(banner(), null);
 
-    // The Endpoint has a URL only while running (§7.6); a failed copy shows above, settings stay collapsed.
+    // The Endpoint has a URL only while running; a failed copy shows above, settings stay collapsed.
     doc.querySelector<HTMLButtonElement>("#settingsToggleButton")!.click();
     await waitFor(() => Boolean(doc.querySelector("#settingsPanel")?.hasAttribute("hidden")));
     doc.querySelector<HTMLButtonElement>('[aria-label="Copy endpoint URL"]')!.click();
@@ -2503,7 +2503,7 @@ test("while one Remove confirmation is open, another Remove doesn't ask, so two 
 });
 
 
-test("S6b-3 finding 1: unshare a limited library, toggle Auto start, reshare: the access list comes back and is saved", async () => {
+test("unshare a limited library, toggle Auto start, reshare: the access list comes back and is saved", async () => {
   const bundle = await esbuild({
     bundle: true,
     define: { "process.env.NODE_ENV": JSON.stringify("test") },

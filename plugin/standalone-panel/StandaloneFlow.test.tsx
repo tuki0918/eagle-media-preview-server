@@ -128,7 +128,7 @@ const builtInHttps = async () => {
   return { httpsEnabled: true, httpsCertPath, httpsKeyPath };
 };
 
-test("finding 1: first run in the standalone panel: run the command, paste and save while stopped, then start; settings lock while running", async () => {
+test("first run in the standalone panel: run the command, paste and save while stopped, then start; settings lock while running", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS });
   // The order the panel gives is one the panel allows: the field is editable while stopped.
   assert.match(p.text(), /Run this in Terminal and keep the window open:/);
@@ -152,7 +152,7 @@ test("finding 1: first run in the standalone panel: run the command, paste and s
   assert.match(p.text(), /Settings are locked while the server is running\. Stop the server to edit them\./);
 });
 
-test("finding 2: B2 resolution with a user and Password protection: one request, HTTPS off, the address saved and the server started", async () => {
+test("B2 resolution with a user and Password protection: one request, HTTPS off, the address saved and the server started", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
   await p.type(p.address(), TAILSCALE);
   await p.save();
@@ -163,7 +163,7 @@ test("finding 2: B2 resolution with a user and Password protection: one request,
   assert.equal((await p.status()).servers[0].state, "running");
 });
 
-test("finding 2: B2 resolution without a password user is refused before anything changes; HTTPS and the old settings stay", async () => {
+test("B2 resolution without a password user is refused before anything changes; HTTPS and the old settings stay", async () => {
   for (const settings of [{}, { authEnabled: false, authUsers: USERS }]) {
     const p = await standalone({ ...settings, ...await builtInHttps() });
     const before = await readFile(p.settingsPath, "utf8");
@@ -180,7 +180,7 @@ test("finding 2: B2 resolution without a password user is refused before anythin
   }
 });
 
-test("finding 2: other changes go with the resolution in one request, also with a certificate that no longer loads", async () => {
+test("other changes go with the resolution in one request, also with a certificate that no longer loads", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
   await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!, "studio-mac.local");
   await p.type(p.address(), TAILSCALE);
@@ -191,7 +191,7 @@ test("finding 2: other changes go with the resolution in one request, also with 
   assert.deepEqual([file.customDomain, file.httpsEnabled, file.externalUrl], ["studio-mac.local", false, TAILSCALE]);
 });
 
-test("finding 2: a stale request (the file changed after the form loaded) saves nothing and keeps every draft", async () => {
+test("a stale request (the file changed after the form loaded) saves nothing and keeps every draft", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
   // Another writer: a different session length on disk.
   await writeFile(p.settingsPath, JSON.stringify({ ...await p.stored(), sessionDurationDays: 3 }, null, 2));
@@ -207,7 +207,7 @@ test("finding 2: a stale request (the file changed after the form loaded) saves 
   assert.doesNotMatch(p.text(), /Settings saved/);
 });
 
-test("finding 2: the server doesn't start after the resolution (port taken): the error is shown, not success", async () => {
+test("the server doesn't start after the resolution (port taken): the error is shown, not success", async () => {
   const blocker = createServer();
   await new Promise<void>((done) => blocker.listen(0, "127.0.0.1", done));
   cleanups.push(() => new Promise((done) => blocker.close(done)));
@@ -218,8 +218,8 @@ test("finding 2: the server doesn't start after the resolution (port taken): the
   assert.doesNotMatch(p.text(), /Settings saved/);
 });
 
-// S6b code review round 3, finding 4: the combined B2 save with the last library removed in the same draft.
-test("S6b-3 finding 4: no library left: without a password user it is refused; with one, the address is saved for later and the text says no viewer runs", async () => {
+// Finding 4: the combined B2 save with the last library removed in the same draft.
+test("no library left: without a password user it is refused; with one, the address is saved for later and the text says no viewer runs", async () => {
   for (const [settings, refused] of [[{}, true], [{ authEnabled: true, authUsers: USERS }, false]] as const) {
     const p = await standalone({ ...settings, ...await builtInHttps() });
     const before = await readFile(p.settingsPath, "utf8");

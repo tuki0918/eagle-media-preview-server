@@ -256,7 +256,7 @@ async function mediaFixture() {
 tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, library limits, foreign Origin and wrong Host", async () => {
   const { eagleClient, libraryPath, stars } = await mediaFixture();
   let backendPort = 0;
-  // The frontend says which device it saw; with the switch on, that address is used (design §4.7).
+  // The frontend says which device it saw; with the switch on, that address is used.
   const frontendPort = await startFrontend(() => backendPort, { forwardedFor: "203.0.113.7" });
   const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
   const entries: Array<Record<string, unknown>> = [];
@@ -1098,7 +1098,7 @@ test("the panel writes the address to its own settings file and that file's epoc
   const pluginSettings = join(dir, "plugin-settings.json");
   await epochStore(pluginSettings);
   const pluginEpoch = await readFile(`${pluginSettings}.epoch`, "utf8");
-  // The command-line entry: --panel-state-dir names the panel's folder (design §4.4).
+  // The command-line entry: --panel-state-dir names the panel's folder.
   const running = await runStandalone(["--panel", "--panel-port", "0", "--panel-state-dir", stateDir], { log: () => {}, panelAssets: stateDir });
   cleanups.push(() => running.stop());
   const url = new URL(running.panelUrl);

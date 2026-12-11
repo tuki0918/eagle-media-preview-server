@@ -51,9 +51,9 @@ interface AccessLogRecorder {
 interface ViewerServerOptions {
   accessLog?: AccessLogRecorder | null;
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
-  /** Read the device address from X-Forwarded-For on the Tailscale route only (design §4.7). Off by default. */
+  /** Read the device address from X-Forwarded-For on the Tailscale route only. Off by default. */
   trustForwardedFor?: boolean;
-  /** How long a connection-check challenge stays valid (design §8.2). */
+  /** How long a connection-check challenge stays valid. */
   connectionCheckLifetimeMs?: number;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
@@ -72,7 +72,7 @@ interface ViewerServerOptions {
   customDomain?: string;
   /**
    * The Tailscale HTTPS address as stored. When set (and accepted by the start check), requests from
-   * this computer to that address are served on the external route (design §4.2).
+   * this computer to that address are served on the external route.
    */
   externalUrl?: string;
   /**
@@ -133,7 +133,7 @@ interface JsonObject {
 
 const INVALID_LOGIN_MESSAGE = "Invalid username or password";
 const LOGIN_RATE_LIMIT_MESSAGE = "Too many failed login attempts. Try again later.";
-/** The session epoch (design §4.4) is missing or unreadable: no sign-in could be checked later. */
+/** The session epoch is missing or unreadable: no sign-in could be checked later. */
 const SETTINGS_UNREADABLE_MESSAGE = "Settings can't be read on this computer.";
 const RATING_WRITE_FORBIDDEN_MESSAGE = "Rating editing is not allowed for this viewer";
 const METADATA_WRITE_FORBIDDEN_MESSAGE = "Metadata editing is not allowed for this viewer";
@@ -270,7 +270,7 @@ interface LibraryAccessPolicy {
 type SortIndexManager = ReturnType<typeof createLibraryIndexManager>;
 
 interface ApiContext {
-  /** The page came through the Tailscale address (design §4.2): the upload screen says Wi-Fi is best (§4.11). */
+  /** The page came through the Tailscale address: the upload screen says Wi-Fi is best. */
   viaTailscale?: boolean;
   /** Present only when the experimental sort is on. */
   sortIndexes: SortIndexManager | null;
@@ -415,14 +415,14 @@ function createViewerServer({
   let lastError = "";
   let requestCount = 0;
   const resolvedAuthUsers = resolveAuthUsers({ allowMetadataEditing, authUsers, basicAuthUsername, passwordHash, viewerPassword });
-  // The start check again, on what this viewer was actually given (design §4.6). Callers check
+  // The start check again, on what this viewer was actually given. Callers check
   // first; this keeps a refused combination from ever reaching a listener.
   const refused = startBlock(planServer({ externalUrl, host, httpsEnabled, hasUsers: resolvedAuthUsers.length > 0 }));
   if (refused) throw new StartBlockedError(refused);
   const trustedCustomDomain = normalizeCustomDomain(customDomain);
   // Valid here: the start check above refuses an invalid address.
   const external: { origin: string; authority: { host: string; port: number | null } } | null = externalUrlIsSet(externalUrl) ? normalizeExternalUrl(externalUrl) : null;
-  // A Tailscale name needs no switch (S6e, decision 19.7): its route is Tailscale Serve on this
+  // A Tailscale name needs no switch: its route is Tailscale Serve on this
   // computer, which sends one X-Forwarded-For line. Any other address keeps the saved setting.
   const forwardedFor = trustForwardedFor || Boolean(external && isTailscaleHost(external.authority.host));
   const sessionEpoch = createSessionEpochReader({ file: sessionEpochFile });
@@ -631,7 +631,7 @@ function createViewerServer({
     if (!guard.stillOpen()) throw new HttpError(409, LIBRARY_CHANGED_MESSAGE, "LIBRARY_CHANGED");
   };
 
-  // The connection check's one pending challenge (design §8.2): this viewer's memory only.
+  // The connection check's one pending challenge: this viewer's memory only.
   const connectionChecks = createConnectionCheckRegistry(connectionCheckLifetimeMs ? { lifetimeMs: connectionCheckLifetimeMs } : {});
   // Before anything else reads the request: only a well-formed request to an address this server
   // serves gets further, whatever its method and whether or not it is signed in. Refused requests
@@ -659,7 +659,7 @@ function createViewerServer({
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
       // The log, the block list and the sign-in lockout all use this address. A direct client is the
       // socket peer, already checked when it connected; X-Forwarded-For counts only on the external
-      // route, whose peer is the Tailscale proxy on this computer (design §4.7).
+      // route, whose peer is the Tailscale proxy on this computer.
       const requestAddress = route === "external" && forwardedFor ? forwardedClientAddress(req, peer) : peer;
       if (blockList.isBlocked(requestAddress)) {
         logBlocked(requestAddress, url.pathname);
@@ -667,7 +667,7 @@ function createViewerServer({
         res.end(JSON.stringify({ error: "Access from this address is blocked" }));
         return;
       }
-      // The connection check (design §8.2): only on the Tailscale route, before sign-in, and never
+      // The connection check: only on the Tailscale route, before sign-in, and never
       // logged with its header. 204 only for the pending challenge, once.
       if (url.pathname === CONNECTION_CHECK_PATH) {
         const accepted = route === "external" && req.method === "GET" && connectionChecks.accept(req.headers[CONNECTION_CHECK_HEADER]);
@@ -890,7 +890,7 @@ function createViewerServer({
       return libraryId(library?.path);
     },
 
-    // One connection check (design §8.2). A new one, stop() or discardConnectionCheck() ends it.
+    // One connection check. A new one, stop() or discardConnectionCheck() ends it.
     beginConnectionCheck() {
       return state === "running" ? connectionChecks.begin() : null;
     },

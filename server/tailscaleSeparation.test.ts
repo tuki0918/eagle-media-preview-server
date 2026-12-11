@@ -87,7 +87,7 @@ test("write rule and separation: Auto start, start, stop, restart, a failed star
   assert.equal(api.posts().length, 0);
 });
 
-test("forwarding on and the server stopped: warning; a listener on the port: error; Turn off offered (D11); no serve-config request from the probe", async () => {
+test("forwarding on and the server stopped: warning; a listener on the port: error; Turn off offered; no serve-config request from the probe", async () => {
   const { api, manager, port, forwarding } = await setup(null);
   api.profile().config = mapping(443, port);
   assert.equal((await manager.start()).state, "running");
@@ -100,7 +100,7 @@ test("forwarding on and the server stopped: warning; a listener on the port: err
   assert.equal(stopped.forwarding.style, "normal"); // Jelly S6b 10: a normal stop is not a warning
   assert.equal(stopped.check, null);
   const requests = api.requests.length;
-  // Another app takes the port; the server's start fails (D11) and the line shows the error.
+  // Another app takes the port; the server's start fails and the line shows the error.
   const app = createNetServer((socket) => socket.destroy());
   await new Promise<void>((resolveListen) => app.listen(port, "127.0.0.1", resolveListen));
   cleanups.push(() => new Promise((resolveClose) => app.close(resolveClose)));
@@ -114,7 +114,7 @@ test("forwarding on and the server stopped: warning; a listener on the port: err
   assert.equal(api.posts().length, 0);
 });
 
-test("D12 on turning Tailscale mode off; Keep and a reopened panel still show the mapping; a port change with Keep (D15) leaves the D8 warning", async () => {
+test("D12 on turning Tailscale mode off; Keep and a reopened panel still show the mapping; a port change with Keep leaves the D8 warning", async () => {
   const { api, manager, port, forwarding, openPanel, revision } = await setup(null);
   api.profile().config = mapping(443, port);
   await manager.start();

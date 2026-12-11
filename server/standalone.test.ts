@@ -73,7 +73,7 @@ test("parses the serve options and the logs command", () => {
   assert.equal(parseArgs(["--panel", "--panel-port", "0"]).panelPort, 0);
   assert.equal(parseArgs(["--panel-port=41080", "--panel"]).panelPort, 41080);
   assert.throws(() => parseArgs(["--panel-port", "41080"]), /--panel-port requires --panel/);
-  // The panel's settings file (design §4.4): --panel-state-dir, --settings, or the default.
+  // The panel's settings file: --panel-state-dir, --settings, or the default.
   assert.equal((parseArgs(["--panel", "--panel-state-dir", "/tmp/panel"]) as { panelStateDir: string }).panelStateDir, "/tmp/panel");
   assert.equal(parseArgs(["--panel", "--settings", "/tmp/panel.json"]).settingsPath, "/tmp/panel.json");
   assert.throws(() => parseArgs(["--panel-state-dir", "/tmp/panel"]), /--panel-state-dir requires --panel/);
@@ -496,8 +496,8 @@ test("the management panel saves shared settings, preserves editable drafts and 
     const address = "198.51.100.7";
     const proxied = () => fetch(viewer.origin + "/api/auth/status", { headers: { "X-Forwarded-For": address } });
     const direct = () => fetch(viewer.origin + "/api/auth/status");
-    // A loopback request with proxy headers isn't served on the local route (design §4.2), whatever
-    // trustForwardedFor says. Forwarded addresses are read only on the Tailscale route (§4.7).
+    // A loopback request with proxy headers isn't served on the local route, whatever
+    // trustForwardedFor says. Forwarded addresses are read only on the Tailscale route.
     assert.equal((await proxied()).status, 421);
     assert.equal((await direct()).status, 200);
     const blocked = await post("/api/settings/block", { address });
@@ -591,7 +591,7 @@ test.skipIf(!lanIpv4)("a block or unblock in the panel reaches the running viewe
 });
 
 // Tailscale Serve reaches the viewer on loopback with Host set to the Tailscale address and the
-// device it saw in X-Forwarded-For (design §4.7); a block from the panel applies to that device.
+// device it saw in X-Forwarded-For; a block from the panel applies to that device.
 test("a block or unblock in the panel reaches the running viewer at once, through the Tailscale route", async () => {
   const dir = await workspace();
   const library = await createLibrary(dir, "Photos");

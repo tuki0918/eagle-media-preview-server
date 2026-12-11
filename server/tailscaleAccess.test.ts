@@ -86,7 +86,7 @@ test("app checks: requirement fails, wrong identifier, App Store, Windows, bundl
       assert.deepEqual(call.args, ["--verify", "--strict", "--deep", "--all-architectures", `-R=${SIGNATURE_REQUIREMENT}`, "/Applications/Tailscale.app"], name);
     }
   }
-  // Windows and Linux: nothing is checked or run at all (owner decision 6).
+  // Windows and Linux: nothing is checked or run at all.
   for (const platform of ["win32", "linux"]) {
     const { api, forwarding, commands } = await harness(cleanups, { profiles: [profile("a", null)], forwardingOptions: { platform } });
     const view = await forwarding.read();
