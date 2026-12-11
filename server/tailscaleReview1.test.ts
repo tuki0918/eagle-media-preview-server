@@ -324,24 +324,30 @@ test("finding 7, owner decision 14: tailscaled matches E0 against one profile an
   assert.equal(h.api.posts().length, 1);
 });
 
-test("deviation 1: adding one pair to TAILSCALE_ALLOWLIST is the one-line change that enables it", async () => {
-  const daemon = await startFakeLocalApi([profile("a", {})]);
-  cleanups.push(() => daemon.close());
-  const tree = await makeStateTree(daemon.port);
-  cleanups.push(() => tree.cleanup());
-  const options = { platform: "darwin", stateDir: tree.dir, runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid };
-  // As shipped: the default allowlist refuses every pair.
-  await assert.rejects(access.openLocalApi(options), (error: { reason?: string }) => error.reason === "not_allowlisted");
-  // The same module with the one line G1 changes.
+test("deviation 1: the G1 pair is the one allowlist line; the default allowlist takes exactly that bundle and daemon pair", async () => {
+  const G1 = { bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" };
+  // The compiled module still has the allowlist on one line, now holding the G1 pair.
   const source = await readFile(`${GENERATED}/tailscaleAccess.cjs`, "utf8");
-  const line = "const TAILSCALE_ALLOWLIST = Object.freeze([]);";
-  assert.equal(source.split(line).length, 2, "the allowlist is one line");
-  const dir = await mkdtemp(join(tmpdir(), "emps-allow-"));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(join(dir, "tailscaleAccess.cjs"), source.replace(line, `const TAILSCALE_ALLOWLIST = Object.freeze([${JSON.stringify(BUNDLE)}]);`));
-  const patched = require(join(dir, "tailscaleAccess.cjs"));
-  const api = await patched.openLocalApi(options);
-  assert.equal((await api.request("profiles")).status, 200);
-  assert.deepEqual(api.build, BUNDLE);
-  assert.equal(JSON.stringify(api.build).includes(TOKEN), false);
+  const lines = source.split("\n").filter((entry) => entry.includes("const TAILSCALE_ALLOWLIST ="));
+  assert.deepEqual(lines, [`const TAILSCALE_ALLOWLIST = Object.freeze([{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);`]);
+  for (const [daemonVersion, shortVersion, allowed] of [
+    [G1.daemonVersion, G1.bundleShortVersion, true],
+    // Another daemon build with the same bundle, and another bundle: refused.
+    ["1.106.4-t0123456789-gabcdef012", G1.bundleShortVersion, false],
+    [G1.daemonVersion, "1.106.5", false],
+  ] as const) {
+    const daemon = await startFakeLocalApi([profile("a", {})], { version: daemonVersion });
+    cleanups.push(() => daemon.close());
+    const tree = await makeStateTree(daemon.port);
+    cleanups.push(() => tree.cleanup());
+    const options = { platform: "darwin", stateDir: tree.dir, runCommand: fakeCommands({ shortVersion }).runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid };
+    if (!allowed) {
+      await assert.rejects(access.openLocalApi(options).then((api: { request(path: string): Promise<unknown> }) => api.request("profiles")), (error: { reason?: string }) => error.reason === "not_allowlisted");
+      continue;
+    }
+    const api = await access.openLocalApi(options);
+    assert.equal((await api.request("profiles")).status, 200);
+    assert.deepEqual(api.build, G1);
+    assert.equal(JSON.stringify(api.build).includes(TOKEN), false);
+  }
 });

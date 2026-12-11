@@ -54,11 +54,12 @@ function memorySocket(body = "[]", version = BUNDLE.daemonVersion) {
   return { socket, bytes: () => Buffer.concat(written).toString("latin1") };
 }
 
-test("the signature requirement names the standalone app, the Developer ID and Tailscale's team; the allowlist ships empty until G1", () => {
+test("the signature requirement names the standalone app, the Developer ID and Tailscale's team; the G1 candidate allowlists exactly the installed macsys pair", () => {
   assert.match(SIGNATURE_REQUIREMENT, /^anchor apple generic and identifier "io\.tailscale\.ipn\.macsys" and /);
   assert.match(SIGNATURE_REQUIREMENT, /certificate leaf\[subject\.OU\] = "W5364U7YZB"/);
   assert.match(SIGNATURE_REQUIREMENT, /certificate 1\[field\.1\.2\.840\.113635\.100\.6\.2\.6\] exists/);
-  assert.deepEqual(TAILSCALE_ALLOWLIST, []);
+  // Read from /Applications/Tailscale.app (plutil, codesign) and `tailscale version --daemon` for G1.
+  assert.deepEqual(TAILSCALE_ALLOWLIST, [{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);
 });
 
 test("app checks: requirement fails, wrong identifier, App Store, Windows, bundle pair off the list → copy path with no LocalAPI request", async () => {
