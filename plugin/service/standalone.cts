@@ -19,7 +19,7 @@ const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { externalUrlIsSet } = require("./externalUrl.cjs");
-const { LEGACY_HTTPS_EXIT_CODE, LEGACY_HTTPS_HOLD, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsStatus, legacyHttpsWarningLine } = require("./legacyHttps.cjs");
+const { LEGACY_HTTPS_EXIT_CODE, LEGACY_HTTPS_HOLD, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsWarningLine } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
 interface ServeOptions {
@@ -479,10 +479,10 @@ async function runStandalone(argv: string[], {
         // What to change, and where (design §5). The other servers start.
         log("");
         for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw })) log(line);
-      } else if (status !== "running") {
-        log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
-      } else if (legacyHttpsNotice(server.legacyHttps.value, legacyHttpsHold)) {
-        log(`  ${legacyHttpsWarningLine(index)}`);
+      } else {
+        if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
+        // About the configuration, whether or not this start worked.
+        if (legacyHttpsNotice(server.legacyHttps.value, legacyHttpsHold)) log(`  ${legacyHttpsWarningLine(index)}`);
       }
     }
     log("");
@@ -667,19 +667,31 @@ async function runStandalone(argv: string[], {
   // The legacy banner in the panel (design §5): Set up Tailscale, Use without encryption (D6), or
   // Close. A resolution is written under the settings lock with a new epoch, then the server starts:
   // the hold was all that kept it from starting. Close hides the notice and changes nothing else.
+  // A resolution applies only to the settings the banner was shown for: `revision` is the one
+  // /api/settings returned with them, and the file must still use built-in HTTPS. Otherwise it is
+  // refused with 409 before anything is written, and the servers are left as they are.
   function legacyHttpsAction(payload: Record<string, unknown>) {
     return queueCommand(async () => {
       const dismiss = payload.action === "dismiss";
-      let change: Record<string, unknown>;
-      try {
-        change = dismiss ? {} : legacyHttpsResolutionChange(payload.action === "tailscale"
-          ? { to: "tailscale", externalUrl: String(payload.externalUrl ?? "") }
-          : payload.action === "http" ? { to: "http" } : { to: payload.action });
-      } catch (error) {
-        throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
+      let change: Record<string, unknown> = {};
+      let resolution: { to: string; externalUrl?: string } = { to: "" };
+      if (!dismiss) {
+        resolution = payload.action === "tailscale" ? { to: "tailscale", externalUrl: String(payload.externalUrl ?? "") } : { to: String(payload.action ?? "") };
+        try {
+          change = legacyHttpsResolutionChange(resolution);
+        } catch (error) {
+          throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
+        }
       }
       const { before, settings, result } = await settingsStore.update((current) => {
-        if (!dismiss) return { ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
+        if (!dismiss) {
+          if (typeof payload.revision !== "string" || payload.revision !== panelSettingsRevision(current.settings)) {
+            throw new PanelRequestError("Settings changed on disk. Reload settings and try again.", 409);
+          }
+          const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps, legacyHttpsHold, resolution);
+          if (refusal) throw new PanelRequestError(refusal, 409);
+          return { ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
+        }
         const notice = legacyHttpsNotice(current.settings.legacyHttps, legacyHttpsHold);
         return { legacyHttpsNoticeDismissed: notice || current.settings.legacyHttpsNoticeDismissed };
       }, async (next) => resolveStandaloneConfig(overrides, next).catch((error: Error) => {

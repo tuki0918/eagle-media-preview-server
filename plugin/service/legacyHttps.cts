@@ -55,8 +55,21 @@ function legacyHttpsResolutionChange(resolution: LegacyHttpsResolution) {
     if (!externalUrl) throw new Error("Enter the Tailscale address (https://<name>.ts.net)");
     return { httpsEnabled: false, externalUrl, host: "127.0.0.1" };
   }
-  if (resolution.to === "http") return { httpsEnabled: false };
+  // D6: this network over plain HTTP. A saved Tailscale address goes too, or the server would still
+  // answer on the Tailscale route; where it listens stays as chosen.
+  if (resolution.to === "http") return { httpsEnabled: false, externalUrl: "" };
   throw new Error("Choose Tailscale or plain HTTP");
+}
+
+/**
+ * Why a resolution no longer applies to the settings it would change, or null. Read under the
+ * settings lock, so an action chosen for other settings (another window resolved first, or the same
+ * action twice) changes nothing. Use without encryption (D6) exists only once HTTPS is removed.
+ */
+function legacyHttpsResolutionRefusal(value: LegacyHttpsValue, hold: boolean, resolution: LegacyHttpsResolution) {
+  if (value === "off") return "This server no longer uses built-in HTTPS. Reload settings and check how devices connect.";
+  if (resolution.to === "http" && !hold) return "Use without encryption is offered only once built-in HTTPS is removed.";
+  return null;
 }
 
 /** The CLI lines for a held server (design §5). */
@@ -96,6 +109,7 @@ module.exports = {
   legacyHttpsHoldLines,
   legacyHttpsNotice,
   legacyHttpsResolutionChange,
+  legacyHttpsResolutionRefusal,
   legacyHttpsStatus,
   legacyHttpsValue,
   legacyHttpsWarningLine,
