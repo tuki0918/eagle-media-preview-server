@@ -1,11 +1,10 @@
 const { readFileSync } = require("fs");
 const { createServer: createHttpServer } = require("http");
 const { createServer: createHttpsServer } = require("https");
-const { isIP } = require("net");
 const { randomBytes } = require("crypto");
 const { createAddressBlockList, normalizeClientAddress } = require("./addressBlockList.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
-const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, parseRequest } = require("./requestRoute.cjs");
+const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, classifyRoute, forwardedClientAddress, parseRequest } = require("./requestRoute.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { createSessionEpochReader } = require("./sessionEpoch.cjs");
@@ -53,7 +52,7 @@ interface AccessLogRecorder {
 interface ViewerServerOptions {
   accessLog?: AccessLogRecorder | null;
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
-  /** Believe X-Forwarded-For from a proxy on this machine. Off unless the admin confirms the proxy sets it. */
+  /** Read the device address from X-Forwarded-For on the Tailscale route only (design §4.7). Off by default. */
   trustForwardedFor?: boolean;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
@@ -653,9 +652,10 @@ function createViewerServer({
       if (!admitted) return;
       const { authority, peer, route, target: url } = admitted;
       if (url.pathname !== UPLOAD_PATH) dropStalledRequestBody(req, res, requestBodyTimeoutMs);
-      // Direct clients are dropped when they connect. On the external route the socket peer is used
-      // until forwarded addresses are read by the rules of design §4.7.
-      const requestAddress = route === "external" ? peer : displayClientAddress(req, trustForwardedFor);
+      // The log, the block list and the sign-in lockout all use this address. A direct client is the
+      // socket peer, already checked when it connected; X-Forwarded-For counts only on the external
+      // route, whose peer is the Tailscale proxy on this computer (design §4.7).
+      const requestAddress = route === "external" && trustForwardedFor ? forwardedClientAddress(req, peer) : peer;
       if (blockList.isBlocked(requestAddress)) {
         logBlocked(requestAddress, url.pathname);
         res.writeHead(403, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
@@ -1739,31 +1739,6 @@ function logAccess(accessLog: AccessLogRecorder, req: IncomingMessage, res: Serv
   }
   if (isRepeatedFailure(accessLog, `${ip}\u0000${pathname}\u0000${status}`)) return;
   accessLog.record({ ...base, type: "browse", event: pathname.replace(/^\/api\//, "") || "api", path: pathname });
-}
-
-// Requests relayed by a proxy on this machine (a tunnel for the custom domain) carry the real
-// client in X-Forwarded-For. A proxy that forwards the header unchanged lets the client choose
-// every hop, so it is believed only when the admin turns it on, only from loopback, and only its
-// last hop: proxies that append put the peer they saw there.
-function displayClientAddress(req: IncomingMessage, trustForwardedFor: boolean) {
-  const remote = normalizeClientAddress(clientAddress(req));
-  if (!trustForwardedFor || !isLoopbackAddress(remote)) return remote;
-  const header = req.headers["x-forwarded-for"];
-  const hops = (Array.isArray(header) ? header.join(",") : String(header || "")).split(",").map((hop) => hop.trim()).filter(Boolean);
-  const forwarded = normalizeClientAddress(stripForwardedPort(hops.at(-1) || ""));
-  return isIP(forwarded) ? forwarded : remote;
-}
-
-// Some proxies append "203.0.113.5:51234" or "[2001:db8::1]:443"; a bare IPv6 address is left as is.
-function stripForwardedPort(hop: string) {
-  const bracketed = hop.match(/^\[([^\]]+)\](?::\d+)?$/);
-  if (bracketed) return bracketed[1];
-  const ipv4WithPort = hop.match(/^(\d+\.\d+\.\d+\.\d+):\d+$/);
-  return ipv4WithPort ? ipv4WithPort[1] : hop;
-}
-
-function isLoopbackAddress(address: string) {
-  return address === "::1" || address.startsWith("127.");
 }
 
 function safeDecode(value: string) {

@@ -37,7 +37,7 @@ describe("settingsChange", () => {
     expect(serverRestartSettingsChanged(configured, { sharedLibraries: [] })).toBe(true);
   });
 
-  test("persists and restarts when trusting the local proxy changes", () => {
+  test("persists and restarts when trusting X-Forwarded-For changes", () => {
     expect(settingsPayloadChanged(baseSettings, { trustForwardedFor: false })).toBe(false);
     expect(settingsPayloadChanged(baseSettings, { trustForwardedFor: true })).toBe(true);
     expect(serverRestartSettingsChanged(baseSettings, { trustForwardedFor: true })).toBe(true);

@@ -79,6 +79,7 @@ const EVENT_LABELS: Record<string, string> = {
   address_unblocked: "Unblocked address",
   blocked: "Blocked",
   connect: "Connect failed",
+  forwarded_for_ignored: "Device addresses are now read only for Tailscale connections.",
   library_denied: "Library access denied",
   login_failure: "Sign-in failed",
   login_locked: "Sign-in locked",

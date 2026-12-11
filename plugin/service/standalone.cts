@@ -8,7 +8,7 @@ import { changedSettingFields, createSettingsStore, SettingsValidationError } fr
 const { stat } = require("fs").promises;
 const { join } = require("path");
 const { normalizeBlockedAddress } = require("./addressBlockList.cjs");
-const { createAccessLog } = require("./accessLog.cjs");
+const { FORWARDED_FOR_IGNORED, createAccessLog } = require("./accessLog.cjs");
 const { createFsBackend } = require("./fsBackend.cjs");
 const { libraryIdFor, libraryPathKey } = require("./libraryAccess.cjs");
 const { buildAccessUrl, getLanAddresses } = require("./runtime.cjs");
@@ -16,6 +16,7 @@ const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolve
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
+const { externalUrlIsSet } = require("./externalUrl.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
 interface ServeOptions {
@@ -246,12 +247,13 @@ async function runStandalone(argv: string[], {
   await accessLog.load();
   // Streaming starts below the status table; entries before it are only written to the file.
   let streaming = false;
+  const stream = <T,>(recorded: T) => {
+    if (recorded && options.follow && streaming) log(formatLogEntry(recorded, libraryName));
+    return recorded;
+  };
   const recorder = {
-    record(entry: Record<string, unknown>) {
-      const recorded = accessLog.record(entry);
-      if (options.follow && streaming) log(formatLogEntry(recorded, libraryName));
-      return recorded;
-    },
+    record: (entry: Record<string, unknown>) => stream(accessLog.record(entry)),
+    recordOnce: (entry: Record<string, unknown>) => stream(accessLog.recordOnce(entry)),
     touch(ip: string, user: string) {
       accessLog.touch(ip, user);
     },
@@ -330,6 +332,10 @@ async function runStandalone(argv: string[], {
       running.set(index, { url, viewer });
       serverStatus[index] = "running";
       recorder.record({ type: "system", event: "server_start", ip: "this computer", path: url });
+      // The switch applies to the Tailscale address only (design §4.7); without one it does nothing.
+      if (config.common.trustForwardedFor && !externalUrlIsSet(server.externalUrl)) {
+        recorder.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
+      }
     } catch (error) {
       if (error instanceof StartBlockedError) {
         // The viewer's own check on what it was given (design §4.6): the same typed refusal.

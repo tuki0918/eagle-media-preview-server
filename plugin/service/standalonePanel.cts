@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 const { accessLogCsv } = require("./accessLog.cjs");
 const { serveStatic, securityHeaders } = require("./static.cjs");
 const { SettingsBusyError } = require("./settingsLock.cjs");
-const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, tooManyHeaderLines } = require("./requestRoute.cjs");
+const { MAX_HEADER_BYTES, admitBeforeExpectations, applyHeaderLimits, hasProxyHeaders, tooManyHeaderLines } = require("./requestRoute.cjs");
 
 export const DEFAULT_PANEL_PORT = 41531;
 
@@ -135,10 +135,18 @@ export async function startStandalonePanel(controls: PanelControls, {
   function admit(req: IncomingMessage, res: ServerResponse) {
     for (const [name, value] of Object.entries(securityHeaders)) res.setHeader(name, value as string);
     res.setHeader("Cache-Control", "no-store");
-    if (!tooManyHeaderLines(req)) return true;
-    res.setHeader("Connection", "close");
-    json(res, 431, { error: "Too many request headers" });
-    return false;
+    if (tooManyHeaderLines(req)) {
+      res.setHeader("Connection", "close");
+      json(res, 431, { error: "Too many request headers" });
+      return false;
+    }
+    // The panel is never put behind a proxy: only the viewer port is (design §4.10). A request a
+    // proxy relayed is refused even with the right Host, Origin and token.
+    if (hasProxyHeaders(req)) {
+      json(res, 403, { error: "The management panel can't be opened through a proxy. Open the 127.0.0.1 URL printed by the CLI on this computer." });
+      return false;
+    }
+    return true;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {

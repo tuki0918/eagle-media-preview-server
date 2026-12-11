@@ -71,10 +71,12 @@ async function freePort() {
 
 // Like Tailscale Serve: TLS ends here, and the request goes on as origin-form HTTP/1.1 to the
 // viewer on loopback, Host kept, X-Forwarded-For overwritten with the client it saw.
-async function startFrontend(backendPort: () => number, { forwardedFor }: { forwardedFor?: string } = {}) {
+// `forwardedFor` stands for the device it saw: fixed, or chosen per request by the test.
+async function startFrontend(backendPort: () => number, { forwardedFor }: { forwardedFor?: string | (() => string) } = {}) {
   const { cert, key } = await testCertificate();
   const server = createHttpsServer({ cert, key }, (req, res) => {
-    const headers: IncomingHttpHeaders = { ...req.headers, "x-forwarded-for": forwardedFor ?? req.socket.remoteAddress };
+    const seen = typeof forwardedFor === "function" ? forwardedFor() : forwardedFor;
+    const headers: IncomingHttpHeaders = { ...req.headers, "x-forwarded-for": seen ?? req.socket.remoteAddress };
     delete headers.connection;
     const upstream = httpRequest({ host: "127.0.0.1", port: backendPort(), method: req.method, path: req.url, headers, agent: false }, (response) => {
       const out = { ...response.headers };
@@ -269,7 +271,7 @@ async function mediaFixture() {
 tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, library limits, foreign Origin and wrong Host", async () => {
   const { eagleClient, libraryPath, stars } = await mediaFixture();
   let backendPort = 0;
-  // The frontend says the client is somewhere else; until design §4.7 (S4) the peer is used.
+  // The frontend says which device it saw; with the switch on, that address is used (design §4.7).
   const frontendPort = await startFrontend(() => backendPort, { forwardedFor: "203.0.113.7" });
   const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
   const entries: Array<Record<string, unknown>> = [];
@@ -348,9 +350,11 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   }
   assert.equal((await direct(`http://127.0.0.1:${backendPort}/api/auth/status`, { headers: { Host: `viewer.emps-test.ts.net:${frontendPort}`, Via: "1.1 lan" } })).status, 200);
 
-  // Activity: the socket peer, not the forwarded address (design §4.7 is S4).
-  const ips = new Set(entries.filter((entry) => entry.type === "auth").map((entry) => entry.ip));
-  assert.deepEqual([...ips], ["127.0.0.1"]);
+  // Activity: the device the frontend saw, not the frontend itself. A request refused with 421 has
+  // no route, so it is the frontend's (design §4.7 reads the header on the external route only).
+  const ips = (misdirected: boolean) => new Set(entries.filter((entry) => entry.type === "auth" && (entry.event === "misdirected") === misdirected).map((entry) => entry.ip));
+  assert.deepEqual([...ips(false)], ["203.0.113.7"]);
+  assert.deepEqual([...ips(true)], ["127.0.0.1"]);
 
   // Sign-out: the jar drops the cookie, and the old token is refused.
   const token = stored.value;
@@ -361,6 +365,48 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   assert.equal(await signedIn(send, externalOrigin), false);
   const replay = await (await browser()).send(`${externalOrigin}/api/auth/status`, { headers: { Cookie: `${cookieName}=${token}` } });
   assert.equal(replay.json().authenticated, false);
+});
+
+tlsTest("through a TLS frontend: the device the proxy saw is logged, locked out and blocked, whatever the browser sends", async () => {
+  let backendPort = 0;
+  let seen = "203.0.113.9";
+  const frontendPort = await startFrontend(() => backendPort, { forwardedFor: () => seen });
+  const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
+  const entries: Array<Record<string, unknown>> = [];
+  const { epochFile } = await epochStore(join(await settingsDir(), "settings.json"));
+  const viewer = await startViewer({
+    sessionEpochFile: epochFile,
+    externalUrl: `${externalOrigin}/`,
+    trustForwardedFor: true,
+    accessLog: { record: (entry: Record<string, unknown>) => entries.push(entry), touch() {} },
+  });
+  backendPort = viewer.status().port;
+  const { send } = await browser();
+  // The browser claims to be another device; the proxy replaces the header.
+  const spoof = { "X-Forwarded-For": "198.51.100.1" };
+  const login = (password: string) => send(`${externalOrigin}/api/auth/login`, { method: "POST", headers: { Origin: externalOrigin, ...spoof }, body: { username: "admin", password } });
+  assert.equal((await login("wrong")).status, 401);
+  assert.deepEqual(entries.filter((entry) => entry.type === "auth").map((entry) => entry.ip), ["203.0.113.9"]);
+
+  // The lockout is that device's: four more failures lock it, and another device signs in.
+  for (let index = 0; index < 3; index += 1) assert.equal((await login("wrong")).status, 401);
+  assert.equal((await login("wrong")).status, 429);
+  seen = "203.0.113.10";
+  assert.equal((await login(PASSWORD)).status, 200);
+
+  // The block list: the spoofed address is nobody's, the address the proxy saw is refused at once.
+  const status = async () => (await send(`${externalOrigin}/api/auth/status`, { headers: spoof })).status;
+  seen = "203.0.113.9";
+  viewer.setBlockedAddresses([{ address: "198.51.100.1" }]);
+  assert.equal(await status(), 200);
+  viewer.setBlockedAddresses([{ address: "203.0.113.9" }]);
+  assert.equal(await status(), 403);
+  seen = "203.0.113.10";
+  assert.equal(await status(), 200);
+  seen = "203.0.113.9";
+  viewer.setBlockedAddresses([]);
+  assert.equal(await status(), 200);
+  assert.deepEqual(entries.filter((entry) => entry.event === "blocked").map((entry) => entry.ip), ["203.0.113.9"]);
 });
 
 tlsTest("through a TLS frontend: a standalone (read-only) server refuses writes for every role", async () => {

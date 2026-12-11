@@ -73,6 +73,31 @@ function admitBeforeExpectations(server: Server, { admit, expectationFailed }: {
   });
 }
 
+/**
+ * The device behind the Tailscale proxy (design §4.7): only for the external route, and only when
+ * the admin turned the switch on. Serve and the verified Caddy recipe replace X-Forwarded-For with
+ * the one address they saw, so exactly one line holding exactly one IP is believed. Anything else
+ * (no line, two lines, a list, a port, brackets, a zone or garbage) is not what those proxies send,
+ * and the socket peer is used.
+ */
+function forwardedClientAddress(req: IncomingMessage, peer: string) {
+  const values: string[] = [];
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    if (req.rawHeaders[index].toLowerCase() === "x-forwarded-for") values.push(req.rawHeaders[index + 1]);
+  }
+  if (values.length !== 1) return peer;
+  const value = values[0].trim();
+  const family = isIP(value);
+  if (family === 4) return value;
+  if (family !== 6 || value.includes("%")) return peer;
+  // One spelling per address, so the lockout and the log never see two names for one device.
+  const address = new URL(`http://[${value}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(address);
+  if (!mapped) return address;
+  const [high, low] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
+  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+}
+
 function tooManyHeaderLines(req: IncomingMessage) {
   return req.rawHeaders.length / 2 > MAX_HEADER_LINES;
 }
@@ -80,17 +105,23 @@ function tooManyHeaderLines(req: IncomingMessage) {
 function parseRequest(req: IncomingMessage, scheme: ListenerScheme): RequestParse {
   if (tooManyHeaderLines(req)) return { ok: false, status: 431 };
   const hostLines: string[] = [];
-  let hasProxyHeaders = false;
   for (let index = 0; index < req.rawHeaders.length; index += 2) {
-    const name = req.rawHeaders[index].toLowerCase();
-    if (name === "host") hostLines.push(req.rawHeaders[index + 1]);
-    else if (PROXY_HEADERS.has(name) || name.startsWith("tailscale-")) hasProxyHeaders = true;
+    if (req.rawHeaders[index].toLowerCase() === "host") hostLines.push(req.rawHeaders[index + 1]);
   }
   if (hostLines.length !== 1) return { ok: false, status: 400 };
   const authority = parseAuthority(hostLines[0], scheme);
   const target = parseTarget(req.url);
   if (!authority || !target) return { ok: false, status: 400 };
-  return { ok: true, request: { target, authority, hasProxyHeaders } };
+  return { ok: true, request: { target, authority, hasProxyHeaders: hasProxyHeaders(req) } };
+}
+
+/** Whether a proxy (Tailscale Serve, a tunnel, a reverse proxy) handled the request on its way here. */
+function hasProxyHeaders(req: IncomingMessage) {
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    const name = req.rawHeaders[index].toLowerCase();
+    if (PROXY_HEADERS.has(name) || name.startsWith("tailscale-")) return true;
+  }
+  return false;
 }
 
 // reg-name (LDH labels), an IPv4 dotted quad or a bracketed IPv6 address, then an optional port.
@@ -195,6 +226,8 @@ module.exports = {
   admitBeforeExpectations,
   applyHeaderLimits,
   classifyRoute,
+  forwardedClientAddress,
+  hasProxyHeaders,
   parseRequest,
   tooManyHeaderLines,
 };

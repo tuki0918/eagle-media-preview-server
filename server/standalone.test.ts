@@ -518,8 +518,8 @@ test("the management panel saves shared settings, preserves editable drafts and 
     const address = "198.51.100.7";
     const proxied = () => fetch(viewer.origin + "/api/auth/status", { headers: { "X-Forwarded-For": address } });
     const direct = () => fetch(viewer.origin + "/api/auth/status");
-    // A loopback request with proxy headers isn't served (design §4.2), whatever trustForwardedFor
-    // says, so the block list can't be reached through a local proxy until the Tailscale route (S3/S4).
+    // A loopback request with proxy headers isn't served on the local route (design §4.2), whatever
+    // trustForwardedFor says. Forwarded addresses are read only on the Tailscale route (§4.7).
     assert.equal((await proxied()).status, 421);
     assert.equal((await direct()).status, 200);
     const blocked = await post("/api/settings/block", { address });
@@ -530,8 +530,8 @@ test("the management panel saves shared settings, preserves editable drafts and 
     assert.equal((await post("/api/settings/unblock", { address })).status, 200);
     assert.equal((await direct()).status, 200);
 
-    // That a block reaches the running viewer is checked through a LAN peer in
-    // "a block or unblock in the panel reaches the running viewer at once".
+    // That a block reaches the running viewer is checked through a LAN peer and through the
+    // Tailscale route in the two "a block or unblock in the panel reaches the running viewer" tests.
 
     const revisionAfterSave = saved.form.revision;
     const invalidHttps = await post("/api/settings/switch", { revision: revisionAfterSave, field: "httpsEnabled", checked: true });
@@ -563,8 +563,7 @@ test("the management panel saves shared settings, preserves editable drafts and 
   }
 });
 
-// This computer's own LAN address reaches the viewer as a device on the network: the only kind of
-// client a block applies to before the Tailscale route (S3/S4).
+// This computer's own LAN address reaches the viewer as a device on the network.
 const lanIpv4 = Object.values(networkInterfaces()).flat().find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address || "";
 
 test.skipIf(!lanIpv4)("a block or unblock in the panel reaches the running viewer at once", async () => {
@@ -607,6 +606,60 @@ test.skipIf(!lanIpv4)("a block or unblock in the panel reaches the running viewe
     assert.equal(await fromLan(), 0);
     assert.equal((await post("/api/settings/unblock", { address: lanIpv4 })).status, 200);
     assert.equal(await fromLan(), 200);
+  } finally {
+    await running.stop();
+  }
+});
+
+// Tailscale Serve reaches the viewer on loopback with Host set to the Tailscale address and the
+// device it saw in X-Forwarded-For (design §4.7); a block from the panel applies to that device.
+test("a block or unblock in the panel reaches the running viewer at once, through the Tailscale route", async () => {
+  const dir = await workspace();
+  const library = await createLibrary(dir, "Photos");
+  const port = await freePort();
+  await writeSettings(dir, {
+    port,
+    externalUrl: REMOTE_URL,
+    authEnabled: true,
+    authUsers: REMOTE_USERS,
+    trustForwardedFor: true,
+    autoStart: true,
+    sharedLibraries: [{ path: library, name: "Photos" }],
+  });
+  await writeFile(join(dir, "index.html"), "<title>Media Preview Server</title>");
+  await writeFile(join(dir, "app.js"), "");
+  const running = await runStandalone(["--panel", "--panel-port", "0"], { log: () => {}, panelAssets: dir, panelStateDir: dir, lanAddresses: [] });
+  try {
+    const url = new URL(running.panelUrl);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+    const post = (path: string, input: unknown) => fetch(url.origin + path, { method: "POST", headers, body: JSON.stringify(input) });
+    const status = await (await fetch(url.origin + "/api/status", { headers })).json();
+    assert.equal(status.servers[0].state, "running");
+    const viaServe = (device: string) => new Promise<number>((resolveStatus, rejectStatus) => {
+      const request = httpGet({
+        host: "127.0.0.1",
+        port,
+        path: "/api/auth/status",
+        agent: false,
+        headers: { Host: new URL(REMOTE_URL).host, "X-Forwarded-For": device },
+      }, (response) => {
+        response.resume();
+        response.once("end", () => resolveStatus(response.statusCode || 0));
+      });
+      request.once("error", rejectStatus);
+    });
+    const device = "100.101.102.103";
+    assert.equal(await viaServe(device), 200);
+    assert.equal((await post("/api/settings/block", { address: device })).status, 200);
+    assert.equal(await viaServe(device), 403);
+    // Another device through the same proxy, and this computer, are still served.
+    assert.equal(await viaServe("100.101.102.104"), 200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/auth/status`)).status, 200);
+    assert.equal((await post("/api/settings/unblock", { address: device })).status, 200);
+    assert.equal(await viaServe(device), 200);
+    const blocked = (await (await fetch(`${url.origin}/api/activity?type=auth`, { headers })).json()).recent
+      .filter((entry: { event: string }) => entry.event === "blocked");
+    assert.deepEqual(blocked.map((entry: { ip: string }) => entry.ip), [device]);
   } finally {
     await running.stop();
   }

@@ -5,7 +5,7 @@ const { homedir, networkInterfaces } = require("os");
 const { createEagleLibrarySwitcher } = require("./eagleClient.cjs");
 const { BYTES_PER_MB } = require("./upload.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
-const { accessLogCsv, createAccessLog } = require("./accessLog.cjs");
+const { FORWARDED_FOR_IGNORED, accessLogCsv, createAccessLog } = require("./accessLog.cjs");
 const { normalizeBlockedAddress, normalizeBlockedAddresses } = require("./addressBlockList.cjs");
 const { serverRestartSettingsChanged } = require("./settingsChange.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
@@ -863,6 +863,18 @@ function createServerManager({
     }
   }
 
+  // Before design §4.7, the switch believed any proxy on this computer. It now applies only to the
+  // Tailscale address, so a switch left on without one does nothing, and Activity says so once.
+  async function noteIgnoredForwardedFor(settings: PluginSettings) {
+    if (!settings.trustForwardedFor || externalUrlIsSet(settings.externalUrl)) return;
+    try {
+      await accessLog.load();
+      accessLog.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
+    } catch {
+      // Starting the server never depends on its log entry.
+    }
+  }
+
   // A switch while the plugin was closed sends no event, so each start also notes what is open. It
   // is its own entry so that a slow or unavailable Eagle never holds up the start; without an answer
   // nothing is logged.
@@ -947,6 +959,7 @@ function createServerManager({
       stateOverride = "running";
       lastError = "";
       logSystemEvent("server_start");
+      await noteIgnoredForwardedFor(settings);
       logOpenLibrary(attempt);
     } catch (error) {
       starting = null;
