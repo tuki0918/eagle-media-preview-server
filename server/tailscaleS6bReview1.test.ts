@@ -3,7 +3,7 @@ import { afterEach, test } from "vitest";
 import { profile } from "./fixtures/fakeTailscale";
 import { harness, offerFor } from "./fixtures/tailscaleHarness";
 
-// S6b code review round 1 (`code-review-s6b-1.md`), finding 8: §6 step 4'. Without a certificate
+// HTTPS Certificates off for this Mac. Without a certificate
 // name for this Mac in the status's CertDomains, nothing that creates a mapping is offered or sent.
 
 const cleanups: Array<() => unknown> = [];
@@ -38,7 +38,7 @@ test("HTTPS turned off after the offer → Turn on refused with https_off before
   assert.equal(h.api.posts().length, 0);
 });
 
-// Finding 3: the readiness used to decide is the final status read's; a
+// The readiness used to decide is the final status read's; a
 // status read that drops this Mac's certificate name between the two reads blocks creation.
 test("second status read without CertDomains → no Turn on offer, and act refuses without a POST", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });

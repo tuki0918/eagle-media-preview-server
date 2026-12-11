@@ -161,7 +161,7 @@ export function SettingsForm({
               autoComplete="off"
               spellCheck={false}
               disabled={networkNameDisabled}
-              // The example also while disabled (owner, S6f).
+              // The example also while disabled, so the field says what it takes.
               placeholder="hostname.local"
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}

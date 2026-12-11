@@ -7,7 +7,7 @@ import { changedSettingFields, createSettingsStore, SettingsValidationError } fr
 // standalone.json (or given with --library), on top of the plugin's settings.json.
 const { stat } = require("fs").promises;
 const { join, sep } = require("path");
-import type { LegacyHttpsValue } from "./legacyHttps.cjs";
+import type { LegacyHttpsLaunch, LegacyHttpsValue } from "./legacyHttps.cjs";
 const { homedir } = require("os");
 const { normalizeBlockedAddress } = require("./addressBlockList.cjs");
 const { FORWARDED_FOR_IGNORED, createAccessLog } = require("./accessLog.cjs");
@@ -70,6 +70,8 @@ interface StandaloneConfig {
   libraryProtection: Set<string> | null;
   servers: ServerPlan[];
   settingsPath: string;
+  /** standalone.json's path, read or not. */
+  configPath: string;
   source: string;
 }
 
@@ -198,7 +200,7 @@ function tailscaleCommandLines(index: number, command: string | null): string[] 
   ];
 }
 
-/** A B1 or B2 resolution refused by the start check: the old settings stay as they are. */
+/** A built-in HTTPS resolution refused by the start check: the old settings stay as they are. */
 function legacyResolutionBlocked(block: { code: string; fix: string }) {
   const reason = block.code === "remote_requires_password"
     ? "Add a user with a password in Settings → Access, and turn on Password protection."
@@ -293,6 +295,15 @@ async function runStandalone(argv: string[], {
   function noteIgnoredForwardedFor() {
     if (!config.common.trustForwardedFor || config.servers.every((server) => externalUrlIsSet(server.externalUrl))) return;
     recorder.recordOnce({ type: "system", event: FORWARDED_FOR_IGNORED, ip: "this computer" });
+  }
+
+  // Where a held server's address is set, for its CLI lines.
+  function holdLaunch(): LegacyHttpsLaunch {
+    const settingsPath = tildePath(config.settingsPath);
+    const configPath = tildePath(config.configPath);
+    if (config.source === "command line") return { kind: "library", settingsPath };
+    if (config.source === config.configPath) return { kind: "entry", configPath, settingsPath };
+    return { kind: "shared", configPath, settingsPath };
   }
 
   function heldByLegacyHttps(index: number) {
@@ -499,7 +510,7 @@ async function runStandalone(argv: string[], {
       if (heldByLegacyHttps(index)) {
         // What to change, and where. The other servers start.
         log("");
-        for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw })) log(line);
+        for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw, launch: holdLaunch() })) log(line);
       } else {
         if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
         // The copy path: no switch in the CLI.
@@ -675,7 +686,7 @@ async function runStandalone(argv: string[], {
     });
   }
 
-  // The legacy banner in the panel: Set up Tailscale, Use without encryption, or
+  // The built-in HTTPS banner in the panel: Set up Tailscale, Use without encryption, or
   // Close. A resolution is written under the settings lock with a new epoch, then the server starts:
   // the hold was all that kept it from starting. Close hides the notice and changes nothing else.
   // A resolution applies only to the settings the banner was shown for: `revision` is the one
@@ -694,9 +705,8 @@ async function runStandalone(argv: string[], {
           throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
         }
       }
-      // The form's other changes go with the resolution in one write: saved apart
-      // first, they would be checked against the built-in HTTPS being given up (an expired
-      // certificate refuses them), and a second request could fail after the first was saved.
+      // The form's other changes go with the resolution in one write, so a second request can't fail
+      // after the first was saved.
       const withForm = !dismiss && payload.settings !== undefined;
       if (withForm && running.size) throw new PanelRequestError("Stop the viewer server before saving settings", 409);
       const { before, settings, result } = await settingsStore.update((current) => {

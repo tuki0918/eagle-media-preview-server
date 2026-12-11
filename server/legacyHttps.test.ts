@@ -360,10 +360,12 @@ test("held CLI: one held server among several is skipped with what to change; th
   assert.ok(text.includes([
     `Server 2 (port ${second}, from ${source}) was not started:`,
     "it uses the removed built-in HTTPS.",
-    "  For Tailscale: set \"host\": \"127.0.0.1\", add \"externalUrl\": \"https://<name>.ts.net\",",
-    "    set \"httpsEnabled\": false, and turn on password protection in the plugin.",
-    "  For unencrypted access on this network: set \"httpsEnabled\": false.",
+    `  For Tailscale: in server 2 of ${source}, set "httpsEnabled": false and "host": "127.0.0.1",`,
+    "    add \"externalUrl\": \"https://<name>.ts.net\", and turn on password protection in the plugin.",
+    `  For unencrypted access on this network: in server 2 of ${source}, set "httpsEnabled": false and remove "externalUrl".`,
   ].join("\n")), text);
+  // The marker is the entry's own, so no other server depends on it.
+  assert.doesNotMatch(text, /stay held/);
   assert.doesNotMatch(text, /Server 1 \(/);
   await untouched();
 });
@@ -383,6 +385,86 @@ test("held CLI: every server held exits with the documented code and one message
   assert.equal(text.match(/was not started:/g)?.length, 2);
   assert.equal(await listening(first), false);
   assert.equal(await listening(second), false);
+});
+
+const tilde = (path: string) => path.replace(require("node:os").homedir(), "~");
+
+test("held CLI: an entry that inherits true says to change the entry, and that the others stay held", async () => {
+  const dir = await tempDir();
+  const [first, second] = [await freePort(), await freePort()];
+  const { configPath, lines, run, settingsPath } = await cli(dir, [{ port: first }, { port: second }], { httpsEnabled: true, authEnabled: true, authUsers: USERS });
+  await run.then(() => assert.fail("every server is held"), () => {});
+  const text = lines.join("\n");
+  assert.ok(text.includes([
+    `Server 1 (port ${first}, from ${tilde(settingsPath)}) was not started:`,
+    "it uses the removed built-in HTTPS.",
+    `  For Tailscale: in server 1 of ${tilde(configPath)}, set "httpsEnabled": false and "host": "127.0.0.1",`,
+    "    add \"externalUrl\": \"https://<name>.ts.net\", and turn on password protection in the plugin.",
+    `  For unencrypted access on this network: in server 1 of ${tilde(configPath)}, set "httpsEnabled": false and remove "externalUrl".`,
+    `  Other servers that take "httpsEnabled" from ${tilde(settingsPath)} stay held.`,
+  ].join("\n")), text);
+  // Following it for server 1 starts server 1 on its address; server 2 stays held.
+  const photos = await createLibrary(dir, "Again");
+  await writeFile(configPath, JSON.stringify({ servers: [
+    { libraries: [photos], port: first, httpsEnabled: false, host: "127.0.0.1", externalUrl: TAILSCALE },
+    { libraries: [photos], port: second },
+  ] }));
+  const again = await runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log2.jsonl")], { log: () => {}, lanAddresses: [] });
+  cleanups.push(() => again.stop());
+  assert.equal(await listening(first), true);
+  assert.equal(await listening(second), false);
+  const config = await resolveStandaloneConfig({ settingsPath, configPath });
+  assert.equal(config.servers[0].externalUrl, TAILSCALE);
+});
+
+test("held CLI: with --library, the address goes on the command line and the marker in the settings file", async () => {
+  const dir = await tempDir();
+  const photos = await createLibrary(dir);
+  const port = await freePort();
+  const settingsPath = await settingsFile(dir, { port, httpsEnabled: true, authEnabled: true, authUsers: USERS });
+  const lines: string[] = [];
+  const argv = ["--settings", settingsPath, "--library", photos, "--port", String(port), "--access-log", join(dir, "log.jsonl")];
+  const error = await runStandalone(argv, { log: (line: string) => lines.push(line), lanAddresses: [] }).then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
+  assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
+  const text = lines.join("\n");
+  assert.ok(text.includes([
+    `  For Tailscale: set "httpsEnabled": false in ${tilde(settingsPath)}, turn on password protection in the plugin,`,
+    "    and add --host 127.0.0.1 --external-url https://<name>.ts.net to this command.",
+    `  For unencrypted access on this network: set "httpsEnabled": false in ${tilde(settingsPath)}, and leave out --external-url.`,
+  ].join("\n")), text);
+  assert.doesNotMatch(text, /standalone\.json/);
+  // Following it starts the server on the Tailscale address.
+  await writeFile(settingsPath, JSON.stringify({ ...(await stored(settingsPath)), httpsEnabled: false }));
+  const tailscale = ["--host", "127.0.0.1", "--external-url", TAILSCALE];
+  assert.equal((await resolveStandaloneConfig({ settingsPath, libraries: [photos], port: String(port), host: "127.0.0.1", externalUrl: TAILSCALE })).servers[0].externalUrl, TAILSCALE);
+  const running = await runStandalone([...argv, ...tailscale], { log: () => {}, lanAddresses: [] });
+  cleanups.push(() => running.stop());
+  assert.equal(await listening(port), true);
+});
+
+test("held CLI: the plugin's shared libraries take no address, so the lines say to name the server", async () => {
+  const dir = await tempDir();
+  const photos = await createLibrary(dir);
+  const settingsPath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, externalUrl: TAILSCALE, libraryProtectionEnabled: true, sharedLibraries: [{ path: photos, name: "Photos" }] });
+  // The default standalone.json lives in the home folder; this one has none.
+  const home = process.env.HOME;
+  process.env.HOME = dir;
+  try {
+    const lines: string[] = [];
+    const error = await runStandalone(["--settings", settingsPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] })
+      .then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
+    assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
+    const text = lines.join("\n");
+    const settings = tilde(settingsPath);
+    assert.ok(text.includes([
+      `  For Tailscale: set "httpsEnabled": false in ${settings}, turn on password protection in the plugin, and run with`,
+      "    --library <path> --host 127.0.0.1 --external-url https://<name>.ts.net,",
+      `    or list the server with its "externalUrl" in ${tilde(join(dir, ".eagle-media-preview-server", "standalone.json"))}. The shared libraries take no address.`,
+      `  For unencrypted access on this network: set "httpsEnabled": false in ${settings}.`,
+    ].join("\n")), text);
+  } finally {
+    process.env.HOME = home;
+  }
 });
 
 test("held CLI: an inherited true with the server's own false starts that server", async () => {
@@ -492,7 +574,7 @@ test("a stale, repeated or unconfirmed resolution writes nothing, keeps the epoc
   }
 });
 
-test("D6 clears a saved Tailscale address and keeps where the server listens", async () => {
+test("Use without encryption clears a saved Tailscale address and keeps where the server listens", async () => {
   for (const kind of PATHS) {
     for (const host of ["127.0.0.1", "0.0.0.0"]) {
       const label = `${kind} ${host}`;
@@ -525,7 +607,33 @@ test("a held save keeps certificate fields the file doesn't have out of it", asy
   }
 });
 
-// Review round 2.
+test("certificate paths that aren't strings are never read: the settings load, save and resolve, and keep them as stored", async () => {
+  // A value String() can't convert, and a number.
+  const key = { file: "key.pem", toString: "key.pem" };
+  for (const kind of PATHS) {
+    const dir = await tempDir();
+    const path = await managementPath(kind, dir, { port: await freePort(), authEnabled: true, authUsers: USERS, httpsEnabled: true, httpsCertPath: 7, httpsKeyPath: key });
+    assert.equal((await createSettingsStore({ filePath: path.filePath }).load()).legacyHttps, "on", kind);
+    const kept = async (label: string) => {
+      const file = await stored(path.filePath);
+      assert.deepEqual({ cert: file.httpsCertPath, key: file.httpsKeyPath }, { cert: 7, key }, `${kind} ${label}`);
+      return file;
+    };
+    await path.saveAutoStart();
+    assert.equal((await kept("save")).httpsEnabled, true, kind);
+    const result = await path.resolve({ to: "http" }, await path.revision());
+    assert.ok(result.ok, `${kind}: ${result.error}`);
+    assert.equal((await kept("resolution")).httpsEnabled, false, kind);
+  }
+  // The same values in a standalone.json server entry are accepted and not read either.
+  const dir = await tempDir();
+  const photos = await createLibrary(dir);
+  const settingsPath = await settingsFile(dir, { port: await freePort() });
+  const configPath = join(dir, "standalone.json");
+  await writeFile(configPath, JSON.stringify({ servers: [{ libraries: [photos], port: await freePort(), httpsEnabled: true, httpsCertPath: 7, httpsKeyPath: key }] }));
+  const config = await resolveStandaloneConfig({ settingsPath, configPath });
+  assert.equal(config.servers[0].legacyHttps.value, "on");
+});
 
 test("a panel resolution checks the forwarded-address switch like start-up, reload and save do", async () => {
   const ignored = async (panel: Awaited<ReturnType<typeof standalonePanel>>) =>
@@ -534,7 +642,7 @@ test("a panel resolution checks the forwarded-address switch like start-up, relo
     const dir = await tempDir();
     const panel = await standalonePanel(dir, { port: await freePort(), host, externalUrl: TAILSCALE, trustForwardedFor: true, authEnabled: true, authUsers: USERS, httpsEnabled: true });
     assert.equal(await ignored(panel), 0, `${host}: the Tailscale address is set at start-up`);
-    // D6 clears the address, so the switch no longer applies: Activity says so at once.
+    // Use without encryption clears the address, so the switch no longer applies: Activity says so at once.
     const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).revision });
     assert.equal(reply.status, 200, await reply.clone().text());
     assert.equal((await reply.json()).servers[0].state, "running", host);

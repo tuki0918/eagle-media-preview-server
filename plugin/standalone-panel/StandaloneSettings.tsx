@@ -3,7 +3,7 @@ import { authUserKey, SettingsForm } from "../components/SettingsForm";
 import { ServerAlert, ServerStartAlert } from "../components/ServerAlert";
 import { ServerStatusPanel } from "../components/ServerStatusPanel";
 import { LegacyHttpsBanner } from "../components/LegacyHttpsBanner";
-import { dialogs } from "../remoteAccess";
+import { banners, dialogs } from "../remoteAccess";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 import { createQrDataUrl } from "../qrCode";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
@@ -24,6 +24,10 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, onPow
 }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
+  // The banner brought back by Show options after it was closed; Close hides it again.
+  const [optionsShown, setOptionsShown] = useState(false);
+  const held = Boolean(server.legacyHttps?.held);
+  const bannerShown = held && Boolean(server.legacyHttps?.notice || optionsShown);
   const qrSrc = useMemo(() => server.url ? createQrDataUrl(server.url) : "", [server.url]);
 
   useEffect(() => {
@@ -44,15 +48,22 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, onPow
 
   return (
     <>
-      {server.state === "error" && !pending && <ServerStartAlert message={server.error} port={server.port} />}
+      {server.state === "error" && !pending && (held && onLegacyHttps
+        // A start refused by the hold: why, and the way back to the banner's choices once closed.
+        ? <ServerAlert title="Could not start the server" message={banners.b1.message}
+          action={bannerShown ? undefined : { label: "Show options", onClick: () => setOptionsShown(true), disabled: busy }} />
+        : <ServerStartAlert message={server.error} port={server.port} />)}
       {copyError && <ServerAlert title="Could not copy the endpoint URL" message={copyError} />}
       <ServerStatusPanel
-        banner={server.legacyHttps?.notice && onLegacyHttps ? (
+        banner={bannerShown && onLegacyHttps ? (
           <LegacyHttpsBanner
             disabled={pending !== null || busy}
             onSetUpTailscale={() => onLegacyHttps("set_up")}
             onUseWithoutEncryption={() => onLegacyHttps("http")}
-            onClose={() => onLegacyHttps("dismiss")}
+            onClose={() => {
+              setOptionsShown(false);
+              onLegacyHttps("dismiss");
+            }}
           />
         ) : null}
         authEnabled={server.authEnabled}
@@ -111,6 +122,9 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
   const [expanded, setExpanded] = useState(true);
   const [libraryPath, setLibraryPath] = useState("");
   const [busy, setBusy] = useState(false);
+  // Set up Tailscale in the banner: while held, the next save with an address resolves the hold, also
+  // when the address was saved before.
+  const [legacySetUp, setLegacySetUp] = useState(false);
   const [switching, setSwitching] = useState<PanelSettingSwitch | null>(null);
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null);
   const unshared = useRef(new Map<string, SharedLibrary>());
@@ -124,6 +138,11 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       libraries.push({ ...library, id: library.path, current: false, shared: false });
     }
   }
+  const held = Boolean(server.httpsEnabled || server.legacyHttps?.held);
+  // Set up Tailscale's flow ends with the hold.
+  useEffect(() => {
+    if (!held) setLegacySetUp(false);
+  }, [held]);
   const passwordFor = (user: AuthUser) => {
     const key = authUserKey(user);
     return Object.hasOwn(passwords, key) ? passwords[key] : "";
@@ -239,10 +258,11 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             : library),
         },
       };
-      // A first address while the server is held for built-in HTTPS: the address is the explicit
-      // resolution, saved together with the form's other changes.
+      // While the server is held for built-in HTTPS, a first address, or any address after Set up
+      // Tailscale, is the explicit resolution, saved together with the form's other changes.
       const newUrl = String(draft.externalUrl || "").trim();
-      const resolving = newUrl !== "" && !String(form.settings.externalUrl || "").trim() && (server.httpsEnabled || Boolean(server.legacyHttps?.held));
+      const firstAddress = !String(form.settings.externalUrl || "").trim();
+      const resolving = newUrl !== "" && (firstAddress || legacySetUp) && held;
       if (resolving) {
         await resolveWithAddress(payload, newUrl);
         return;
@@ -305,6 +325,8 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     if (action === "set_up") {
       setExpanded(true);
       setTab("general");
+      setLegacySetUp(true);
+      setNotice({ message: "Enter the HTTPS address, or check the one shown, then click Save settings: built-in HTTPS turns off and the server starts at that address.", error: false });
       return;
     }
     if (action === "http") {

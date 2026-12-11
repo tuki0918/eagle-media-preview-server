@@ -159,7 +159,7 @@ async function runSeed(seed: number) {
       call = manager.libraries({ current: null, userDataPath: dir });
     } else {
       // Another window changes a setting the plugin applies only on its next start. Where stores have
-      // no lock between them (Linux, owner decision 15; Eagle doesn't run there), two writers at once
+      // no lock between them (Linux, by choice: Node has no flock, and Eagle doesn't run there), two writers at once
       // can lose a write by design, so there this write runs alone, with everything else settled.
       if (!settingsLockSupported) await Promise.all(pending);
       call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null);

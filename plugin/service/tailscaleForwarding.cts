@@ -63,7 +63,7 @@ type Locked = <T>(task: (saved: SavedSettings) => Promise<T>) => Promise<T>;
 
 /**
  * Runs the final decision and the POST while this server's listener can't change (the plugin's
- * manager queue, S2). `current()` reads the settings and the listener at that moment; `locked`
+ * manager queue). `current()` reads the settings and the listener at that moment; `locked`
  * binds the saved settings to the POST's dispatch.
  */
 type Settled = <T>(task: (current: () => Promise<ServerState>, locked: Locked) => Promise<T>) => Promise<T>;
@@ -104,7 +104,7 @@ interface BoundTarget {
 
 interface Offer {
   readonly action: ActionKind;
-  /** The dialog the button opens before act(): D14 for null, D8 for another port. D7 is the first-use dialog. */
+  /** The dialog the button opens before act(): `dialogs.d14` for null, `dialogs.d8` for another port. The switch's first use asks `dialogs.d7`. */
   readonly confirm: "D14" | "D8" | null;
   /**
    * "configured": from the line for the configured address (or, with no address, this Mac's name on
@@ -140,7 +140,7 @@ type View =
     available: true;
     /** `origin`: this Mac's address on 443, canonical, from a validated name (what the switch saves). */
     identity: { profileId: string; nodeId: string; dnsName: string; origin: string };
-    /** The matched allowlist pair, for diagnostics (G1 item 12). */
+    /** The matched allowlist pair, for diagnostics. */
     build: AllowedBuild | null;
     /** The address the line is for: the configured HTTPS address, else this Mac's name on 443. */
     address: { host: string; servePort: number; origin: string };
@@ -639,7 +639,7 @@ function createTailscaleForwarding({
     return withoutMapping(config as JsonObject, bound.servePort, bound.host);
   }
 
-  /** The same choice in a fresh view, when it still applies (D14 or D8 shown again with new values). */
+  /** The same choice in a fresh view, when it still applies (`dialogs.d14` or `dialogs.d8` shown again with new values). */
   function reofferFrom(view: View, offer: Offer): Offer | null {
     if (!view.available) return null;
     const lines = offer.action === "turn_off"

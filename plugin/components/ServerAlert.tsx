@@ -1,6 +1,6 @@
 import { AlertIcon } from "./Icons";
 
-export function ServerAlert({ title, message }: { title: string; message: string }) {
+export function ServerAlert({ title, message, action }: { title: string; message: string; action?: { label: string; onClick: () => void; disabled?: boolean } }) {
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-[#f3cdca] bg-[#fff5f4] px-4 py-3 text-[#8f231c]" role="alert">
       <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#fbe4e1]">
@@ -9,6 +9,9 @@ export function ServerAlert({ title, message }: { title: string; message: string
       <div className="min-w-0">
         <p className="m-0 text-[13px] font-semibold leading-snug">{title}</p>
         <p className="mb-0 mt-1 break-words text-[12px] leading-relaxed">{message}</p>
+        {action ? (
+          <button className="mt-2 h-7 rounded-lg border border-[#f3cdca] bg-white px-2.5 text-[11.5px] font-medium text-[#8f231c] hover:bg-[#fbe4e1] disabled:cursor-not-allowed disabled:opacity-45" type="button" disabled={action.disabled} onClick={action.onClick}>{action.label}</button>
+        ) : null}
       </div>
     </div>
   );

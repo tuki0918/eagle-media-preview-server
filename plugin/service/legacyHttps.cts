@@ -63,25 +63,56 @@ function legacyHttpsResolutionRefusal(value: LegacyHttpsValue) {
   return null;
 }
 
-/** The CLI lines for a held server. */
-function legacyHttpsHoldLines({ index, port, source, value, raw }: {
+/**
+ * Where a held server's address and host are set, by how the CLI was launched: `--library` (the
+ * command line), a server entry in standalone.json, or the plugin's shared libraries in the settings
+ * file, which take no address there.
+ */
+type LegacyHttpsLaunch =
+  | { kind: "library"; settingsPath: string }
+  | { kind: "entry"; configPath: string; settingsPath: string }
+  | { kind: "shared"; configPath: string; settingsPath: string };
+
+/** The CLI lines for a held server: why, then what to change and where. */
+function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
   index: number;
   port: number;
   /** The file the effective value came from. */
   source: string;
   value: LegacyHttpsValue;
   raw: unknown;
+  launch: LegacyHttpsLaunch;
 }) {
   const reason = value === "invalid"
     ? `its "httpsEnabled" is ${JSON.stringify(raw)}, which is neither true nor false, and built-in HTTPS was removed.`
     : "it uses the removed built-in HTTPS.";
-  return [
-    `Server ${index + 1} (port ${port}, from ${source}) was not started:`,
-    reason,
-    "  For Tailscale: set \"host\": \"127.0.0.1\", add \"externalUrl\": \"https://<name>.ts.net\",",
-    "    set \"httpsEnabled\": false, and turn on password protection in the plugin.",
-    "  For unencrypted access on this network: set \"httpsEnabled\": false.",
-  ];
+  const lines = [`Server ${index + 1} (port ${port}, from ${source}) was not started:`, reason];
+  const off = `set "httpsEnabled": false in ${launch.settingsPath}`;
+  const password = "turn on password protection in the plugin";
+  if (launch.kind === "library") {
+    lines.push(
+      `  For Tailscale: ${off}, ${password},`,
+      "    and add --host 127.0.0.1 --external-url https://<name>.ts.net to this command.",
+      `  For unencrypted access on this network: ${off}, and leave out --external-url.`,
+    );
+  } else if (launch.kind === "entry") {
+    const entry = `server ${index + 1} of ${launch.configPath}`;
+    lines.push(
+      `  For Tailscale: in ${entry}, set "httpsEnabled": false and "host": "127.0.0.1",`,
+      `    add "externalUrl": "https://<name>.ts.net", and ${password}.`,
+      `  For unencrypted access on this network: in ${entry}, set "httpsEnabled": false and remove "externalUrl".`,
+    );
+    // The entry's own false changes this server only; the others that inherit true stay held.
+    if (source !== launch.configPath) lines.push(`  Other servers that take "httpsEnabled" from ${source} stay held.`);
+  } else {
+    lines.push(
+      `  For Tailscale: ${off}, ${password}, and run with`,
+      "    --library <path> --host 127.0.0.1 --external-url https://<name>.ts.net,",
+      `    or list the server with its "externalUrl" in ${launch.configPath}. The shared libraries take no address.`,
+      `  For unencrypted access on this network: ${off}.`,
+    );
+  }
+  return lines;
 }
 
 /** The exit code of the CLI when every server is held (EX_CONFIG): a configuration the admin must change. */
@@ -99,4 +130,4 @@ module.exports = {
   legacyHttpsValue,
 };
 
-export type { LegacyHttpsNotice, LegacyHttpsResolution, LegacyHttpsValue };
+export type { LegacyHttpsLaunch, LegacyHttpsNotice, LegacyHttpsResolution, LegacyHttpsValue };

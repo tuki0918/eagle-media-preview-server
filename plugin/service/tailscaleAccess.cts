@@ -23,11 +23,10 @@ const TAILSCALE_STATE_DIR = "/Library/Tailscale";
 const ADMIN_GID = 80;
 
 /**
- * Exact build pairs checked in G1: the bundle's
- * CFBundleShortVersionString and CFBundleVersion, and the daemon's version.Long() from the
- * Tailscale-Version header. No ranges. The release-N candidate for G1 carries the installed macsys
- * pair, read from the app (plutil, codesign) and `tailscale version --daemon`; public release N
- * keeps it only if G1 passes with it.
+ * Exact build pairs that were verified on a real Mac: the bundle's CFBundleShortVersionString and
+ * CFBundleVersion, and the daemon's version.Long() from the Tailscale-Version header. No ranges. A
+ * pair is read from the installed app (plutil, codesign) and `tailscale version --daemon`, and added
+ * only after the plugin's Tailscale checks pass with it.
  */
 const TAILSCALE_ALLOWLIST: readonly AllowedBuild[] = Object.freeze([{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);
 

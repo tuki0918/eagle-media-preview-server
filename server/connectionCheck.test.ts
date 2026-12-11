@@ -12,7 +12,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
 import { chooseCheckAddress, createTailscaleForwarding, forwardingServerFromManager } from "./fixtures/tailscaleHarness";
 
-// Step S6a, design §8.2 (the connection check) and the §9 S6 "Check" row. A local TLS frontend
+// The connection check. A local TLS frontend
 // stands in for Tailscale Serve in front of the real viewer; the check connects to the chosen
 // Tailscale IP, which the test's connect function sends to 127.0.0.1 and records.
 

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 
-// The settings lock and epoch file, step S2. Writers in other processes are real
+// The settings lock and epoch file. Writers in other processes are real
 // child processes using the real store (server/fixtures/settingsWriter.cjs); nothing is mocked.
 // Written to run on Windows too (share-mode lock); it has only been run on macOS so far.
 

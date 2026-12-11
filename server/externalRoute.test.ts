@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { CookieJar } from "tough-cookie";
 
-// Step S3 (design §4.2 external, §4.3, §4.4, §4.5): the external route behind a TLS frontend that
+// The external route behind a TLS frontend that
 // stands in for Tailscale Serve (TLS ends there; origin-form HTTP to the loopback viewer with Host
 // kept and X-Forwarded-For set), session cookies in a real cookie jar, and the session epoch.
 
@@ -321,7 +321,7 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   }
   assert.equal(stars.length, 2);
 
-  // Design §4.11: the upload screen's Wi-Fi line is for pages that came through the Tailscale address only.
+  // The upload screen's Wi-Fi line is for pages that came through the Tailscale address only.
   const connected = await send(`${externalOrigin}/api/connect`, { method: "POST", headers: { Origin: externalOrigin }, body: {} });
   assert.equal(connected.status, 200);
   assert.equal(connected.json().viaTailscale, true);
@@ -341,7 +341,7 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   assert.equal((await direct(`http://127.0.0.1:${backendPort}/api/auth/status`, { headers: { Host: `viewer.emps-test.ts.net:${frontendPort}`, Via: "1.1 lan" } })).status, 200);
 
   // Activity: the device the frontend saw, not the frontend itself. A request refused with 421 has
-  // no route, so it is the frontend's (design §4.7 reads the header on the external route only).
+  // no route, so it is the frontend's.
   const ips = (misdirected: boolean) => new Set(entries.filter((entry) => entry.type === "auth" && (entry.event === "misdirected") === misdirected).map((entry) => entry.ip));
   assert.deepEqual([...ips(false)], ["203.0.113.7"]);
   assert.deepEqual([...ips(true)], ["127.0.0.1"]);

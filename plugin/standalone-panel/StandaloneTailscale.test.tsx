@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import type { PanelServer } from "../service/standalonePanel.cjs";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 
-// Hammer S6b finding 7: the standalone panel's copy path and the B2 notice.
+// The standalone panel's copy path and the built-in HTTPS notice.
 // No Serve switch here.
 
 const render = (node: JSX.Element) => new JSDOM(renderToStaticMarkup(node)).window.document;
@@ -13,11 +13,11 @@ test("before an address: the command from the real viewer port and 443; run, pas
   const doc = render(<StandaloneTailscaleSection value="" saved="" port={41533} disabled={false} onChange={() => {}} onCopy={() => {}} />);
   expect(doc.querySelector('[data-testid="setupCommand"]')?.textContent).toBe("tailscale serve --https=443 --set-path=/ http://127.0.0.1:41533");
   const text = doc.body.textContent || "";
-  // Hammer S6b-2 1: settings are saved only while stopped here, so the command comes first.
+  // Settings are saved only while stopped here, so the command comes first.
   expect(text).toContain("Run this in Terminal and keep the window open:");
   expect(text).toContain("Paste the https://….ts.net address it prints above, save, then start the server.");
   expect(text).not.toContain("Start the server, then");
-  // Jelly S6b-3 1: the paste instruction once, and the order run (command), paste (field), save.
+  // The paste instruction once, and the order run (command), paste (field), save.
   expect(text.split("Paste the https://").length).toBe(2);
   const order = ["Run this in Terminal", "tailscale serve --https=443", "HTTPS-ADDRESS-FIELD", "Paste the https://"];
   const marked = (doc.querySelector('[data-testid="httpsAddressSection"]')!.innerHTML).replace(/<input[^>]*aria-label="HTTPS address"[^>]*>/, "HTTPS-ADDRESS-FIELD");

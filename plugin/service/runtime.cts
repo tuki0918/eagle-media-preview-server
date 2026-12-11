@@ -55,9 +55,7 @@ export interface PluginSettings {
   authEnabled: boolean;
   basicAuthUser: string;
   host: string;
-  httpsCertPath: string;
   httpsEnabled: boolean;
-  httpsKeyPath: string;
   /** Read from the stored httpsEnabled, never written: "invalid" for a value like "false". */
   legacyHttps: LegacyHttpsValue;
   /** The built-in HTTPS notice the admin closed, or "". Closing never resolves the hold. */
@@ -208,9 +206,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   port: 41532,
   authEnabled: false,
   basicAuthUser: "eagle",
-  httpsCertPath: "",
   httpsEnabled: false,
-  httpsKeyPath: "",
   legacyHttps: "off",
   legacyHttpsNoticeDismissed: "",
   passwordHash: "",
@@ -484,16 +480,18 @@ function serializeSettings(settings: PluginSettings, retained: Record<string, un
 }
 
 /**
- * The HTTPS fields a write keeps exactly as the file had them: each one the save didn't change. So a hand-edited `"httpsEnabled": "false"` stays the marker that holds the server, and a
- * path is never rewritten.
+ * The HTTPS fields a write keeps exactly as the file had them: each one the save didn't change. So a
+ * hand-edited `"httpsEnabled": "false"` stays the marker that holds the server, and a path is never
+ * rewritten, whatever JSON value it holds.
  */
 function storedLegacyHttpsFields(raw: unknown, before: PluginSettings, after: PluginSettings) {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const kept: Record<string, unknown> = {};
-  // A field the save changed is written as the save normalized it. httpsEnabled also counts as
-  // changed when its reading did (a resolution of a stored null, 0 or "").
-  const unchanged = (field: LegacyHttpsField) => before[field] === after[field]
-    && (field !== "httpsEnabled" || before.legacyHttps === after.legacyHttps);
+  // Only a resolution changes httpsEnabled, and it is then written as the resolution set it. It also
+  // counts as changed when its reading did (a resolution of a stored null, 0 or ""). The certificate
+  // and key paths never change.
+  const unchanged = (field: LegacyHttpsField) => field !== "httpsEnabled"
+    || (before.httpsEnabled === after.httpsEnabled && before.legacyHttps === after.legacyHttps);
   for (const field of LEGACY_HTTPS_FIELDS as LegacyHttpsField[]) {
     if (!unchanged(field)) continue;
     // A field the file doesn't have stays absent: undefined is left out of the JSON.
@@ -534,9 +532,8 @@ function normalizeSettings(input: SettingsInput = {}): PluginSettings {
     allowMetadataEditing: authEnabled && authUsersCanEditMetadata(authUsers),
     authUsers,
     host: String(input.host || DEFAULT_SETTINGS.host).trim() || DEFAULT_SETTINGS.host,
-    httpsCertPath: String(input.httpsCertPath || "").trim(),
+    // The certificate and key paths aren't read at all: a save writes them back as the file has them.
     httpsEnabled: Boolean(input.httpsEnabled ?? DEFAULT_SETTINGS.httpsEnabled),
-    httpsKeyPath: String(input.httpsKeyPath || "").trim(),
     legacyHttps: legacyHttpsValue(input.httpsEnabled),
     legacyHttpsNoticeDismissed: isLegacyHttpsNotice(input.legacyHttpsNoticeDismissed) ? input.legacyHttpsNoticeDismissed as LegacyHttpsNotice : "",
     port,
@@ -596,9 +593,7 @@ function canonicalSettings(settings: PluginSettings) {
     autoStart: settings.autoStart,
     authEnabled: settings.authEnabled,
     host: settings.host,
-    httpsCertPath: settings.httpsCertPath,
     httpsEnabled: settings.httpsEnabled,
-    httpsKeyPath: settings.httpsKeyPath,
     ...(settings.legacyHttpsNoticeDismissed ? { legacyHttpsNoticeDismissed: settings.legacyHttpsNoticeDismissed } : {}),
     lastServerStatus: settings.lastServerStatus,
     libraryProtectionEnabled: settings.libraryProtectionEnabled,
@@ -615,7 +610,7 @@ function canonicalSettings(settings: PluginSettings) {
 
 // Settings whose changes go in the access log, by name only. Passwords, secrets, and bookkeeping stay
 // out, and blocked addresses have their own events.
-const LOGGED_SETTING_FIELDS = ["authEnabled", "authUsers", "autoStart", "customDomain", "externalUrl", "host", "httpsCertPath", "httpsEnabled", "httpsKeyPath", "libraryProtectionEnabled", "port", "sessionDurationDays", "sharedLibraries", "trustForwardedFor", "experimentalSort", "uploadMaxSizeMB", "uploadTimeoutMinutes"] as const;
+const LOGGED_SETTING_FIELDS = ["authEnabled", "authUsers", "autoStart", "customDomain", "externalUrl", "host", "httpsEnabled", "libraryProtectionEnabled", "port", "sessionDurationDays", "sharedLibraries", "trustForwardedFor", "experimentalSort", "uploadMaxSizeMB", "uploadTimeoutMinutes"] as const;
 
 export function changedSettingFields(before: PluginSettings, after: PluginSettings) {
   return LOGGED_SETTING_FIELDS.filter((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
@@ -1024,7 +1019,7 @@ function createServerManager({
    * - another writer changed the address during the read: the start reads it again from the new
    *   settings, once; a second change refuses the start with a settings conflict. Its address is
    *   never overwritten or restored;
-   * - a new name is saved in the same lock (a URL change: the store writes a new session epoch, S3);
+   * - a new name is saved in the same lock (a URL change: the store writes a new session epoch);
    * - an unusable read builds the viewer without the external route, from the settings under the
    *   lock, which keep the configured address;
    * - a path that can't read the name keeps the saved address.
@@ -1093,8 +1088,8 @@ function createServerManager({
     // The viewer without its external route listens as the saved settings allow (checked above).
     const block = startBlockFor(served);
     if (block) return refuse(block, settings);
-    // A first start creates the session epoch. Reading it is S3's; a failure here
-    // doesn't hold up the start.
+    // A first start creates the session epoch. The viewer reads it; a failure here doesn't hold up
+    // the start.
     await settingsStore.ensureEpoch?.().catch(() => {});
     let attempt: ManagedViewer | null = null;
     try {

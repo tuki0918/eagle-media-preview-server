@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, test } from "vitest";
 
-// Design §4.7: which address the log, the block list and the sign-in lockout use.
+// Which address the log, the block list and the sign-in lockout use.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");

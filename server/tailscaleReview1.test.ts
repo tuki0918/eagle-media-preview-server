@@ -8,8 +8,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, TOKEN, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi, type FakeLocalApi } from "./fixtures/fakeTailscale";
 import { access, createTailscaleForwarding, forwardingServerFromManager, harness, offerFor, serve } from "./fixtures/tailscaleHarness";
 
-// S6a code review round 1 (`code-review-s6a-1.md`): the reviewer's repros, findings 1–7, and the
-// allowlist entry G1 adds (deviation 1 ruling).
+// Forwarding edge cases: writes against a changing manager and Serve state, and the allowlist entry.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
@@ -114,7 +113,7 @@ async function pluginSetup(config: unknown, settings: Record<string, unknown> = 
   return { api, manager, make, port, revision };
 }
 
-test("with the plugin's manager: a save during act's read is seen at the decision; a save during the probe waits for the POST (S2 queue)", async () => {
+test("with the plugin's manager: a save during act's read is seen at the decision; a save during the probe waits for the POST (the manager's queue)", async () => {
   // A port saved while act reads: the decision runs after it in the manager queue and refuses.
   const first = await pluginSetup({});
   const forwarding = first.make();
@@ -148,7 +147,7 @@ test("with the plugin's manager: a save during act's read is seen at the decisio
   assert.equal(saveDone, true);
 });
 
-test("a stale D14 offer after the saved port changed → the view and the new D14 are for the current address", async () => {
+test("a stale no-Serve-settings offer after the saved port changed → the view and the new dialog are for the current address", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", null)] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   assert.equal(offer.bound.servePort, 443);
@@ -294,7 +293,7 @@ test("mode off: Turn off for an exact mapping and for Also forwarded, with this 
   const result = await h.forwarding.act(view.alsoForwarded[0].offer);
   assert.equal(result.kind, "done");
   assert.deepEqual(h.api.profile().config, mapping(443, h.server.port));
-  // An address naming another host: no buttons (D15 for an old name).
+  // An address naming another host: no buttons (the forwarding question for an old name).
   h.server.externalUrl = "https://another-mac.tail1234.ts.net";
   assert.deepEqual((await h.forwarding.read()).forwarding.offers, []);
 });
@@ -324,9 +323,9 @@ test("tailscaled matches E0 against one profile and saves into another; the plug
   assert.equal(h.api.posts().length, 1);
 });
 
-test("deviation 1: the G1 pair is the one allowlist line; the default allowlist takes exactly that bundle and daemon pair", async () => {
+test("the verified pair is the one allowlist line; the default allowlist takes exactly that bundle and daemon pair", async () => {
   const G1 = { bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" };
-  // The compiled module still has the allowlist on one line, now holding the G1 pair.
+  // The compiled module still has the allowlist on one line, now holding the verified pair.
   const source = await readFile(`${GENERATED}/tailscaleAccess.cjs`, "utf8");
   const lines = source.split("\n").filter((entry) => entry.includes("const TAILSCALE_ALLOWLIST ="));
   assert.deepEqual(lines, [`const TAILSCALE_ALLOWLIST = Object.freeze([{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);`]);

@@ -910,7 +910,7 @@ test("both management panels display, search, export, and clear only their own a
   }
 });
 
-// Design §4.6 and §4.9 for the standalone server, step S2.
+// Tailscale addresses and ports for the standalone server.
 const { hashPassword } = require("../dist/.generated/plugin-service/runtime.cjs");
 const REMOTE_URL = "https://mac.tail1234.ts.net";
 const REMOTE_USERS = [{ username: "alice", passwordHash: hashPassword("password"), role: "viewer" }];

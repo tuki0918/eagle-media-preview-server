@@ -7,7 +7,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
 
 // On the verified path the external origin is this Mac's Tailscale name,
-// read at each server start with GETs only; https://<name> on 443. Design note: .orca-team/impl-s6d.md.
+// read at each server start with GETs only; https://<name> on 443.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
@@ -77,7 +77,7 @@ test("the name reader answers from GETs only (the identity read twice): a name i
   assert.deepEqual(await createTailscaleNameReader({ platform: "win32" })(), { kind: "copy", reason: "not_macos" });
 });
 
-test("S6d 3, 4: each start reads the name; a new name is saved (a URL change: new session epoch) and served on 443; the same name changes nothing", async () => {
+test("each start reads the name; a new name is saved (a URL change: new session epoch) and served on 443; the same name changes nothing", async () => {
   const { api, readName } = await fakeTailscale();
   const old = `https://${DNS}:8443`;
   const m = await manager(readName, { externalUrl: old });
@@ -97,7 +97,7 @@ test("S6d 3, 4: each start reads the name; a new name is saved (a URL change: ne
   assert.equal(api.posts().length, 0, "deriving the origin never writes to Tailscale");
 });
 
-test("S6d 3, 4: Tailscale not connected at start: the viewer starts without the external route, says why, and nothing is saved; the origin is fixed while it runs", async () => {
+test("Tailscale not connected at start: the viewer starts without the external route, says why, and nothing is saved; the origin is fixed while it runs", async () => {
   const { api, readName } = await fakeTailscale();
   api.status.BackendState = "Stopped";
   const m = await manager(readName);

@@ -7,7 +7,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, profile, startFakeLocalApi, type FakeLocalApi } from "./fixtures/fakeTailscale";
 import { createTailscaleForwarding, forwardingServerFromManager, harness, offerFor } from "./fixtures/tailscaleHarness";
 
-// S6a code review round 2 (`code-review-s6a-2.md`): the reviewer's repros for findings 1–3.
+// Forwarding edge cases: Serve configs and saved addresses that can't be parsed.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");

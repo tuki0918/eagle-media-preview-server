@@ -1905,7 +1905,7 @@ test("plugin separates startup and restart alerts from settings save errors", as
     assert.equal(doc.querySelector("#settingsPanel")?.hasAttribute("hidden"), true);
 
     failRestart = true;
-    // D4 before Same network turns on; the window.confirm fallback answers it here.
+    // the unencrypted Wi-Fi warning before Same network turns on; the window.confirm fallback answers it here.
     Object.defineProperty(win, "confirm", { value: () => true, configurable: true });
     doc.querySelector<HTMLInputElement>('input[aria-label="Public Network"]')!.click();
     const alerts = () => Array.from(doc.querySelectorAll('[role="alert"]')).map((element) => element.textContent || "").join("\n");
@@ -2317,7 +2317,7 @@ test("plugin form: random save actions, re-read outcomes and Eagle window and li
     if (outcome === "saved") {
       await waitFor(() => editable(), { timeoutMs: 3000 });
       if (action === "switch") {
-        // Hammer S6b-2 4: a status toggle saves only itself; the port stays a draft, unless a window
+        // A status toggle saves only itself; the port stays a draft, unless a window
         // re-read replaced the form with the saved settings.
         assert.equal(Number((control.payloads.at(-1) as { port?: number }).port), before, `${label}: the toggle saved the port draft`);
         assert.equal(port().value, shown ? String(before) : String(draft), `${label}: port draft lost`);

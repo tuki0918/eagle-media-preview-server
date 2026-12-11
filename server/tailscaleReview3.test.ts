@@ -3,7 +3,7 @@ import { afterEach, test } from "vitest";
 import { profile, mapping } from "./fixtures/fakeTailscale";
 import { harness, offerFor } from "./fixtures/tailscaleHarness";
 
-// S6a code review round 3 (`code-review-s6a-3.md`), the low finding: an error releasing the
+// An error releasing the
 // settings lock after the POST was answered keeps the POST's result.
 
 const cleanups: Array<() => unknown> = [];

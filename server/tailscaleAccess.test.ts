@@ -10,7 +10,7 @@ import { afterEach, test, vi } from "vitest";
 import { BUNDLE, DNS, TOKEN, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
 import { access, createTailscaleForwarding, harness, offerFor } from "./fixtures/tailscaleHarness";
 
-// Step S6a, design §8.0 (verified LocalAPI access) and the §9 S6 "Access" row. The real HTTP client
+// Verified LocalAPI access. The real HTTP client
 // talks to a fake LocalAPI on loopback; codesign, plutil and /Library/Tailscale are fakes.
 
 const cleanups: Array<() => unknown> = [];
@@ -54,11 +54,11 @@ function memorySocket(body = "[]", version = BUNDLE.daemonVersion) {
   return { socket, bytes: () => Buffer.concat(written).toString("latin1") };
 }
 
-test("the signature requirement names the standalone app, the Developer ID and Tailscale's team; the G1 candidate allowlists exactly the installed macsys pair", () => {
+test("the signature requirement names the standalone app, the Developer ID and Tailscale's team; the allowlist holds exactly the verified macsys pair", () => {
   assert.match(SIGNATURE_REQUIREMENT, /^anchor apple generic and identifier "io\.tailscale\.ipn\.macsys" and /);
   assert.match(SIGNATURE_REQUIREMENT, /certificate leaf\[subject\.OU\] = "W5364U7YZB"/);
   assert.match(SIGNATURE_REQUIREMENT, /certificate 1\[field\.1\.2\.840\.113635\.100\.6\.2\.6\] exists/);
-  // Read from /Applications/Tailscale.app (plutil, codesign) and `tailscale version --daemon` for G1.
+  // Read from /Applications/Tailscale.app (plutil, codesign) and `tailscale version --daemon` on the Mac it was verified on.
   assert.deepEqual(TAILSCALE_ALLOWLIST, [{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);
 });
 
@@ -68,7 +68,7 @@ test("app checks: requirement fails, wrong identifier, App Store, Windows, bundl
     ["wrong identifier", { commands: fakeCommands({ identifier: "com.example.tailscale" }) }, "unconfirmed"],
     ["App Store", { commands: fakeCommands({ identifier: "io.tailscale.ipn.macos" }) }, "app_store"],
     ["not installed", { commands: fakeCommands({ identifier: null }) }, "not_installed"],
-    // Review s6d-2 finding 3: the bundle is there, its identifier can't be read: a failed read.
+    // The bundle is there, its identifier can't be read: a failed read.
     ["identifier unreadable", { commands: fakeCommands({ identifierUnreadable: true }) }, "unconfirmed"],
     ["bundle short version", { commands: fakeCommands({ shortVersion: "1.106.5" }) }, "not_allowlisted"],
     ["bundle version", { commands: fakeCommands({ version: "101.106.5" }) }, "not_allowlisted"],

@@ -60,6 +60,10 @@ export const dialogs = {
     `${origin} forwards to port ${oldPort}, the port this server used until now.`, [["Keep", "keep"], ["Move forwarding", "move"]]),
   d15Address: (oldOrigin: string) => dialog("D15", "question", "Turn off Tailscale forwarding at the old address?",
     `${oldOrigin} still forwards to this server.`, [["Keep", "keep"], ["Turn off forwarding", "turn_off"]]),
+  // Set up Tailscale on a server held for built-in HTTPS that already has a Tailscale address.
+  useSavedAddress: (origin: string) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
+    `Built-in HTTPS turns off and the server starts at ${origin}. To use another address, change it in Settings, Tailscale, then save.`,
+    [["Cancel", "cancel"], ["Change address", "change"], ["Use this address", "use"]]),
 };
 
 /** A write found Tailscale's settings changed since the read its click was made on. */
@@ -317,7 +321,7 @@ export function checkFailureText(outcome: CheckOutcome): string | null {
 }
 
 /** start-blocked messages, with the button that fixes each. */
-export type StartFix = "access" | "general" | "tailscale" | "loopback" | "same_network_off";
+export type StartFix = "access" | "general" | "tailscale" | "loopback" | "same_network_off" | "legacy_https";
 
 export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: StartFix } | null } {
   switch (code) {
@@ -325,6 +329,9 @@ export function startBlockedMessage(code: string, externalUrl = ""): { message: 
     case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
     case "remote_and_lan": return { message: "Tailscale and Public Network can't be on together.", action: { label: "Turn off Public Network", kind: "same_network_off" } };
+    // Held for built-in HTTPS: brings the banner's choices back after it was closed.
+    case "legacy_https_unresolved":
+    case "legacy_https_invalid": return { message: banners.b1.message, action: { label: "Show options", kind: "legacy_https" } };
     default: return { message: banners.b1.message, action: null };
   }
 }
@@ -335,7 +342,7 @@ export function allTexts(): string[] {
   const add = (spec: DialogSpec) => texts.push(spec.message, spec.detail, ...spec.buttons);
   add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d6());
   add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d11(41532, true));
-  add(dialogs.d12("https://a.ts.net")); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net"));
+  add(dialogs.d12("https://a.ts.net")); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net")); add(dialogs.useSavedAddress("https://a.ts.net"));
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");

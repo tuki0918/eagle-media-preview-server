@@ -173,21 +173,29 @@ Built-in HTTPS (your own certificate files, for example made with mkcert) was re
 
 **In the plugin and the standalone panel**, Server Status shows "This server used built-in HTTPS, which was removed. It won't start until you choose how devices connect." with **Set up Tailscale**, **Use without encryption…** and **Close**:
 
-- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server starts with the Tailscale address. With the switch, the forwarding is added right after: if it can't be added, the switch stays off, and built-in HTTPS stays off too, so the server opens only on this computer until you turn **Tailscale** on again.
+- **Set up Tailscale**:
+  - In the plugin, it opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. With a Tailscale address already saved, it first asks whether to use that address: **Use this address** turns built-in HTTPS off and starts the server with it, and **Change address** opens the tab, where the next address you save does the same. With the switch, the forwarding is added right after: if it can't be added, the switch stays off, and built-in HTTPS stays off too, so the server opens only on this computer until you turn **Tailscale** on again.
+  - In the standalone panel, it opens **Settings → General**. Enter the HTTPS address, or check the one already there, and click **Save settings**: built-in HTTPS is turned off and the server starts with that address.
 - **Use without encryption…** asks first, then turns built-in HTTPS off and starts the server. Devices on the same network connect over plain HTTP. A saved Tailscale address is cleared; where the server listens stays as it was.
-- **Close** hides the notice; the server still doesn't start.
+- **Close** hides the notice; the server still doesn't start. When you start it later, Server Status says why it didn't start and offers **Show options**, which brings these choices back.
 
-**In the standalone CLI**, a server that still uses built-in HTTPS is skipped with a message that says which file to change and how; the other servers start. When every server is skipped, the CLI exits with code 78. For example:
+**In the standalone CLI**, a server that still uses built-in HTTPS is skipped with a message that says what to change and where; the other servers start. When every server is skipped, the CLI exits with code 78. Where the address and host go depends on how the server is defined:
+
+- **A server in `standalone.json`**: change that server's entry. For Tailscale, set `"httpsEnabled": false` and `"host": "127.0.0.1"`, add `"externalUrl": "https://<name>.ts.net"`, and turn on password protection in the plugin. For unencrypted access on this network, set `"httpsEnabled": false` and remove `"externalUrl"`. An entry's own `"httpsEnabled": false` overrides a `true` in `settings.json` for that server only, so you can move one server at a time; the others stay held.
+- **`--library` on the command line**: set `"httpsEnabled": false` in the settings file. For Tailscale, also turn on password protection in the plugin and add `--host 127.0.0.1 --external-url https://<name>.ts.net` to the command. For unencrypted access, leave out `--external-url`.
+- **The plugin's shared libraries** (no `standalone.json` and no `--library`): set `"httpsEnabled": false` in the settings file. This way of serving takes no Tailscale address, even one saved in the plugin; for Tailscale, run with `--library` as above, or list the server in `standalone.json`.
+
+For example, for a server in `standalone.json`:
 
 ```
 Server 2 (port 41533, from ~/.eagle-media-preview-server/standalone.json) was not started:
 it uses the removed built-in HTTPS.
-  For Tailscale: set "host": "127.0.0.1", add "externalUrl": "https://<name>.ts.net",
-    set "httpsEnabled": false, and turn on password protection in the plugin.
-  For unencrypted access on this network: set "httpsEnabled": false.
+  For Tailscale: in server 2 of ~/.eagle-media-preview-server/standalone.json, set "httpsEnabled": false and "host": "127.0.0.1",
+    add "externalUrl": "https://<name>.ts.net", and turn on password protection in the plugin.
+  For unencrypted access on this network: in server 2 of ~/.eagle-media-preview-server/standalone.json, set "httpsEnabled": false and remove "externalUrl".
 ```
 
-A value of `httpsEnabled` that is neither `true` nor `false` (such as the string `"false"`) is treated the same way. A server's own `"httpsEnabled": false` in `standalone.json` overrides a `true` in `settings.json`.
+A value of `httpsEnabled` that is neither `true` nor `false` (such as the string `"false"`) is treated the same way.
 
 After you move:
 

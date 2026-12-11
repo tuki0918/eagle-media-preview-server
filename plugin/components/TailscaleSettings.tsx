@@ -98,7 +98,7 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#f4f4f6] text-[#565c66] [&_svg]:h-3.5 [&_svg]:w-3.5" aria-hidden="true"><LockIcon /></span>
         {/* One line: a subtitle that doesn't fit is dropped, not wrapped. It is the
             second item of a one-line wrapping box after an empty one, so it wraps out of view. It
-            gives way first; only then the title ends in an ellipsis, so Guide stays (S6f). */}
+            gives way first; only then the title ends in an ellipsis, so Guide stays. */}
         <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           <strong className="min-w-0 truncate text-[12.5px] font-semibold leading-4 text-[#171717]">HTTPS over Tailscale</strong>
           <span className="flex h-4 min-w-0 shrink-[1000] flex-wrap overflow-hidden" data-testid="tailscaleSubtitle">

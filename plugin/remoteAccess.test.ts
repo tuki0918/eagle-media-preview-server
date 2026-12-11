@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { actFailureText, allTexts, checkFailureText, COPY_PATH_FORWARDING_LINE, copyPathHelp, serveCommand, DIALOG_TITLE, dialogs, endpointState, forwardingLines, httpsAddressError, startBlockedMessage, statusLine, unavailableText, withCli } from "./remoteAccess";
 
-// S6 Shell rows: the words of §7.1, §7.3–§7.6 as the panel shows them.
+// The panel's words for Tailscale: the forwarding line, the address errors, the dialogs and the Endpoint, as the panel shows them.
 
 const require = createRequire(import.meta.url);
 const { copyCommands } = require(resolve("dist/.generated/plugin-service/tailscaleForwarding.cjs"));
@@ -60,7 +60,7 @@ test("the tab's lines for the forwarding states the switch doesn't show, each wi
     }
     assert.deepEqual(lines.map((line) => [line.code, line.text, line.style, line.link?.label ?? null]), [[code, text, style, link]], name);
   }
-  // Change… opens D8; the missing forwarding's Turn on carries the offer's D14.
+  // Change… opens the change-port dialog; the missing forwarding's Turn on carries the offer's no-Serve-settings dialog.
   assert.equal(forwardingLines(view("other_port", { targetPort: 3000, offers: [offer("turn_off", { confirm: "D8" })] }), { port: 41532, tailscaleOn: true })[0].link?.kind, "change");
   assert.equal(forwardingLines(view("null_config", { targetPort: null, offers: [offer("turn_on", { confirm: "D14" })] }), { port: 41532, tailscaleOn: true })[0].link?.offer.confirm, "D14");
   // A saved address naming another device: its missing forwarding isn't this server's to turn on.
@@ -78,7 +78,7 @@ test("the tab's lines for the forwarding states the switch doesn't show, each wi
   assert.equal(COPY_PATH_FORWARDING_LINE, "Stopping the server doesn't turn off Tailscale forwarding. Check with tailscale serve status --json.");
 });
 
-test("the status line from detection (§6 step 1, §8.0)", () => {
+test("the status line from detection", () => {
   assert.equal(statusLine(view("off")), "Tailscale connected, this Mac is studio-mac.");
   assert.equal(statusLine({ available: false, reason: "not_installed", commands: copyCommands(443, 1) } as any), "Tailscale isn't installed.");
   assert.equal(statusLine({ available: false, reason: "not_connected", commands: copyCommands(443, 1) } as any), "Tailscale is installed but not connected. Open Tailscale and connect.");
@@ -86,7 +86,7 @@ test("the status line from detection (§6 step 1, §8.0)", () => {
   for (const reason of ["not_allowlisted", "not_admin", "multiple_accounts", "unconfirmed", "not_macos"]) assert.match(unavailableText(reason as any), /Use the commands below/);
 });
 
-test("§7.6 Endpoint and QR, row by row, and the check results", () => {
+test("the Endpoint and QR, row by row, and the check results", () => {
   const origin = `https://${DNS}`;
   const rows: Array<[Parameters<typeof endpointState>[0], ReturnType<typeof endpointState>]> = [
     [{ state: "stopped", route: "local", url: "http://localhost:41532", externalOrigin: "", blocked: null }, { value: "", muted: false, routeLine: "", caption: "Available while running.", blocked: false }],
@@ -106,13 +106,13 @@ test("§7.6 Endpoint and QR, row by row, and the check results", () => {
   assert.equal(checkFailureText("address_mismatch"), "Connection check failed: the server answered for another address. Restart the server.");
   // An invalid address is fixed in the Tailscale tab.
   assert.deepEqual(startBlockedMessage("remote_url_invalid", "").action, { label: "Open Tailscale settings", kind: "tailscale" });
-  // Hammer S6b 11: an invalid address shows the §7.3 detail with the refusal.
+  // An invalid address shows the detail with the refusal.
   assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
   assert.equal(startBlockedMessage("remote_requires_loopback_bind").action?.label, "Fix automatically");
   assert.equal(startBlockedMessage("remote_and_lan").message, "Tailscale and Public Network can't be on together.");
 });
 
-test("copy command from the real ports: --set-path=/, no --bg, the keep-open text; D3 says Control-C and closing the window", () => {
+test("copy command from the real ports: --set-path=/, no --bg, the keep-open text; the stop-forwarding dialog says Control-C and closing the window", () => {
   const commands = copyCommands(8443, 41600);
   // The panel's own command (no service loaded) is the service's, character for character.
   assert.equal(serveCommand(8443, 41600), commands.serve);
@@ -141,7 +141,7 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   assert.match(d3.detail, /Closing the window also stops it/);
 });
 
-test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
+test("the dialogs say what they do, with the buttons in order", () => {
   const origin = `https://${DNS}`;
   const expect = (spec: { id: string; type: string; message: string; buttons: string[] }, id: string, type: string, message: string, buttons: string[]) => {
     assert.deepEqual([spec.id, spec.type, spec.message, spec.buttons], [id, type, message, buttons]);
@@ -185,7 +185,7 @@ test("one line by the result of a write, none when it was done", () => {
   for (const [kind, extra, text] of rows) assert.equal(line(kind, extra), text, kind);
 });
 
-test("§7.3 HTTPS address errors", () => {
+test("HTTPS address errors", () => {
   assert.equal(httpsAddressError("", true), "Enter the HTTPS address from Tailscale.");
   assert.equal(httpsAddressError("", false), null);
   assert.equal(httpsAddressError("http://studio-mac.tail1234.ts.net", true), "Use the address that starts with https://.");

@@ -28,7 +28,7 @@ test("a signed-out Mac (no profile, BackendState NeedsLogin) is not_connected, n
   assert.equal(h.api.posts().length, 0, "reading never writes");
 });
 
-test("an accepted Turn on followed by an account switch to B with Tailscale Stopped is still account_changed (the D10 per-account warning)", async () => {
+test("an accepted Turn on followed by an account switch to B with Tailscale Stopped is still account_changed (the per-account warning)", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   let switched = false;
@@ -44,7 +44,7 @@ test("an accepted Turn on followed by an account switch to B with Tailscale Stop
   const result = await h.forwarding.act(offer);
   assert.equal(h.api.posts().length, 1);
   assert.equal(result.kind, "account_changed");
-  // Hammer S6c-2 5: the view returned with it says what a read of the same state says.
+  // The view returned with it says what a read of the same state says.
   assert.equal(result.view.available, false);
   assert.equal(result.view.reason, "not_connected");
   assert.equal((await h.forwarding.read()).reason, "not_connected");

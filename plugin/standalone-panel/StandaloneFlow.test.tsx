@@ -10,8 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, test, vi } from "vitest";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
 
-// S6b code review round 2 (`code-review-s6b-2.md`), findings 1 and 2: the standalone panel's own
-// component against a real panel server (runStandalone --panel), with real panel requests.
+// The standalone panel's own component against a real panel server (runStandalone --panel), with real panel requests.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
@@ -152,7 +151,7 @@ test("first run in the standalone panel: run the command, paste and save while s
   assert.match(p.text(), /Settings are locked while the server is running\. Stop the server to edit them\./);
 });
 
-test("B2 resolution with a user and Password protection: one request, HTTPS off, the address saved and the server started", async () => {
+test("the built-in HTTPS resolution with a user and Password protection: one request, HTTPS off, the address saved and the server started", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
   await p.type(p.address(), TAILSCALE);
   await p.save();
@@ -163,7 +162,7 @@ test("B2 resolution with a user and Password protection: one request, HTTPS off,
   assert.equal((await p.status()).servers[0].state, "running");
 });
 
-test("B2 resolution without a password user is refused before anything changes; HTTPS and the old settings stay", async () => {
+test("the built-in HTTPS resolution without a password user is refused before anything changes; HTTPS and the old settings stay", async () => {
   for (const settings of [{}, { authEnabled: false, authUsers: USERS }]) {
     const p = await standalone({ ...settings, ...await builtInHttps() });
     const before = await readFile(p.settingsPath, "utf8");
@@ -180,7 +179,7 @@ test("B2 resolution without a password user is refused before anything changes; 
   }
 });
 
-test("other changes go with the resolution in one request, also with a certificate that no longer loads", async () => {
+test("other changes go with the resolution in one request", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
   await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!, "studio-mac.local");
   await p.type(p.address(), TAILSCALE);
@@ -218,7 +217,7 @@ test("the server doesn't start after the resolution (port taken): the error is s
   assert.doesNotMatch(p.text(), /Settings saved/);
 });
 
-// Finding 4: the combined B2 save with the last library removed in the same draft.
+// The combined resolution save with the last library removed in the same draft.
 test("no library left: without a password user it is refused; with one, the address is saved for later and the text says no viewer runs", async () => {
   for (const [settings, refused] of [[{}, true], [{ authEnabled: true, authUsers: USERS }, false]] as const) {
     const p = await standalone({ ...settings, ...await builtInHttps() });
@@ -239,4 +238,71 @@ test("no library left: without a password user it is refused; with one, the addr
     await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
     vi.resetModules();
   }
+}, 30000);
+
+const click = async (container: HTMLElement, label: string) => {
+  const button = Array.from(container.querySelectorAll("button")).find((element) => element.textContent === label);
+  assert.ok(button, `no "${label}" button: ${container.textContent}`);
+  await act(async () => { button.click(); });
+};
+
+test("held with a Tailscale address already saved: after Set up Tailscale, saving that address or a replacement is the resolution; an ordinary save keeps the hold", async () => {
+  const replacement = "https://studio-mac.tail9999.ts.net";
+  const cases = [["the saved address", TAILSCALE, true], ["a replacement", replacement, true], ["an ordinary save", replacement, false]] as const;
+  for (const [label, address, setUp] of cases) {
+    const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, ...await builtInHttps() });
+    if (setUp) {
+      await click(p.container, "Set up Tailscale");
+      assert.match(p.text(), /Enter the HTTPS address, or check the one shown, then click Save settings/, label);
+    }
+    if (address !== TAILSCALE) await p.type(p.address(), address);
+    await p.save();
+    const file = () => p.stored();
+    if (setUp) {
+      await p.waitFor(() => /Built-in HTTPS is off; the server uses the Tailscale address\./.test(p.text()), `${label}: success`);
+      assert.deepEqual(p.requests, ["/api/settings/legacy-https"], label);
+      assert.deepEqual([(await file()).httpsEnabled, (await file()).externalUrl], [false, address], label);
+      assert.equal((await p.status()).servers[0].state, "running", label);
+    } else {
+      await p.waitFor(() => /Settings saved\. They apply when the viewer starts\./.test(p.text()), `${label}: saved`);
+      assert.deepEqual(p.requests, ["/api/settings"], label);
+      assert.deepEqual([(await file()).httpsEnabled, (await file()).externalUrl], [true, address], label);
+    }
+    await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
+    vi.resetModules();
+  }
+}, 30000);
+
+test("after Close, a start refused by the hold offers Show options, which brings the banner back; Use without encryption still asks first", async () => {
+  const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("confirm", confirm);
+  await click(p.container, "Close");
+  await p.waitFor(() => p.requests.includes("/api/settings/legacy-https"), "the dismissal");
+  // The start is then refused by the hold, with the notice closed in the snapshot.
+  const start = await realFetch(`${p.url.origin}/api/servers/0/start`, { method: "POST", headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } });
+  assert.equal(start.status, 200, await start.clone().text());
+  const refused = (await p.status()).servers[0];
+  assert.equal(refused.state, "error");
+  assert.equal(refused.legacyHttps?.notice, null);
+  await p.show(refused);
+  const banner = () => p.container.querySelector('[data-testid="bannerB1"]');
+  const offered = () => Array.from(p.container.querySelectorAll("button")).some((element) => element.textContent === "Show options" && !element.disabled);
+  assert.equal(banner(), null, "closed");
+  assert.match(p.text(), /Could not start the server/);
+  await click(p.container, "Show options");
+  assert.ok(banner(), "back");
+  assert.equal(offered(), false, "not offered while the banner shows");
+  // Close hides it again; Show options is offered again.
+  await click(p.container, "Close");
+  await p.waitFor(() => !banner() && offered() && p.requests.length === 2, "closed again");
+  await click(p.container, "Show options");
+  // Cancel in the confirmation changes nothing; OK resolves.
+  await click(p.container, "Use without encryption…");
+  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal((await p.stored()).httpsEnabled, true);
+  confirm.mockReturnValue(true);
+  await click(p.container, "Use without encryption…");
+  await p.waitFor(() => p.requests.filter((path) => path === "/api/settings/legacy-https").length === 3, "the resolution");
+  assert.equal((await p.stored()).httpsEnabled, false);
 }, 30000);

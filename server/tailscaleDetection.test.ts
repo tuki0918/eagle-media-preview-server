@@ -3,7 +3,7 @@ import { afterEach, test } from "vitest";
 import { DNS, freePort, mapping, profile } from "./fixtures/fakeTailscale";
 import { harness, offerFor, serve } from "./fixtures/tailscaleHarness";
 
-// Step S6a, design §8.1 (read-only detection, the one classifier) and the §9 S6 "Detection" row.
+// Read-only detection and the one classifier of a Serve port.
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -65,7 +65,7 @@ test("exact-match edges are 'not set by the plugin' (other settings), never 'on'
     ["https target", { ...exact(), Web: { [`${DNS}:443`]: { Handlers: { "/": { Proxy: `https://127.0.0.1:${PORT}` } } } } }],
   ];
   for (const [name, config] of edges) assert.deepEqual(classify(config), { state: "other_settings", targetPort: null }, name);
-  // Funnel on that other key is Funnel settings on P (§8.1 rule 3, which comes first).
+  // Funnel on that other key is Funnel settings on P.
   assert.equal(classify({ ...exact(), Web: { ...exact().Web, "other.ts.net:443": { Handlers: {} } }, AllowFunnel: { "other.ts.net:443": true } }).state, "funnel");
 });
 
@@ -104,7 +104,7 @@ test("the exact structure to another port n → 'Forwarding to another port n' w
     if (externalUrl) {
       assert.deepEqual(view.forwarding.offers.map((offer: any) => [offer.action, offer.confirm, offer.bound.targetPort]), [["turn_off", "D8", unrelated], ["move", "D8", unrelated]]);
     } else {
-      // Tailscale mode off (no address): Change… still opens D8, with Turn off for this Mac's name
+      // Tailscale mode off (no address): Change… still opens the change-port dialog, with Turn off for this Mac's name
       // and the P shown. Move would create a mapping to this server, which needs the mode on.
       assert.equal(view.addressSet, false);
       assert.deepEqual(view.forwarding.offers.map((offer: any) => [offer.action, offer.confirm, offer.bound.targetPort, offer.bound.host, offer.bound.servePort]), [["turn_off", "D8", unrelated, DNS, 443]]);
@@ -118,12 +118,12 @@ test("the exact structure to another port n → 'Forwarding to another port n' w
   }
 });
 
-test("D15: a new port with the exact mapping to the old one → Move; Keep → the D8 warning. A new address → Turn off at the old one; Keep → Also forwarded", async () => {
+test("the forwarding question: a new port with the exact mapping to the old one → Move; Keep → the change-port warning. A new address → Turn off at the old one; Keep → Also forwarded", async () => {
   const oldPort = await freePort();
   const h = await harness(cleanups, { profiles: [profile("a", null)], port: oldPort, listening: false });
   h.api.profile().config = mapping(443, oldPort);
   assert.equal((await h.forwarding.read()).forwarding.code, "on_stopped");
-  // Saved a new port: the read for the new settings shows the D15/D8 choice bound to the old port.
+  // Saved a new port: the read for the new settings shows the forwarding choice bound to the old port.
   h.server.port = await freePort();
   const afterPort = await h.forwarding.read();
   assert.equal(afterPort.forwarding.code, "other_port");

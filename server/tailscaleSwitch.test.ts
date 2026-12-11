@@ -4,7 +4,7 @@ import { afterEach, test } from "vitest";
 import { DNS, etagOf, freePort, mapping, profile, type FakeLocalApi } from "./fixtures/fakeTailscale";
 import { harness, offerFor, probePort } from "./fixtures/tailscaleHarness";
 
-// Step S6a, design §8.3 (the Serve switch) and the §9 S6 "Switch" and "Probe" rows. The fake LocalAPI
+// The Serve switch and the listener probe. The fake LocalAPI
 // follows v1.106.4: If-Match on the hash of the loaded config, a POST saved to the profile current
 // when it lands.
 
@@ -131,14 +131,14 @@ test("Turn off removes only the exact mapping; other handlers on P → nothing r
   assert.equal(h.api.posts().length, 1);
 });
 
-test("null: unset store and a store read failure → 'no Serve settings' → D14; Turn on replaces what was stored", async () => {
+test("null: unset store and a store read failure → 'no Serve settings' → the no-Serve-settings dialog; Turn on replaces what was stored", async () => {
   for (const storeFailure of [undefined, mapping(8443, 3000)]) {
     const h = await harness(cleanups, { profiles: [profile("a", null, storeFailure ? { storeFailure } : {})] });
     const view = await h.forwarding.read();
     assert.equal(view.forwarding.code, "null_config");
     const offer = offerFor(view, "turn_on");
     assert.equal(offer.confirm, "D14");
-    // Cancel in D14: act is never called, so nothing is written.
+    // Cancel in the no-Serve-settings dialog: act is never called, so nothing is written.
     assert.equal(h.api.posts().length, 0);
     const result = await h.forwarding.act(offer);
     assert.equal(result.kind, "done");
@@ -149,7 +149,7 @@ test("null: unset store and a store read failure → 'no Serve settings' → D14
   }
 });
 
-test("null: changes while D14 is open → no POST; a new profile or server port → D14 again", async () => {
+test("null: changes while the no-Serve-settings dialog is open → no POST; a new profile or server port → the no-Serve-settings dialog again", async () => {
   const changes: Array<[string, (h: Awaited<ReturnType<typeof harness>>) => void | Promise<void>, string, boolean]> = [
     ["non-null off", (h) => { h.api.profile().config = {}; }, "off", false],
     ["an exact mapping", (h) => { h.api.profile().config = mapping(443, h.server.port); }, "on", false],
@@ -173,7 +173,7 @@ test("null: changes while D14 is open → no POST; a new profile or server port 
   }
 });
 
-test("bound target: n changes to m with the same structure while D8/D15 or D11/D12 is open → no POST; Also forwarded acts on P' only", async () => {
+test("bound target: n changes to m with the same structure while the change-port dialog, the forwarding question, the port-in-use dialog or the Turn off dialog is open → no POST; Also forwarded acts on P' only", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", mapping(443, 3000))], listening: false, probe: async () => "refused" });
   const d8 = await h.forwarding.read();
   const off = offerFor(d8, "turn_off");
@@ -184,12 +184,12 @@ test("bound target: n changes to m with the same structure while D8/D15 or D11/D
     assert.equal(result.kind, "stale");
     assert.equal(result.view.forwarding.targetPort, 3001);
   }
-  // D11/D12: the line's own Turn off, then the mapping's n changes.
+  // the port-in-use or Turn off dialog: the line's own Turn off, then the mapping's n changes.
   h.api.profile().config = mapping(443, h.server.port);
   const d12 = offerFor(await h.forwarding.read(), "turn_off");
   h.api.profile().config = mapping(443, 3002);
   assert.equal((await h.forwarding.act(d12)).kind, "stale");
-  // Move after the server's port changed since D8 was confirmed.
+  // Move after the server's port changed since the change-port dialog was confirmed.
   const d8again = offerFor(await h.forwarding.read(), "move");
   h.server.port = await freePort();
   assert.equal((await h.forwarding.act(d8again)).kind, "stale");
@@ -255,7 +255,7 @@ test("profile: a switch to a profile with a different config before the POST →
   }
 });
 
-test("consistent read for Turn on, Turn off, Move and after D14: (1) ETag ≠ E0 → no POST, (2) identities differ → no POST, (3) identical config → the write goes ahead", async () => {
+test("consistent read for Turn on, Turn off, Move and after the no-Serve-settings dialog: (1) ETag ≠ E0 → no POST, (2) identities differ → no POST, (3) identical config → the write goes ahead", async () => {
   const starts: Array<[string, (port: number) => any]> = [
     ["turn_on", () => ({})],
     ["turn_on after D14", () => null],

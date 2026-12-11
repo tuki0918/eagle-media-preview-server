@@ -176,7 +176,7 @@ function verifyAuthSessionToken(token: string, auth: AuthContext): AuthSession |
     const role = normalizeRole(session.r);
     const expiresAt = Number(session.e);
     if (!username || !Number.isFinite(expiresAt)) return null;
-    // Signed for this route, under the current epoch. A token without them (before release N) or
+    // Signed for this route, under the current epoch. A token without them (from a version before routes were signed) or
     // with another route's audience is refused, and so is every token while the epoch is unreadable.
     if (typeof session.a !== "string" || session.a !== auth.sessionRoute.audience) return null;
     const epoch = auth.epoch();

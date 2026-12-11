@@ -161,7 +161,11 @@ function App() {
   const busy = busyCount > 0 || switching;
   // The copy path before an address is saved: the command is shown in Settings, Tailscale.
   const [copySetup, setCopySetup] = useState(false);
-  // The address Tailscale mode filled in from this Mac's name, for the one line that says so.
+  // The built-in HTTPS banner brought back by a refused start's Show options, after it was closed.
+  const [legacyOptionsShown, setLegacyOptionsShown] = useState(false);
+  // Change address in the banner's flow: while held, the next saved address is the resolution, also
+  // when one was saved before.
+  const legacyAddressChangeRef = useRef(false);
   const [reloadFailed, setReloadFailed] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; message: string } | null>(null);
   const [message, setMessageState] = useState("");
@@ -263,6 +267,10 @@ function App() {
   const windows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || "");
   const startBlock = serverState === "running" ? null : status.startBlock ?? null;
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
+  const legacyHeld = Boolean(status.legacyHttps?.held);
+  const legacyBannerShown = legacyHeld && Boolean(status.legacyHttps?.notice || legacyOptionsShown);
+  // The start fix that shows the banner isn't offered while it shows.
+  const startFix = blocked?.action && !(blocked.action.kind === "legacy_https" && legacyBannerShown) ? blocked.action : null;
   const route: Route = (activeOrigin !== null ? activeOrigin !== "" : tailscaleOn && !runningWithoutRoute) ? "tailscale" : publicNetwork ? "lan" : "local";
   // The service's classification describes the configured address only when that address names
   // this Mac; a manual address it doesn't classify keeps its QR, action and route line.
@@ -366,6 +374,13 @@ function App() {
   // started yet) or a failed check never ends the following.
   const sortIndexPending = serverState === "running" && status.sortIndex !== undefined && status.sortIndex?.status !== "ready";
   const sortIndexRefreshMs = status.sortIndex?.status === "failed" ? SORT_INDEX_FAILED_REFRESH_MS : SORT_INDEX_REFRESH_MS;
+  // The banner's flow ends with the hold.
+  useEffect(() => {
+    if (legacyHeld) return;
+    legacyAddressChangeRef.current = false;
+    setLegacyOptionsShown(false);
+  }, [legacyHeld]);
+
   useEffect(() => {
     if (!sortIndexPending) return;
     const timer = window.setInterval(() => void refreshSortIndexStatus(), sortIndexRefreshMs);
@@ -494,7 +509,7 @@ function App() {
     // transition saves with `own` and a revision, so a command that changed the file first refuses it.
     if (panelBusy(own)) return false;
     // A scoped save (the status toggles) sends the saved settings with only `patch` changed, so it
-    // never commits a draft (an address or port without D15); the drafts stay in the form.
+    // never commits a draft (an address or port without its forwarding question); the drafts stay in the form.
     const formSettings = settings;
     const settingsBase = formBaseRef.current ?? formSettings;
     const source: PluginSettings = scoped ? settingsBase : formSettings;
@@ -921,7 +936,7 @@ function App() {
     }
   }
 
-  // Start, and D11 when another app holds the port: with forwarding on to it, Turn off is offered.
+  // Start, and the port-in-use dialog when another app holds the port: with forwarding on to it, Turn off is offered.
   // True when the server is running afterwards.
   async function startServer() {
     let started: PluginStatus | null | undefined = null;
@@ -1071,14 +1086,14 @@ function App() {
     if (done && offer.action !== "turn_off" && serverState === "running") void autoCheck(checkKey);
   }
 
-  /** The forwarding to this server is on in this read (the switch's own test, S6e). */
+  /** The forwarding to this server is on in this read (the switch's own test). */
   function forwardedHere(view: View | null | undefined) {
     return Boolean(view?.available && (view.forwarding.code === "on" || view.forwarding.code === "on_stopped"));
   }
 
   /**
-   * Turning Tailscale on on the verified path: the switch, B2's switch and Use
-   * this address. D7 first when the forwarding is off, then the address is saved, which the
+   * Turning Tailscale on on the verified path: the switch, the switch as the built-in HTTPS
+   * resolution, and Use this address. The Turn on Tailscale dialog first when the forwarding is off, then the address is saved, which the
    * offer is bound to, then the one write. The switch shows on only when the forwarding is there;
    * otherwise the address goes back to `previous` and one line says why. A forwarding already on for
    * this server needs no write; any other Serve setting on the port keeps the switch as it was, and
@@ -1105,7 +1120,7 @@ function App() {
     // What the click confirmed: the write after the save may go only to the
     // same account, device, name and P, to this port, from the same Serve state.
     const target: SwitchTarget = { profileId: before.identity.profileId, nodeId: before.identity.nodeId, host: before.identity.dnsName, servePort: line.servePort, viewerPort, state: create ? line.code as SwitchTarget["state"] : null };
-    // B2: the save is the built-in HTTPS resolution, which also starts the server.
+    // While held for built-in HTTPS, the save is its resolution, which also starts the server.
     const legacy = !previous && (Boolean(formBaseRef.current?.httpsEnabled) || Boolean(status.legacyHttps?.held));
     const wasRunning = serverState === "running";
     switchingRef.current = true;
@@ -1181,10 +1196,11 @@ function App() {
 
   /**
    * Leaving Tailscale mode, from any entry point (the switch, Same network, an emptied address):
-   * on the verified path with this server's forwarding on, D12 (unless the entry point already asked)
-   * and the removal first. A removal that fails or can't be confirmed keeps Tailscale on with one
-   * line. D3 afterwards on the copy path or for a Terminal command. Null when
-   * Tailscale stays on; otherwise whether D3 is due after the save.
+   * on the verified path with this server's forwarding on, the Turn off Tailscale dialog (unless the
+   * entry point already asked) and the removal first. A removal that fails or can't be confirmed
+   * keeps Tailscale on with one line. The stop-forwarding dialog afterwards on the copy path or for a
+   * Terminal command. Null when Tailscale stays on; otherwise whether that dialog is due after the
+   * save.
    */
   async function confirmLeavingTailscale({ asked = false, view = tailscaleViewRef.current }: { asked?: boolean; view?: View | null } = {}): Promise<{ d3: boolean; servePort: number; unread: boolean } | null> {
     const servePort = configuredServePort;
@@ -1305,7 +1321,7 @@ function App() {
       }
       if (await ask(dialogs.d4()) !== "turn_on") return;
       if (tailscaleOn) {
-        // The same flow as turning Tailscale off: D12 for the forwarding, D3 on the copy path.
+        // The same flow as turning Tailscale off: the removal dialog, or the stop-forwarding dialog on the copy path.
         leaving = await confirmLeavingTailscale({ asked: true });
         if (!leaving) return;
         patch.externalUrl = "";
@@ -1332,9 +1348,10 @@ function App() {
 
   /**
    * Save settings and every other path that saves a new address or port (the power button, Use this
-   * address, D9): D1 for an address without users, D2 when Same network is on, the built-in HTTPS
-   * resolution for a first address while it is on, D12 or D15 for the plugin's mapping, and
-   * D3 when the address is emptied on the copy path.
+   * address): the add-a-user dialog for an address without users, the Public Network one when Same
+   * network is on, the built-in HTTPS resolution for a first address while it is on (or any address
+   * after the banner's Change address), the forwarding questions for the plugin's mapping, and the
+   * stop-forwarding dialog when the address is emptied on the copy path.
    * Nothing is written to Tailscale unless a dialog's own button asks for it.
    */
   // Two typed addresses are the same when the manager reads them as one origin (a trailing dot, case,
@@ -1368,17 +1385,12 @@ function App() {
     } else if (newUrl && !oldUrl && hostIfNeeded) {
       nextPatch.host = hostIfNeeded;
     }
-    // A first address while built-in HTTPS is on: the explicit resolution of B1 and B2.
-    if (newUrl && !oldUrl && (Boolean(base.httpsEnabled) || Boolean(status.legacyHttps?.held))) {
-      if (!sameSettingsExcept(draft, base, ["externalUrl", "host"]) || Object.values(userPasswordsRef.current).some((value) => value.trim())) {
-        setMessage(SAVE_OTHER_CHANGES_FIRST_MESSAGE, true);
-        return false;
-      }
-      const revision = status.settingsRevision;
-      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: newUrl, revision }), { action: "restarting", savingSettings: true });
-      setCopySetup(false);
-      void refreshTailscale();
-      return resolved;
+    // While built-in HTTPS is on, a first address, or any address after the banner's Change address,
+    // is its explicit resolution.
+    const resolving = Boolean(newUrl) && (!oldUrl || legacyAddressChangeRef.current) && (Boolean(base.httpsEnabled) || Boolean(status.legacyHttps?.held));
+    if (resolving && (!sameSettingsExcept(draft, base, ["externalUrl", "host"]) || Object.values(userPasswordsRef.current).some((value) => value.trim()))) {
+      setMessage(SAVE_OTHER_CHANGES_FIRST_MESSAGE, true);
+      return false;
     }
     const view = tailscaleViewRef.current;
     const mapped = forwardingRef.current && view?.available && FORWARDING_ON_CODES.has(view.forwarding.code) ? view : null;
@@ -1414,6 +1426,8 @@ function App() {
       }
       return true;
     }
+    // The resolution writes the address itself; a port change never comes with it (refused above).
+    if (resolving) return resolveLegacyWithAddress(newUrl);
     const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage, own });
     if (!saved) return false;
     if (leaving) await afterLeavingTailscale(leaving);
@@ -1450,15 +1464,35 @@ function App() {
     }
   }
 
-  // B1 and B2: Set up Tailscale opens the Tailscale tab. The resolution comes
-  // only when the user saves or accepts an address there (saveWithChecks).
+  // The banner's Set up Tailscale opens the Tailscale tab. The resolution comes only when the user
+  // saves or accepts an address there (saveWithChecks), or uses the saved one.
   async function setUpTailscaleFromBanner() {
     if (usersMissing()) {
       if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
       return;
     }
+    // A saved address: use it as it is, or change it, and the next saved address resolves the hold.
+    const saved = String(formBaseRef.current?.externalUrl || "").trim();
+    if (saved && legacyHeld) {
+      const choice = await ask(dialogs.useSavedAddress(saved));
+      if (choice === "use") {
+        await resolveLegacyWithAddress(saved);
+        return;
+      }
+      if (choice !== "change") return;
+      legacyAddressChangeRef.current = true;
+    }
     if (!switchAvailable) setCopySetup(true);
     openSettingsTab("tailscale");
+  }
+
+  // The resolution with a Tailscale address, for the settings this panel shows (their revision).
+  async function resolveLegacyWithAddress(address: string) {
+    const revision = status.settingsRevision;
+    const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { action: "restarting", savingSettings: true });
+    setCopySetup(false);
+    void refreshTailscale();
+    return resolved;
   }
 
   async function useWithoutEncryption() {
@@ -1483,6 +1517,10 @@ function App() {
   async function fixStartBlock(kind: StartFix) {
     if (kind === "access" || kind === "general" || kind === "tailscale") {
       openSettingsTab(kind);
+      return;
+    }
+    if (kind === "legacy_https") {
+      setLegacyOptionsShown(true);
       return;
     }
     const patch = { host: "127.0.0.1" };
@@ -1585,15 +1623,18 @@ function App() {
           urlCopied={urlCopied}
           settingsLocked={serverState === "running"}
           endpoint={endpoint}
-          // S6e: the Tailscale switch and its lines are in Settings, Tailscale.
-          endpointAction={blocked?.action ? { label: blocked.action.label, onClick: () => void fixStartBlock(blocked.action!.kind) } : null}
+          // The Tailscale switch and its lines are in Settings, Tailscale.
+          endpointAction={startFix ? { label: startFix.label, onClick: () => void fixStartBlock(startFix.kind) } : null}
           qrMuted={forwardingMissing}
-          banner={status.legacyHttps?.notice ? (
+          banner={legacyBannerShown ? (
             <LegacyHttpsBanner
               disabled={formDisabled}
               onSetUpTailscale={() => void setUpTailscaleFromBanner()}
               onUseWithoutEncryption={() => void useWithoutEncryption()}
-              onClose={() => void runCommand(() => managerRef.current?.dismissLegacyHttpsNotice?.())}
+              onClose={() => {
+                setLegacyOptionsShown(false);
+                void runCommand(() => managerRef.current?.dismissLegacyHttpsNotice?.());
+              }}
             />
           ) : null}
           forwarding={statusWarning ? { text: statusWarning.text, style: statusWarning.style, button: null } : null}
