@@ -111,6 +111,8 @@ const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
 const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
 // Tailscale turned off while it couldn't be read (S6e): the forwarding shows once it can be read.
 const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
+// The switch's write failed, and its address couldn't be taken back (S6e fix 2).
+const ADDRESS_KEPT_MESSAGE = "The settings changed meanwhile, so the address stays saved.";
 const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. Settings, Tailscale shows it now.";
 // Nothing at all on P: the only read after a removal that shows it gone.
 const FORWARDING_ABSENT_CODES = new Set(["off", "null_config"]);
@@ -477,7 +479,7 @@ function App() {
     }
   }
 
-  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts: formPasswordDrafts = userPasswordsRef.current, successMessage = "", scoped = false }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string; scoped?: boolean } = {}) {
+  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts: formPasswordDrafts = userPasswordsRef.current, successMessage = "", scoped = false, revision }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string; scoped?: boolean; revision?: string } = {}) {
     // A save is built from the form as shown, so it may start only when no command is queued that
     // could replace the form first (the queue is empty whenever the count is zero).
     if (busyCountRef.current > 0) return false;
@@ -530,8 +532,10 @@ function App() {
       authUsers: effectiveAuthUsers.map(({ rowKey: _rowKey, ...user }) => user),
     };
     // The form sends every field, so it may be saved only onto the settings it was filled from;
-    // after a change in another window (the standalone panel) the save is refused instead.
-    if (status.settingsRevision) payload.revision = status.settingsRevision;
+    // after a change in another window (the standalone panel) the save is refused instead. A save
+    // that follows another in the same click names the revision that save produced (`revision`).
+    const saveRevision = revision ?? status.settingsRevision;
+    if (saveRevision) payload.revision = saveRevision;
     const cleanUserPasswords = collectUserPasswords(effectiveAuthUsers, passwordDrafts);
     const hasUserPasswords = Object.keys(cleanUserPasswords).length > 0;
     if (hasUserPasswords) {
@@ -1104,13 +1108,19 @@ function App() {
       const patch = previous ? { externalUrl: origin } : { externalUrl: origin, host: "127.0.0.1" };
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true })) return;
+      // The settings this click saved: the rollback goes only onto them, so a change made elsewhere
+      // meanwhile stays, and the line says the address stays (review s6e-2 finding 1).
+      const savedRevision = statusRef.current.settingsRevision;
       const failure = await establishSwitchForwarding(target);
       if (failure !== null) {
         const back = { externalUrl: previous };
         updateSettings(back);
-        await saveSettings({ patch: back, scoped: true });
+        const restored = await saveSettings({ patch: back, scoped: true, revision: savedRevision });
         void refreshTailscale();
-        if (failure) setCheckNote({ text: failure, key: `${normalizeServerState(statusRef.current.state)}|${Boolean(previous)}` });
+        const text = restored ? failure : [failure, ADDRESS_KEPT_MESSAGE].filter(Boolean).join(" ");
+        // Keyed to the settings now shown, whichever save they came from.
+        const shown = statusRef.current;
+        if (text) setCheckNote({ text, key: `${normalizeServerState(shown.state)}|${String(shown.settings?.externalUrl || "").trim() !== ""}` });
         return;
       }
     } finally {
@@ -1293,21 +1303,17 @@ function App() {
     if (leaving) await afterLeavingTailscale(leaving);
   }
 
-  // "Use this address": the suggestion from Tailscale, saved through the same checks as Save settings.
-  // While the switch can create the forwarding, through the switch's own transition, from a new read
-  // for that address, so the switch never shows an address without its forwarding (S6e fix 1).
+  // "Use this address" (the verified path, a saved address for another name): this Mac's name on 443,
+  // the address each start uses (S6d 3; review s6e-2 finding 2), through the switch's own transition
+  // from a new read for it, so the switch never shows an address without its forwarding (S6e fix 1).
   async function useSuggestedAddress(origin: string) {
-    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current) return;
-    if (switchAvailable) {
-      clearCheckNote();
-      const before = await refreshTailscale({ externalUrl: origin });
-      if (before?.available && before.httpsReady) await turnOnWithForwarding(origin, before, savedExternalUrl);
-      else setCheckNote({ text: before?.available ? HTTPS_OFF_TEXT : statusLine(before ?? null), key: checkKey });
-      return;
-    }
-    const patch = { externalUrl: origin, host: "127.0.0.1" };
-    updateSettings({ externalUrl: origin });
-    await saveWithChecks({ patch: { externalUrl: origin }, hostIfNeeded: patch.host });
+    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current || !switchAvailable) return;
+    clearCheckNote();
+    const before = await refreshTailscale({ externalUrl: origin });
+    if (!before?.available) setCheckNote({ text: statusLine(before ?? null), key: checkKey });
+    else if (before.identity.origin !== origin) setCheckNote({ text: CHANGED_MEANWHILE, key: checkKey });
+    else if (!before.httpsReady) setCheckNote({ text: HTTPS_OFF_TEXT, key: checkKey });
+    else await turnOnWithForwarding(origin, before, savedExternalUrl);
   }
 
   /**
@@ -1696,7 +1702,8 @@ function App() {
                 // The copy path saves the printed address while the server runs (§6 step 4, S6c 3).
                 disabled: formDisabled || (serverState === "running" && switchAvailable),
                 running: serverState === "running",
-                suggestion: switchAvailable && tailscaleView?.available && (!tailscaleView.addressSet || !tailscaleView.addressMatches) ? lineOrigin(tailscaleView, tailscaleView.address.servePort) : "",
+                // This Mac's name on 443, as each start uses it; a manual port is the copy path's (review s6e-2 finding 2).
+                suggestion: switchAvailable && tailscaleView?.available && (!tailscaleView.addressSet || !tailscaleView.addressMatches) ? tailscaleView.identity.origin : "",
                 onChange: (value) => updateSettings({ externalUrl: value }),
                 onSave: () => void saveWithChecks(),
                 onUseSuggestion: (origin) => void useSuggestedAddress(origin),

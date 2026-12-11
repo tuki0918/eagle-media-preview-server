@@ -11,7 +11,7 @@ import { JSDOM } from "jsdom";
 
 const require = createRequire(import.meta.url);
 const { copyCommands } = require(path.resolve("dist/.generated/plugin-service/tailscaleForwarding.cjs"));
-const { describeExternalUrl } = require(path.resolve("dist/.generated/plugin-service/runtime.cjs"));
+const { createServerManager, createSettingsStore, describeExternalUrl, hashPassword } = require(path.resolve("dist/.generated/plugin-service/runtime.cjs"));
 const DNS = "studio-mac.tail1234.ts.net";
 const ORIGIN = `https://${DNS}`;
 
@@ -63,7 +63,7 @@ function view(code: string, { targetPort = 41532 as number | null, offers = [] a
 const users = [{ username: "admin", role: "admin", passwordHash: "hash" }];
 
 /** The plugin window with a fake manager, an optional fake forwarding service and Eagle's message box. */
-async function panel({ status, forwarding = null, answers = [] }: { status: Json; forwarding?: Json | null; answers?: string[] }) {
+async function panel({ status, forwarding = null, answers = [], real = null }: { status: Json; forwarding?: Json | null; answers?: string[]; real?: Json | null }) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { runScripts: "outside-only", url: "http://localhost/plugin/index.html" } as unknown as ConstructorParameters<typeof JSDOM>[1]);
   const win = dom.window as unknown as Window & { require(id: string): unknown; eval(source: string): void; eagle: unknown };
   const dialogs: Json[] = [];
@@ -74,7 +74,22 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
     const configured = describeExternalUrl(next.settings?.externalUrl);
     return { configuredOrigin: configured.origin, configuredTailscaleName: configured.tailscaleName, configuredServePort: configured.servePort, ...next };
   };
-  const state: { status: Json } = { status: described(status) };
+  // Revisions as the real settings store keeps them: each save makes a new one, and a save that names
+  // another is refused with the store's message and changes nothing (review s6e-2 finding 1).
+  const state: { status: Json } = { status: described({ settingsRevision: "r0", ...status }) };
+  let revisions = 0;
+  const saved = (next: Json): Json => {
+    const { configuredOrigin: _o, configuredTailscaleName: _t, configuredServePort: _p, ...rest } = state.status;
+    state.status = described({ ...rest, ...next, settingsRevision: `s${++revisions}` });
+    return state.status;
+  };
+  const checkRevision = (name: string, revision: unknown, payload: Json) => {
+    if (revision === undefined || revision === state.status.settingsRevision) return;
+    calls.push(["refused", { name, ...payload }]);
+    throw new Error("Settings changed on disk. Reload settings and try again.");
+  };
+  // Another window saves: a new revision, nothing recorded as the panel's.
+  const saveElsewhere = (settings: Json) => saved({ settings: { ...state.status.settings, ...settings } });
   // Writes and checks go into the same list as saves and starts, so a test can see their order.
   if (forwarding && !forwarding.recorded) {
     const { act, checkConnection } = forwarding;
@@ -82,15 +97,34 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
     forwarding.checkConnection = async (target: Json) => { calls.push(["check", null]); return checkConnection(target); };
     forwarding.recorded = true;
   }
-  const manager: Json = {
+  // A real settings manager (`real`): the same calls are recorded; the rest goes to it as it is.
+  const recordedManager = (target: Json): Json => {
+    const record = (name: string, method: string, entry: (input: Json) => unknown) => async (input: Json) => {
+      try {
+        const result = await target[method](input);
+        calls.push([name, entry(input)]);
+        return result;
+      } catch (error) {
+        calls.push(["refused", { name, ...(input || {}) }]);
+        throw error;
+      }
+    };
+    const wrapped: Json = {
+      saveSettings: record("save", "saveSettings", ({ revision: _revision, ...payload }: Json) => payload),
+      start: record("start", "start", () => null),
+      stop: record("stop", "stop", () => null),
+      resolveLegacyHttps: record("resolve", "resolveLegacyHttps", (input: Json) => input),
+    };
+    return new Proxy(target, { get: (object, key: string) => key in wrapped ? wrapped[key] : typeof object[key] === "function" ? object[key].bind(object) : object[key] });
+  };
+  const manager: Json = real ? recordedManager(real) : {
     describeAddress: describeExternalUrl,
     init: async () => state.status,
     status: async () => state.status,
-    saveSettings: async ({ revision: _revision, ...payload }: Json) => {
+    saveSettings: async ({ revision, ...payload }: Json) => {
+      checkRevision("save", revision, payload);
       calls.push(["save", payload]);
-      const { configuredOrigin: _o, configuredTailscaleName: _t, configuredServePort: _p, ...rest } = state.status;
-      state.status = described({ ...rest, settings: { ...state.status.settings, ...payload } });
-      return state.status;
+      return saved({ settings: { ...state.status.settings, ...payload } });
     },
     start: async () => {
       calls.push(["start", null]);
@@ -105,11 +139,10 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
     signOutAllDevices: async () => { calls.push(["signOut", null]); },
     // The resolution saves built-in HTTPS off (and the address for Tailscale), then starts the server.
     resolveLegacyHttps: async (input: Json) => {
+      checkRevision("resolve", input.revision, {});
       calls.push(["resolve", input]);
-      const { configuredOrigin: _o, configuredTailscaleName: _t, configuredServePort: _p, ...rest } = state.status;
       const settings = { ...state.status.settings, httpsEnabled: false, ...(input.to === "tailscale" ? { externalUrl: input.externalUrl, host: "127.0.0.1" } : {}) };
-      state.status = described({ ...rest, settings, state: "running", legacyHttps: { value: "off", held: false, notice: null } });
-      return state.status;
+      return saved({ settings, state: "running", legacyHttps: { value: "off", held: false, notice: null } });
     },
     dismissLegacyHttpsNotice: async () => { calls.push(["dismiss", null]); state.status = { ...state.status, legacyHttps: { ...state.status.legacyHttps, notice: null } }; return state.status; },
     ...(forwarding ? { whileSettled: async () => null, beginConnectionCheck: () => null } : {}),
@@ -142,7 +175,7 @@ async function panel({ status, forwarding = null, answers = [] }: { status: Json
   const lines = () => Array.from(doc.querySelectorAll('[data-testid="forwardingLine"]')).map((element) => element.textContent);
   const names = () => calls.map(([name]) => name).filter((name) => name !== "copy" && name !== "open");
   await waitFor(() => Boolean(toggle("Tailscale") && !toggle("Tailscale").disabled));
-  return { dom, doc, win, dialogs, calls, state, manager, text, button, toggle, note, lines, names, close: () => dom.window.close() };
+  return { dom, doc, win, dialogs, calls, state, manager, saveElsewhere, text, button, toggle, note, lines, names, close: () => dom.window.close() };
 }
 
 /** A promise the test resolves itself, to look at the window while a write is in flight. */
@@ -406,6 +439,179 @@ test("S6e fix 1 (finding 2): a removal the read after it can't confirm keeps Tai
     }
   }
 }, 30000);
+
+test("S6e fix 2 (finding 1): after a failed write the rollback goes onto the revision the click's save made, for the switch, B2 and Use this address; a save elsewhere meanwhile stays, and the line says the address stays", async () => {
+  const proxy = "https://proxy.example.com";
+  const turnOn = offer("turn_on");
+  const off = view("off", { targetPort: null, offers: [turnOn] });
+  const proxyView = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 443, origin: proxy } };
+  const flows: Array<[string, Json, Json, string, (p: Awaited<ReturnType<typeof panel>>) => void]> = [
+    ["switch", stoppedLocal(), view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
+    ["B2", { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
+    ["Use this address", stoppedTailscale({ externalUrl: proxy }), proxyView, proxy, (p) => p.button("Use this address")!.click()],
+  ];
+  for (const [name, status, initial, previous, click] of flows) {
+    for (const elsewhere of [false, true]) {
+      const label = `${name}${elsewhere ? ", saved elsewhere meanwhile" : ""}`;
+      let p = null as unknown as Awaited<ReturnType<typeof panel>>;
+      const forwarding = fakeForwarding(initial, {
+        readOverride: async () => view("off", { targetPort: null }),
+        act: async () => {
+          if (elsewhere) p.saveElsewhere({ sessionDurationDays: 3 });
+          return { kind: "failed", view: off };
+        },
+      });
+      p = await panel({ status, forwarding, answers: ["Turn on"] });
+      try {
+        await waitFor(() => p.text().includes("Tailscale connected"));
+        if (name === "Use this address") await waitFor(() => Boolean(p.button("Use this address")));
+        const save = p.manager.saveSettings;
+        p.manager.saveSettings = async (input: Json) => {
+          if (input.externalUrl === ORIGIN) forwarding.current = off;
+          return save(input);
+        };
+        click(p);
+        await waitFor(() => forwarding.acts.length === 1);
+        await waitFor(() => p.note() !== null);
+        const settings = p.state.status.settings;
+        if (elsewhere) {
+          assert.equal(p.calls.filter(([call]) => call === "refused").length, 1, label);
+          assert.equal(settings.sessionDurationDays, 3, label);
+          assert.equal(settings.externalUrl, ORIGIN, label);
+          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so the address stays saved.", label);
+        } else {
+          assert.equal(p.names().includes("refused"), false, label);
+          assert.equal(settings.externalUrl, previous, label);
+          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.", label);
+          assert.equal(p.toggle("Tailscale").checked, Boolean(previous), label);
+        }
+        if (name === "B2") assert.equal(settings.httpsEnabled, false, label);
+      } finally {
+        p.close();
+      }
+    }
+  }
+}, 60000);
+
+test("S6e fix 2 (finding 1), the real settings manager: after a failed write the switch, B2 and Use this address put the address back in the file; a save in another window meanwhile stays, with one line", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const proxy = "https://proxy.example.com";
+  const turnOn = offer("turn_on");
+  const off = view("off", { targetPort: null, offers: [turnOn] });
+  const proxyView = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 443, origin: proxy } };
+  const flows: Array<[string, Json, Json, string]> = [
+    ["switch", {}, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), ""],
+    ["B2", { httpsEnabled: true, httpsCertPath: "/nowhere/c.pem", httpsKeyPath: "/nowhere/k.pem" }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), ""],
+    ["Use this address", { externalUrl: proxy }, proxyView, proxy],
+  ];
+  for (const [name, extra, initial, previous] of flows) {
+    for (const elsewhere of [false, true]) {
+      const label = `${name}${elsewhere ? ", saved elsewhere meanwhile" : ""}`;
+      const dir = await mkdtemp(path.join(tmpdir(), "emps-s6e-fix2-"));
+      const filePath = path.join(dir, "settings.json");
+      await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s6e-fix2-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], ...extra }, null, 2));
+      // No listener: a viewer that only reports its state.
+      const viewerServerFactory = (options: Json) => {
+        let state = "stopped";
+        return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+      };
+      const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "name", dnsName: DNS, origin: ORIGIN }) });
+      const other = createSettingsStore({ filePath });
+      const forwarding = fakeForwarding(initial, {
+        readOverride: async () => view("off", { targetPort: null }),
+        act: async () => {
+          if (elsewhere) await other.save({ sessionDurationDays: 3 });
+          return { kind: "failed", view: off };
+        },
+      });
+      const p = await panel({ status: {}, forwarding, answers: ["Turn on"], real });
+      try {
+        await waitFor(() => p.text().includes("Tailscale connected"), { timeoutMs: 5000 });
+        if (name === "Use this address") await waitFor(() => Boolean(p.button("Use this address")));
+        // After the click's save, Tailscale offers the write for the saved name.
+        const read = forwarding.read;
+        forwarding.read = async (override?: Json) => {
+          if (!override && JSON.parse(await readFile(filePath, "utf8")).externalUrl === ORIGIN && forwarding.acts.length === 0) return off;
+          return read(override);
+        };
+        if (name === "Use this address") p.button("Use this address")!.click();
+        else p.toggle("Tailscale").click();
+        await waitFor(() => forwarding.acts.length === 1, { timeoutMs: 5000 });
+        await waitFor(() => p.note() !== null, { timeoutMs: 5000 });
+        const saved = JSON.parse(await readFile(filePath, "utf8"));
+        if (elsewhere) {
+          assert.equal(p.calls.filter(([call]) => call === "refused").length, 1, label);
+          assert.equal(saved.sessionDurationDays, 3, label);
+          assert.equal(saved.externalUrl, ORIGIN, label);
+          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so the address stays saved.", label);
+        } else {
+          assert.equal(p.names().includes("refused"), false, label);
+          assert.equal(saved.externalUrl ?? "", previous, label);
+          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.", label);
+          assert.equal(p.toggle("Tailscale").checked, Boolean(previous), label);
+        }
+        if (name === "B2") assert.equal(saved.httpsEnabled, false, label);
+      } finally {
+        p.close();
+        await real.stop().catch(() => {});
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  }
+  // The switch whose write succeeds: one save, then the start, with nothing refused.
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-s6e-fix2-"));
+  const filePath = path.join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s6e-fix2-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }] }, null, 2));
+  const viewerServerFactory = (options: Json) => {
+    let state = "stopped";
+    return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+  };
+  const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "name", dnsName: DNS, origin: ORIGIN }) });
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), { act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }) });
+  const p = await panel({ status: {}, forwarding, answers: ["Turn on"], real });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"), { timeoutMs: 5000 });
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.names().includes("start"), { timeoutMs: 5000 });
+    assert.deepEqual(p.names().filter((call) => call !== "check"), ["save", "act", "start"]);
+    assert.equal(JSON.parse(await readFile(filePath, "utf8")).externalUrl, ORIGIN);
+    await waitFor(() => p.toggle("Tailscale").checked);
+  } finally {
+    p.close();
+    await real.stop().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 90000);
+
+test("S6e fix 2 (finding 2): Use this address offers this Mac's name on 443 even when the saved proxy address has a port, and the write is for 443", async () => {
+  const proxy = "https://proxy.example.com:8443";
+  const before: Json = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 8443, origin: proxy } };
+  before.forwarding = { ...before.forwarding, servePort: 8443 };
+  const turnOn = offer("turn_on");
+  const forwarding = fakeForwarding(before, {
+    readOverride: async (override: Json) => override.externalUrl === ORIGIN ? view("off", { targetPort: null }) : before,
+    act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }),
+  });
+  const p = await panel({ status: stoppedTailscale({ externalUrl: proxy }), forwarding, answers: ["Turn on"] });
+  try {
+    await waitFor(() => Boolean(p.button("Use this address")));
+    assert.match(p.text(), new RegExp(`${ORIGIN.replace(/\./g, "\\.")}Use this address`));
+    assert.doesNotMatch(p.text(), /ts\.net:8443/);
+    const save = p.manager.saveSettings;
+    p.manager.saveSettings = async (input: Json) => {
+      if (input.externalUrl === ORIGIN) forwarding.current = view("off", { targetPort: null, offers: [turnOn] });
+      return save(input);
+    };
+    p.button("Use this address")!.click();
+    await waitFor(() => forwarding.acts.length === 1);
+    assert.equal(forwarding.acts[0].bound.servePort, 443);
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale?"]);
+    assert.equal(p.state.status.settings.externalUrl, ORIGIN);
+  } finally {
+    p.close();
+  }
+});
 
 test("S6e fix 1 (sweep): Use this address for a saved proxy address goes through D7 and the write; a failed write puts the old address back with one line", async () => {
   const proxy = "https://proxy.example.com";

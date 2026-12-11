@@ -67,7 +67,7 @@ Tailscale's settings change only when you click the switch, or a link on one of 
 **Settings → Tailscale** shows one line, sometimes with a small link, for each state that needs your attention:
 
 - The switch is on, but the forwarding was removed elsewhere: **Turn on** adds it again, after the same question.
-- A forwarding to this server is still on while the switch is off: **Turn off** removes it.
+- A forwarding to this server is still on while the switch is off: **Turn off** removes it. When the plugin can't remove it, the line has no **Turn off**; use the command in [How to turn forwarding off](#how-to-turn-forwarding-off).
 - The forwarding stays on while the server is stopped: turn **Tailscale** off to remove it. This is normal, and only this tab says it.
 - Another app listens on the forwarded port: **Turn off** removes the forwarding.
 - Tailscale forwards this Mac's address to another port: **Change…** turns that forwarding off, or moves it to this server's port.
@@ -124,7 +124,7 @@ Forwarding stays on when you stop the server or quit Eagle, until you turn it of
 
 ### How to turn forwarding off
 
-- In the panel: turn off **Tailscale** in **Settings → Tailscale**, whether the server runs or not. A forwarding left on while the switch is off has its own **Turn off** link there, and **Server Status** shows one line that points there.
+- In the panel: turn off **Tailscale** in **Settings → Tailscale**, whether the server runs or not. A forwarding left on while the switch is off has its line there, with a **Turn off** link when the plugin can remove it, and **Server Status** shows one line that points there.
 - Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
