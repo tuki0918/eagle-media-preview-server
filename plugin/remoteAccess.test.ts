@@ -131,7 +131,7 @@ test("copy command from the real ports: --set-path=/, no --bg, the keep-open tex
   const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true, standalone: true });
   assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints above, save, then start the server."]);
   assert.equal(copyPathHelp(commands.serve, { windows: true }).keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
-  // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in Connection.
+  // First run (Hammer S6b 2, Jelly 1): start, run, then paste the printed address in General.
   const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
   assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, then click Save address."]);
   // No off command on this path; the hand-made --bg off command is never part of the help.
@@ -159,8 +159,8 @@ test("dialogs D1–D15 say what §7.5 says, with the buttons in order", () => {
   assert.equal(dialogs.d12(origin).detail, `Tailscale will stop forwarding ${origin} to this server.`);
   expect(dialogs.d8(origin, 3000, 41532, true), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding", "Move to port 41532"]);
   expect(dialogs.d8(origin, 3000, 41532, false), "D8", "question", "Change the forwarding to port 3000?", ["Cancel", "Turn off forwarding"]);
-  expect(dialogs.d11(41532, true), "D11", "warning", "Port 41532 is used by another app.", ["Turn off forwarding", "Open Connection", "Close"]);
-  expect(dialogs.d11(41532, false), "D11", "warning", "Port 41532 is used by another app.", ["Open Connection", "Close"]);
+  expect(dialogs.d11(41532, true), "D11", "warning", "Port 41532 is used by another app.", ["Turn off forwarding", "Open General settings", "Close"]);
+  expect(dialogs.d11(41532, false), "D11", "warning", "Port 41532 is used by another app.", ["Open General settings", "Close"]);
   expect(dialogs.d14(), "D14", "question", "Tailscale has no Serve settings for this account.", ["Cancel", "Turn on"]);
   expect(dialogs.d15Port(origin, 41532, 41600), "D15", "question", "Move Tailscale forwarding to port 41600 too?", ["Keep", "Move forwarding"]);
   expect(dialogs.d15Address(origin), "D15", "question", "Turn off Tailscale forwarding at the old address?", ["Keep", "Turn off forwarding"]);
@@ -180,7 +180,7 @@ test("S6e: one line by the result of a write, none when it was done", () => {
     ["unexpected_after", {}, "Tailscale's settings didn't look as expected afterwards. Check with tailscale serve status --json."],
     ["account_changed", {}, "Tailscale's account changed during the change. Check tailscale serve status --json in each account."],
     ["applied_unverified", {}, "Tailscale accepted the change, but the plugin couldn't read it back. Check with tailscale serve status --json."],
-    ["refused", { reason: "port_in_use" }, "Another app is using port 41532. Choose another port in Connection."],
+    ["refused", { reason: "port_in_use" }, "Another app is using port 41532. Choose another port in General."],
     ["refused", { reason: "https_off" }, "Turn on HTTPS Certificates in the Tailscale admin console first. Nothing was changed."],
   ];
   for (const [kind, extra, text] of rows) assert.equal(line(kind, extra), text, kind);

@@ -19,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - **Public Network** is now **Same network**, and turns off when Tailscale is on. Its confirmation dialog now asks before the server listens without encryption.
-- The **General** and **Security** settings tabs are merged into **Connection**. **Hostname** is now **Same network → Network name**.
+- The **Security** settings tab is merged into **General**. **Tailscale** is a new tab after **Libraries**.
 - Confirmation dialogs are titled **Media Preview Server**.
 - **Breaking:** `trustForwardedFor` now applies only to the Tailscale route (where a Tailscale name doesn't need it), and only to one `X-Forwarded-For` line holding one address. Tunnels and reverse proxies with their own host names are refused (`421`). A saved `trustForwardedFor: true` without a Tailscale address has no effect, and Activity says so once.
 - **Breaking:** everyone signs in again after this update. Sessions are tied to the address they signed in at. Update the plugin and the standalone CLI together.

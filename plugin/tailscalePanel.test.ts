@@ -219,18 +219,18 @@ test("Server Status rows and the Settings tabs (S6c 1, 2; S6d 1, 2, 3; S6e); no 
     assert.equal(p.doc.querySelector('[aria-label="TLS certificate path"]'), null);
     // Stopped: the caption alone says when the address works (Jelly S6b 11).
     assert.doesNotMatch(p.text(), /Start the server to open the viewer|Start the server to get a URL/);
-    assert.deepEqual(Array.from(p.doc.querySelectorAll('[aria-label="Settings sections"] [role="tab"]')).map((tab) => tab.textContent), ["Connection", "Tailscale", "Access", "Libraries"]);
+    assert.deepEqual(Array.from(p.doc.querySelectorAll('[aria-label="Settings sections"] [role="tab"]')).map((tab) => tab.textContent), ["General", "Access", "Libraries", "Tailscale"]);
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     // S6d 2: the original wording.
     assert.doesNotMatch(p.text(), /Not needed for Tailscale|Same network|Network name|Advanced(?! Sort)/);
     assert.match(p.text(), /Allow access from other devices on the network\./);
     assert.match(p.text(), /Optional\. Used for the endpoint URL and QR code\./);
     const tab = p.doc.querySelector("#tailscaleSettingsPanel")!;
-    const connection = p.doc.querySelector("#connectionSettingsPanel")!;
+    const connection = p.doc.querySelector("#generalSettingsPanel")!;
     // S6e 1: one header row, the icon, "Tailscale", the subtitle and Guide, then the switch; the
     // status line under it; no Guide at the bottom.
     const header = p.toggle("Tailscale").closest(".grid")!;
-    assert.match(header.textContent || "", /^TailscaleEncrypted access from your devices\.Guide/);
+    assert.match(header.textContent || "", /^HTTPS over TailscaleAccess from your other devices\.Guide/);
     assert.equal(Array.from(tab.querySelectorAll("button")).filter((element) => element.textContent === "Guide").length, 1);
     assert.ok(header.querySelector('[data-testid="tailscaleStatus"]'));
     // S6e 3, 5: the switch is the forwarding; this state's one line has no link (the switch removes it).
@@ -634,6 +634,25 @@ test("S6e fix 3: while the switch's transition waits for its write, the power sw
   }
 }, 30000);
 
+test("S6f (review s6e-4 Low): a forwarding adapter that throws: the address goes back, and the switch's line keeps the error after the rollback's save", async () => {
+  const turnOn = offer("turn_on");
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), {
+    act: async () => { throw new Error("The forwarding service stopped unexpectedly."); },
+  });
+  const p = await panel({ status: stoppedLocal(), forwarding, answers: ["Turn on"] });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.note(), "The forwarding service stopped unexpectedly.");
+    assert.deepEqual(p.calls.filter(([call]) => call === "save").map(([, payload]) => (payload as Json).externalUrl), [ORIGIN, ""]);
+    assert.equal(p.toggle("Tailscale").checked, false);
+    await waitFor(() => !p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.disabled);
+  } finally {
+    p.close();
+  }
+});
+
 test("S6e fix 3 (finding 2): a rollback refused because another window cleared the address says no address is saved now, and the switch shows off", async () => {
   let p = null as unknown as Awaited<ReturnType<typeof panel>>;
   const turnOn = offer("turn_on");
@@ -930,7 +949,7 @@ test("D11 when another app holds the port: with forwarding on to it, Turn off fo
     p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.click();
     await waitFor(() => forwarding.acts.length === 1);
     assert.equal(p.dialogs[0].message, "Port 41532 is used by another app.");
-    assert.deepEqual(p.dialogs[0].buttons, ["Turn off forwarding", "Open Connection", "Close"]);
+    assert.deepEqual(p.dialogs[0].buttons, ["Turn off forwarding", "Open General settings", "Close"]);
     assert.deepEqual(forwarding.acts[0], turnOff);
   } finally {
     p.close();
@@ -1339,7 +1358,7 @@ test("S6e 5: the line's Turn on asks D7 (and D14), then one write; Cancel sends 
     await waitFor(() => p.note() !== null);
     assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn on Tailscale?", "Turn on Tailscale?", "Tailscale has no Serve settings for this account."]);
     assert.deepEqual(forwarding.acts, [turnOn]);
-    assert.equal(p.note(), "Another app is using port 41532. Choose another port in Connection.");
+    assert.equal(p.note(), "Another app is using port 41532. Choose another port in General.");
     assert.deepEqual(p.names(), ["act"], "the link saves nothing");
   } finally {
     p.close();
@@ -1522,22 +1541,16 @@ test("Hammer S6b-3 3: running with this server's mapping but HTTPS Certificates 
   }
 });
 
-test("Jelly S6b-3 2: the disabled Network name field shows no placeholder; enabled with Same network on, it shows the example", async () => {
-  const off = await panel({ status: stoppedLocal() });
-  try {
-    const field = off.doc.querySelector<HTMLInputElement>('[aria-label="Hostname"]')!;
-    assert.equal(field.disabled, true);
-    assert.equal(field.getAttribute("placeholder"), null);
-  } finally {
-    off.close();
-  }
-  const on = await panel({ status: stoppedLocal({ host: "0.0.0.0" }) });
-  try {
-    const field = on.doc.querySelector<HTMLInputElement>('[aria-label="Hostname"]')!;
-    assert.equal(field.disabled, false);
-    assert.equal(field.getAttribute("placeholder"), "hostname.local");
-  } finally {
-    on.close();
+test("S6f: the Hostname field shows the example hostname.local, enabled with Same network on and disabled without it (owner, replacing Jelly S6b-3 2)", async () => {
+  for (const [host, disabled] of [["127.0.0.1", true], ["0.0.0.0", false]] as const) {
+    const p = await panel({ status: stoppedLocal({ host }) });
+    try {
+      const field = p.doc.querySelector<HTMLInputElement>('[aria-label="Hostname"]')!;
+      assert.equal(field.disabled, disabled, host);
+      assert.equal(field.getAttribute("placeholder"), "hostname.local", host);
+    } finally {
+      p.close();
+    }
   }
 });
 

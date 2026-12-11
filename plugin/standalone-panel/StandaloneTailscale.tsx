@@ -8,7 +8,7 @@ export function servePortOf(externalUrl: unknown) {
 }
 
 /**
- * Connection → Tailscale in the standalone panel (design §4.9, §7.4; owner decision 6: no Serve
+ * General → Tailscale in the standalone panel (design §4.9, §7.4; owner decision 6: no Serve
  * switch here): the HTTPS address and the copy-path command from the real ports.
  */
 export function StandaloneTailscaleSection({ value, saved, port, disabled, onChange, onCopy }: {

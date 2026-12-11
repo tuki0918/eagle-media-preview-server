@@ -47,9 +47,9 @@ export const dialogs = {
     [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move to port ${port}`, "move"] as [string, "move"]] : [])]),
   d11: (port: number, forwardingOn: boolean) => dialog("D11", "warning", `Port ${port} is used by another app.`,
     forwardingOn
-      ? "Tailscale forwards to this port, so your devices can reach that app. Turn off forwarding, or choose another port in Connection."
-      : "Choose another port in Connection.",
-    [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open Connection", "connection"], ["Close", "close"]]),
+      ? "Tailscale forwards to this port, so your devices can reach that app. Turn off forwarding, or choose another port in General."
+      : "Choose another port in General.",
+    [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open General settings", "general"], ["Close", "close"]]),
   // The switch off (S6e): the forwarding is removed before Tailscale is turned off.
   d12: (origin: string) => dialog("D12", "question", "Turn off Tailscale?",
     `Tailscale will stop forwarding ${origin} to this server.`, [["Cancel", "cancel"], ["Turn off", "turn_off"]]),
@@ -81,7 +81,7 @@ export function actFailureText(result: ActResult, port: number): string | null {
       return `Tailscale refused the change. ${notChanged}`;
     case "refused":
       if (result.reason === "https_off") return HTTPS_OFF_TEXT;
-      if (result.reason === "port_in_use") return `Another app is using port ${port}. Choose another port in Connection.`;
+      if (result.reason === "port_in_use") return `Another app is using port ${port}. Choose another port in General.`;
       if (result.reason === "port_unknown") return `The plugin couldn't check whether port ${port} is free. ${notChanged}`;
       return unavailableText(result.reason);
     case "no_answer":
@@ -318,14 +318,14 @@ export function checkFailureText(outcome: CheckOutcome): string | null {
 }
 
 /** §7.5 start-blocked messages, with the button that fixes each. */
-export type StartFix = "access" | "connection" | "tailscale" | "loopback" | "same_network_off";
+export type StartFix = "access" | "general" | "tailscale" | "loopback" | "same_network_off";
 
 export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: StartFix } | null } {
   switch (code) {
     case "remote_requires_password": return { message: "Add a user with a password to use Tailscale.", action: { label: "Open Access settings", kind: "access" } };
     case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
-    case "remote_with_builtin_https": return { message: "Turn off built-in HTTPS to use Tailscale.", action: { label: "Open Connection", kind: "connection" } };
+    case "remote_with_builtin_https": return { message: "Turn off built-in HTTPS to use Tailscale.", action: { label: "Open General settings", kind: "general" } };
     case "remote_and_lan": return { message: "Tailscale and Public Network can't be on together.", action: { label: "Turn off Public Network", kind: "same_network_off" } };
     default: return { message: banners.b1.message, action: null };
   }

@@ -116,23 +116,15 @@ Start or stop the server, copy the endpoint URL, or scan the QR code to open the
 
 Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch, and the HTTPS address when Tailscale runs from a Terminal command, can be changed while it runs.
 
-#### Connection
+#### General
 
 Hostname, Port, and the built-in HTTPS certificate paths.
 
 ![](docs/server_panel_general.png)
 
-Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → Connection**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
+Set **Hostname** to a hostname such as `studio-mac.local`, `windows-pc.local`, or `media-server.lan` (without `http://`, a port, or a path). Stop the server, enter the name under **Settings → General**, and save. The endpoint URL, copy/open actions, and QR code use this hostname with the configured HTTP/HTTPS protocol and port. Clear the field to return to the automatic localhost/LAN IP URL.
 
 The saved hostname is explicitly allowed for sign-in and writes; the request Origin must still match the protocol, host, and port. Other custom hostnames remain blocked. This setting does not register DNS or advertise mDNS: configure name resolution separately and turn on **Public Network** to connect from other devices. For HTTPS, the certificate must cover the custom hostname and be trusted by each client.
-
-#### Tailscale
-
-The Tailscale switch, its status, and a line for anything that needs your attention.
-
-![](docs/server_panel_tailscale.png)
-
-Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
 #### Access
 
@@ -174,9 +166,17 @@ Like other settings, these are locked while the server is running and take effec
 
 Eagle's API doesn't support sorting items, so when the server starts it scans every item of the library open in Eagle into memory, in the background. It asks Eagle for the items 1,000 at a time, twice a second, so Eagle stays responsive: about 2.5 minutes for 300,000 items. Item files are opened only for items Eagle leaves out (those in the trash), so the scan hardly touches the disk or a NAS (on Windows, it doesn't keep Microsoft Defender busy either). Meanwhile the viewer can be used as usual; only the Sort menu is disabled ("Preparing sort…") until the scan is done, and the plugin panel shows its progress under Server Status. To avoid the scan, leave Advanced Sort off. Sorts are then quick, and changes made in Eagle show up within a few seconds. The memory is kept while the server runs, and given back when Eagle opens another library (which is then scanned) or when the server stops. The library itself is never changed. While a sort is on, search text matches item names only.
 
+#### Tailscale
+
+The Tailscale switch, its status, and a line for anything that needs your attention.
+
+![](docs/server_panel_tailscale.png)
+
+Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
+
 #### Built-in HTTPS (being removed)
 
-The certificate paths are under **Settings → Connection → Built-in HTTPS (being removed)**. Built-in HTTPS will be removed in the next version; [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https) explains the move.
+The certificate paths are under **Settings → General → Built-in HTTPS (being removed)**. Built-in HTTPS will be removed in the next version; [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https) explains the move.
 
 HTTPS protects the login password and session cookie on the network. For local/LAN use, `mkcert` is the recommended way to create a trusted development certificate.
 

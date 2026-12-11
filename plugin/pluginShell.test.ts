@@ -103,13 +103,13 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(uiSource, /<option value="viewer">Viewer<\/option>/);
   assert.match(uiSource, /<option value="editor">Editor<\/option>/);
   assert.match(uiSource, /<option value="admin">Admin<\/option>/);
-  assert.match(uiSource, /type SettingsTab = "access" \| "connection" \| "libraries" \| "tailscale";/);
-  assert.match(app, /const \[settingsTab, setSettingsTab\] = useState<SettingsTab>\("connection"\);/);
+  assert.match(uiSource, /type SettingsTab = "access" \| "general" \| "libraries" \| "tailscale";/);
+  assert.match(app, /const \[settingsTab, setSettingsTab\] = useState<SettingsTab>\("general"\);/);
   assert.match(uiSource, /role="tablist" aria-label="Settings sections"/);
-  assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "connection"\} controls="connectionSettingsPanel" id="connectionSettingsTab" onClick=\{\(\) => onSettingsTabChange\("connection"\)\}>Connection<\/SettingsTabButton>/);
+  assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "general"\} controls="generalSettingsPanel" id="generalSettingsTab" onClick=\{\(\) => onSettingsTabChange\("general"\)\}>General<\/SettingsTabButton>/);
   assert.match(uiSource, /<SettingsTabButton active=\{settingsTab === "access"\} controls="accessSettingsPanel" id="accessSettingsTab" onClick=\{\(\) => onSettingsTabChange\("access"\)\}>Access<\/SettingsTabButton>/);
-  assert.doesNotMatch(uiSource, />Security<\/SettingsTabButton>|>General<\/SettingsTabButton>/);
-  assert.match(uiSource, /id="connectionSettingsPanel" role="tabpanel" aria-labelledby="connectionSettingsTab" hidden=\{settingsTab !== "connection"\}/);
+  assert.doesNotMatch(uiSource, />Security<\/SettingsTabButton>|>Connection<\/SettingsTabButton>/);
+  assert.match(uiSource, /id="generalSettingsPanel" role="tabpanel" aria-labelledby="generalSettingsTab" hidden=\{settingsTab !== "general"\}/);
   assert.match(uiSource, /id="accessSettingsPanel" role="tabpanel" aria-labelledby="accessSettingsTab" hidden=\{settingsTab !== "access"\}/);
   assert.doesNotMatch(uiSource, /id="authUsersStatus"/);
   assert.doesNotMatch(uiSource, /const metadataEditingEnabled/);

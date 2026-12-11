@@ -168,7 +168,7 @@ function App() {
   const [messageIsError, setMessageIsError] = useState(false);
   const [urlCopied, setUrlCopied] = useState(false);
   const [passwordVisibleByIndex, setPasswordVisibleByIndex] = useState<Record<string, boolean>>({});
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [settingsExpanded, setSettingsExpanded] = useState(true);
   const [passwordDraftRevision, setPasswordDraftRevision] = useState(0);
   const userPasswordsRef = useRef<Record<string, string>>({});
@@ -949,7 +949,7 @@ function App() {
       : undefined;
     const choice = await ask(dialogs.d11(port, Boolean(turnOff)));
     if (choice === "turn_off" && turnOff) await runForwarding(turnOff);
-    if (choice === "connection") openSettingsTab("connection");
+    if (choice === "general") openSettingsTab("general");
     return false;
   }
 
@@ -1019,8 +1019,12 @@ function App() {
     setCheckNote(null);
   }
 
-  /** The one write of a click (§8.3) and its result, or null when it didn't run. */
-  async function act(offer: Offer): Promise<ActResult | null> {
+  /**
+   * The one write of a click (§8.3) and its result, or null when it didn't run. An error is shown in
+   * the panel's message line, or thrown to the caller with `rethrow` (the switch, which says it in
+   * its own line; review s6e-4).
+   */
+  async function act(offer: Offer, { rethrow = false } = {}): Promise<ActResult | null> {
     const forwarding = forwardingRef.current;
     if (!forwarding || tailscaleBusyRef.current) return null;
     tailscaleBusyRef.current = true;
@@ -1030,6 +1034,7 @@ function App() {
       setTailscaleView(result.view);
       return result;
     } catch (error) {
+      if (rethrow) throw error;
       setErrorMessage(error);
       return null;
     } finally {
@@ -1161,7 +1166,13 @@ function App() {
     const { bound } = offer;
     if (target.state === null || bound.profileId !== target.profileId || bound.nodeId !== target.nodeId || bound.host !== target.host
       || bound.servePort !== target.servePort || bound.viewerPort !== target.viewerPort || bound.state !== target.state) return CHANGED_MEANWHILE;
-    const result = await act(offer);
+    let result: ActResult | null;
+    try {
+      result = await act(offer, { rethrow: true });
+    } catch (error) {
+      // The rollback's save clears the message line, so the switch's own line keeps it.
+      return errorMessage(error);
+    }
     if (!result) return "";
     if (result.kind === "done" || forwardedFor(result.view, target)) return null;
     return failureOf(offer, result) ?? CHANGED_MEANWHILE;
@@ -1264,7 +1275,7 @@ function App() {
       const address = typed;
       if (!address) {
         // The copy path before any address (§6 step 3): this server listens on this computer only,
-        // and the command is shown under the row, then the address it prints goes in Connection.
+        // and the command is shown under the row, then the address it prints goes in General.
         if (publicNetwork) {
           const patch = { host: "127.0.0.1" };
           updateSettings(patch);
@@ -1446,7 +1457,7 @@ function App() {
     }
   }
 
-  // B1 and B2 (§7.5; design §5): Set up Tailscale opens the Connection flow. The resolution comes
+  // B1 and B2 (§7.5; design §5): Set up Tailscale opens the Tailscale tab. The resolution comes
   // only when the user saves or accepts an address there (saveWithChecks; Hammer S6b 6).
   async function setUpTailscaleFromBanner() {
     if (usersMissing()) {
@@ -1477,7 +1488,7 @@ function App() {
   }
 
   async function fixStartBlock(kind: StartFix) {
-    if (kind === "access" || kind === "connection" || kind === "tailscale") {
+    if (kind === "access" || kind === "general" || kind === "tailscale") {
       openSettingsTab(kind);
       return;
     }
@@ -1882,8 +1893,10 @@ function normalizeServerState(value: unknown): ServerState {
   return value === "running" || value === "error" ? value : "stopped";
 }
 
+// Errors from the plugin service may come from another realm (Node's), where instanceof Error is false.
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  const message = error && typeof error === "object" ? (error as { message?: unknown }).message : undefined;
+  return typeof message === "string" ? message : String(error);
 }
 
 function pluginRequirePath(relativePath: string) {

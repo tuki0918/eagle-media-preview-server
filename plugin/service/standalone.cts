@@ -369,7 +369,7 @@ async function runStandalone(argv: string[], {
         return;
       }
       if (panel?.port === server.port) {
-        throw new Error(`The management panel uses port ${server.port}. Choose a different viewer port in Settings → Connection.`);
+        throw new Error(`The management panel uses port ${server.port}. Choose a different viewer port in Settings → General.`);
       }
       const viewer = createViewerServer({
         ...config.common,

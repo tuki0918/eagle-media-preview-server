@@ -98,12 +98,13 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
       <div className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5">
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#f4f4f6] text-[#565c66] [&_svg]:h-3.5 [&_svg]:w-3.5" aria-hidden="true"><LockIcon /></span>
         {/* One line: a subtitle that doesn't fit is dropped, not wrapped (decision 19.1). It is the
-            second item of a one-line wrapping box after an empty one, so it wraps out of view. */}
+            second item of a one-line wrapping box after an empty one, so it wraps out of view. It
+            gives way first; only then the title ends in an ellipsis, so Guide stays (S6f). */}
         <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-          <strong className="shrink-0 text-[12.5px] font-semibold leading-4 text-[#171717]">Tailscale</strong>
-          <span className="flex h-4 min-w-0 flex-wrap overflow-hidden" data-testid="tailscaleSubtitle">
+          <strong className="min-w-0 truncate text-[12.5px] font-semibold leading-4 text-[#171717]">HTTPS over Tailscale</strong>
+          <span className="flex h-4 min-w-0 shrink-[1000] flex-wrap overflow-hidden" data-testid="tailscaleSubtitle">
             <span className="h-4 w-0" aria-hidden="true" />
-            <small className="text-[11px] leading-4 text-[#7a808a]">Encrypted access from your devices.</small>
+            <small className="text-[11px] leading-4 text-[#7a808a]">Access from your other devices.</small>
           </span>
           <button className={`${linkClassName} shrink-0 leading-4`} type="button" onClick={() => onOpenLink(REMOTE_ACCESS_GUIDE_URL)}>Guide</button>
         </span>

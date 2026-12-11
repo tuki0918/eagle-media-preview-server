@@ -53,10 +53,10 @@ Defaults and how to change them:
 | Setting | Default | Changed by |
 | --- | --- | --- |
 | Viewer server host | `127.0.0.1` | **Public Network** toggle: on listens on `0.0.0.0`, off on `127.0.0.1`. **Tailscale** keeps `127.0.0.1` |
-| Viewer server port | `41532` | **Settings → Connection → Port** (1–65535) |
+| Viewer server port | `41532` | **Settings → General → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
-| Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → Connection** |
+| Built-in HTTPS (being removed) | disabled | **Built-in HTTPS (being removed)** toggle, with TLS paths under **Settings → General** |
 | Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale** toggle. Where the plugin can read Tailscale, each server start reads this Mac's name and saves `https://<name>` (port 443) here, so the file records the address in use; elsewhere the **HTTPS address** field (see [docs/remote-access.md](remote-access.md)) |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
@@ -601,7 +601,7 @@ npm run screenshot:activity
 npm run screenshot:frame -- <screenshot> docs/screenshot.png
 ```
 
-`npm run screenshot:settings` builds, then captures the Connection, Tailscale, Access, and Libraries tabs into `docs/server_panel_general.png`, `docs/server_panel_tailscale.png`, `docs/server_panel_access.png`, and `docs/server_panel_libraries.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the plugin window and is not produced by these scripts. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
+`npm run screenshot:settings` builds, then captures the General, Access, Libraries, and Tailscale tabs into `docs/server_panel_general.png`, `docs/server_panel_tailscale.png`, `docs/server_panel_access.png`, and `docs/server_panel_libraries.png` with headless Chrome. It renders the real settings form with the sample data in `scripts/settings-screenshots.entry.tsx`, so it needs neither Eagle nor a running server. Run it after changing the settings form. `npm run screenshot:activity` does the same for the Activity tabs, with `scripts/activity-screenshots.entry.tsx`, into `docs/server_panel_activity.png` and `docs/server_panel_activity_blocked.png`. `docs/server_panel.png` shows the plugin window and is not produced by these scripts. Set `CHROME_PATH` when Chrome or Chromium is not in a standard location.
 
 `npm run screenshot:frame` places a landscape iPad Pro 13" screenshot (4:3, such as 2752x2064 from the device or the simulator) inside the iPad bezel and writes a transparent PNG. It needs macOS with Xcode, because the bezel comes from `/Library/Developer/DeviceKit/Chrome/tablet5.devicechrome`. Screenshots with another aspect ratio are refused.
 

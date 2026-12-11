@@ -21,7 +21,7 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, showB
   busy: boolean;
   onPower(checked: boolean): void;
   onSwitch?: (field: PanelSettingSwitch, checked: boolean) => void;
-  /** B1 and B2 (design §5, §7.5): Set up Tailscale opens Connection; the others act at once. */
+  /** B1 and B2 (design §5, §7.5): Set up Tailscale opens General; the others act at once. */
   onLegacyHttps?: (action: "set_up" | "http" | "dismiss") => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -114,7 +114,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
   const [passwords, setPasswords] = useState<Record<string, string>>({});
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [passwordRevision, setPasswordRevision] = useState(0);
-  const [tab, setTab] = useState<SettingsTab>("connection");
+  const [tab, setTab] = useState<SettingsTab>("general");
   const [expanded, setExpanded] = useState(true);
   const [libraryPath, setLibraryPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -293,7 +293,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       return;
     }
     if (checked && field === "httpsEnabled" && (!form.settings.httpsCertPath || !form.settings.httpsKeyPath)) {
-      showSettingsError("Save the certificate and key paths in Settings → Connection before enabling HTTPS.");
+      showSettingsError("Save the certificate and key paths in Settings → General before enabling HTTPS.");
       return;
     }
     setSwitching(field);
@@ -315,7 +315,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     if (!form || busy) return;
     if (action === "set_up") {
       setExpanded(true);
-      setTab("connection");
+      setTab("general");
       return;
     }
     if (action === "http") {

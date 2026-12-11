@@ -50,7 +50,7 @@ const tailscaleView = {
   commands: { serve: "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", status: "tailscale serve status --json", handMadeOff: "", appStoreCli: null },
 } as unknown as View;
 const root = document.getElementById("root")!;
-const tab = (new URLSearchParams(location.search).get("tab") || "connection") as SettingsTab;
+const tab = (new URLSearchParams(location.search).get("tab") || "general") as SettingsTab;
 // A library only shows Online while the server runs, and a running server locks the settings. The
 // Tailscale tab shows the running state with the switch on and its forwarding created (S6e).
 const serverRunning = tab === "libraries" || tab === "tailscale";

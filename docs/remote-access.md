@@ -95,7 +95,7 @@ tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
 In the standalone server's management panel, settings are saved only while the server is stopped, so the order there is different. The command doesn't need the server running:
 
 1. Run the command and keep its window open.
-2. Paste the `https://` address it printed in **HTTPS address** in **Settings → Connection**, and save.
+2. Paste the `https://` address it printed in **HTTPS address** in **Settings → General**, and save.
 3. Start the server.
 
 To stop it, press Control-C in that Terminal window. Closing the window also stops it, but you can't see the result.
@@ -114,7 +114,7 @@ The switch's forwarding stays on until you turn the switch off, and the panel al
 
 ### Servers without a screen
 
-For the standalone server on a machine without a desktop, run the same command under the same service manager that runs the server. The standalone server prints the command for each server, and its management panel shows it in **Settings → Connection**.
+For the standalone server on a machine without a desktop, run the same command under the same service manager that runs the server. The standalone server prints the command for each server, and its management panel shows it in **Settings → General**.
 
 To stop, stop the forwarding first, check with `tailscale serve status --json` that the port is gone (see below), and only then stop the server. Then no other program can take the server's port while Tailscale still forwards to it.
 

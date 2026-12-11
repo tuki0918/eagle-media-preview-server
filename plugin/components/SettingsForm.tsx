@@ -9,9 +9,9 @@ interface SettingsFormProps {
   httpsEnabled: boolean;
   libraries: LibraryList | null;
   generalNote?: ReactNode;
-  /** Connection → Tailscale in the standalone panel: the address and the copy commands. */
+  /** General → Tailscale in the standalone panel: the address and the copy commands. */
   tailscaleSection?: ReactNode;
-  /** The plugin's own Tailscale tab (S6c 1), between Connection and Access. */
+  /** The plugin's own Tailscale tab (S6c 1), the last tab (S6f). */
   tailscaleTab?: ReactNode;
   /** Built-in HTTPS is held (design §5): the fields are shown read-only. */
   httpsHeld?: boolean;
@@ -162,13 +162,13 @@ export function SettingsForm({
       </button>
       <div id="settingsPanel" className="mt-4 grid gap-2.5" hidden={!settingsExpanded}>
         <div className={`grid ${tailscaleTab ? "grid-cols-4" : "grid-cols-3"} rounded-full bg-[#f1f1f3] p-1`} role="tablist" aria-label="Settings sections">
-          <SettingsTabButton active={settingsTab === "connection"} controls="connectionSettingsPanel" id="connectionSettingsTab" onClick={() => onSettingsTabChange("connection")}>Connection</SettingsTabButton>
-          {tailscaleTab ? <SettingsTabButton active={settingsTab === "tailscale"} controls="tailscaleSettingsPanel" id="tailscaleSettingsTab" onClick={() => onSettingsTabChange("tailscale")}>Tailscale</SettingsTabButton> : null}
+          <SettingsTabButton active={settingsTab === "general"} controls="generalSettingsPanel" id="generalSettingsTab" onClick={() => onSettingsTabChange("general")}>General</SettingsTabButton>
           <SettingsTabButton active={settingsTab === "access"} controls="accessSettingsPanel" id="accessSettingsTab" onClick={() => onSettingsTabChange("access")}>Access</SettingsTabButton>
           <SettingsTabButton active={settingsTab === "libraries"} controls="librariesSettingsPanel" id="librariesSettingsTab" onClick={() => onSettingsTabChange("libraries")}>Libraries</SettingsTabButton>
+          {tailscaleTab ? <SettingsTabButton active={settingsTab === "tailscale"} controls="tailscaleSettingsPanel" id="tailscaleSettingsTab" onClick={() => onSettingsTabChange("tailscale")}>Tailscale</SettingsTabButton> : null}
         </div>
 
-        <div id="connectionSettingsPanel" role="tabpanel" aria-labelledby="connectionSettingsTab" hidden={settingsTab !== "connection"}>
+        <div id="generalSettingsPanel" role="tabpanel" aria-labelledby="generalSettingsTab" hidden={settingsTab !== "general"}>
           {generalNote}
           <SettingRow label="Hostname" help="Optional. Used for the endpoint URL and QR code.">
             <input
@@ -179,8 +179,8 @@ export function SettingsForm({
               autoComplete="off"
               spellCheck={false}
               disabled={networkNameDisabled}
-              // Empty while disabled: a grey example reads like a saved value (Jelly S6b-3 2).
-              placeholder={networkNameDisabled ? undefined : "hostname.local"}
+              // The example also while disabled (owner, S6f).
+              placeholder="hostname.local"
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
             />
