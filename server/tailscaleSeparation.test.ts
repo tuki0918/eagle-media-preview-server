@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
-import { createTailscaleForwarding, offerFor, serverStateFromManager } from "./fixtures/tailscaleHarness";
+import { createTailscaleForwarding, offerFor, forwardingServerFromManager } from "./fixtures/tailscaleHarness";
 
 // Step S6a, owner decision 9 and the §9 S6 "Separation" row, plus the "write rule" of §8.3: the
 // plugin's server manager on a real settings file and the real viewer, next to the forwarding line
@@ -49,7 +49,7 @@ async function setup(config: unknown, settings: Record<string, unknown> = {}) {
   // A panel: each open makes its own forwarding line.
   const openPanel = () => createTailscaleForwarding({
     platform: "darwin",
-    serverState: serverStateFromManager(manager),
+    ...forwardingServerFromManager(manager),
     access: { stateDir: tree.dir, allowlist: [BUNDLE], runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid },
   });
   const forwarding = openPanel();
@@ -57,6 +57,9 @@ async function setup(config: unknown, settings: Record<string, unknown> = {}) {
   return { api, manager, forwarding, openPanel, port, revision, filePath };
 }
 
+// The events driven here: init() with Auto start, stop(), start(), restart(), saves (a new port while
+// running, Tailscale mode off and on), and a start that fails on a taken port, which stands in for a
+// crash. Quit isn't driven: the plugin has no quit handler (Eagle ends the process), so no code runs.
 test("write rule and separation: Auto start, start, stop, restart, a failed start, saves (new port, Tailscale mode on and off) send nothing to Tailscale; opening the panel only reads", async () => {
   const { api, manager, port, revision, forwarding } = await setup(null, { autoStart: true });
   assert.equal((await manager.init()).state, "running");
@@ -119,11 +122,13 @@ test("D12 on turning Tailscale mode off; Keep and a reopened panel still show th
   const d12 = await forwarding.read({ externalUrl: `https://${DNS}` });
   assert.ok(offerFor(d12, "turn_off"));
   await manager.saveSettings({ externalUrl: "", host: "127.0.0.1", revision: await revision() });
-  // Keep, then the panel is opened again: the line still shows the mapping (no button without an address).
+  // Keep, then the panel is opened again: the line still shows the mapping, with Turn off for
+  // this Mac's name and the P shown (the cleanup needs no saved address).
   const kept = await openPanel().read();
   assert.equal(kept.forwarding.code, "on");
   assert.equal(kept.addressSet, false);
-  assert.deepEqual(kept.forwarding.offers, []);
+  assert.deepEqual(kept.forwarding.offers.map((offer: any) => [offer.action, offer.bound.host, offer.bound.servePort]), [["turn_off", DNS, 443]]);
+  assert.equal(kept.check, null, "no check without the address");
   // Tailscale mode back on, then a new port saved with Keep in D15.
   await manager.saveSettings({ externalUrl: `https://${DNS}`, revision: await revision() });
   await manager.saveSettings({ port: await freePort(), revision: await revision() });

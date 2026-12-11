@@ -176,7 +176,11 @@ function localApiRequestOptions({ port, token, endpoint, connect, body, ifMatch 
   return { createConnection: connect, host: "127.0.0.1", port, method, path, headers };
 }
 
-function sendLocalApiRequest(options: ReturnType<typeof localApiRequestOptions>, body: string | undefined, deadlineMs: number): Promise<LocalApiResponse> {
+/**
+ * `inspect` sees the status and headers before any body is read: a refusal it returns ends the
+ * request at once, so a terminal answer with an unfinished body can't turn into a timeout.
+ */
+function sendLocalApiRequest(options: ReturnType<typeof localApiRequestOptions>, body: string | undefined, deadlineMs: number, inspect: (response: import("http").IncomingMessage) => Error | null = () => null): Promise<LocalApiResponse> {
   return new Promise((resolveRequest, rejectRequest) => {
     let settled = false;
     const finish = (error: Error | null, response?: LocalApiResponse) => {
@@ -187,13 +191,20 @@ function sendLocalApiRequest(options: ReturnType<typeof localApiRequestOptions>,
       else resolveRequest(response!);
     };
     const request = http.request(options, (response: import("http").IncomingMessage) => {
+      const refusal = inspect(response);
+      if (refusal) {
+        request.destroy();
+        finish(refusal);
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       response.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > RESPONSE_LIMIT_BYTES) {
           request.destroy();
-          finish(new TailscaleAccessError("unconfirmed", "Tailscale's answer was too large"));
+          // Not an answer the plugin can use: for a POST, whether it applied is unknown.
+          finish(new LocalApiNoAnswerError("Tailscale's answer was too large"));
           return;
         }
         chunks.push(chunk);
@@ -231,19 +242,22 @@ async function openLocalApi(options: AccessOptions = {}): Promise<LocalApi> {
       if (closed) throw closed;
       if (!(endpoint in LOCALAPI_ENDPOINTS)) throw new TailscaleAccessError("unconfirmed", "Not a LocalAPI request the plugin makes");
       if (ifMatch !== undefined && !/^[0-9a-f]{64}$/.test(ifMatch)) throw new TailscaleAccessError("unconfirmed", "Refusing a write without a valid ETag");
-      const response = await sendLocalApiRequest(localApiRequestOptions({ port, token, endpoint, connect: () => connect(port), body, ifMatch }), body, deadlineMs);
-      if (response.status === 401 || response.status === 403) {
-        closed = new TailscaleAccessError("unconfirmed", "Tailscale refused the plugin's credential");
-        throw closed;
-      }
-      const version = response.headers["tailscale-version"];
-      const match = typeof version === "string" ? builds.find((entry) => entry.daemonVersion === version) : undefined;
-      if (!match) {
-        closed = new TailscaleAccessError("not_allowlisted", "This Tailscale daemon version isn't on the allowlist");
-        throw closed;
-      }
-      daemonBuild = match;
-      return response;
+      // A refusal or an unlisted daemon closes the session as soon as the headers arrive.
+      const inspect = (response: import("http").IncomingMessage) => {
+        if (response.statusCode === 401 || response.statusCode === 403) {
+          closed = new TailscaleAccessError("unconfirmed", "Tailscale refused the plugin's credential");
+          return closed;
+        }
+        const version = response.headers["tailscale-version"];
+        const match = typeof version === "string" ? builds.find((entry) => entry.daemonVersion === version) : undefined;
+        if (!match) {
+          closed = new TailscaleAccessError("not_allowlisted", "This Tailscale daemon version isn't on the allowlist");
+          return closed;
+        }
+        daemonBuild = match;
+        return null;
+      };
+      return await sendLocalApiRequest(localApiRequestOptions({ port, token, endpoint, connect: () => connect(port), body, ifMatch }), body, deadlineMs, inspect);
     },
   };
 }

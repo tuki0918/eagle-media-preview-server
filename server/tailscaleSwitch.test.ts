@@ -341,7 +341,8 @@ test("no answer to a POST: the line shows what a fresh read reports (late commit
     const result = await h.forwarding.act(offer);
     if (when === "read fails") {
       assert.equal(result.kind, "unknown_applied");
-      assert.equal(result.view, null);
+      assert.equal(result.view.available, false);
+      assert.equal(result.view.commands.status, "tailscale serve status --json");
     } else {
       assert.equal(result.kind, "no_answer");
       assert.equal(result.view.forwarding.targetPort, when === "before the after-read" ? h.server.port : 3000);

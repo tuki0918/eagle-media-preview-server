@@ -70,6 +70,13 @@ export interface FakeLocalApi {
   mangleEtag: ((etag: string) => string | undefined) | null;
   /** profiles/ lists only the current profile: a switch the one-account check can't see. */
   listCurrentOnly: boolean;
+  /** Answers the next request with these headers only and never sends the body. */
+  headersOnly: { status: number; version?: string } | null;
+  /**
+   * Owner decision 14: the profile a POST is saved into, when it isn't the one whose loaded config
+   * If-Match is compared with (an implicit profile switch upstream). Null: the current profile.
+   */
+  storeProfile: string | null;
   posts(): Recorded[];
   profile(id?: string): FakeProfile;
   close(): Promise<void>;
@@ -88,6 +95,8 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
     refuseWith: null,
     mangleEtag: null,
     listCurrentOnly: false,
+    headersOnly: null,
+    storeProfile: null,
     posts() {
       return state.requests.filter((request) => request.method === "POST");
     },
@@ -108,6 +117,13 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
     const recorded: Recorded = { method: req.method || "", path: req.url || "", headers: req.headers, body: Buffer.concat(chunks).toString("utf8") };
     state.requests.push(recorded);
     await state.before?.(recorded, state.requests.length - 1);
+    if (state.headersOnly) {
+      const { status, version: headerVersion = state.version } = state.headersOnly;
+      state.headersOnly = null;
+      res.writeHead(status, { "Tailscale-Version": headerVersion, "Content-Type": "application/json", "Content-Length": "100" });
+      res.flushHeaders();
+      return;
+    }
     if (state.refuseWith) return send(res, state.refuseWith, { error: "refused" });
     if (req.headers.authorization !== `Basic ${Buffer.from(`:${token}`).toString("base64")}`) return send(res, 401, { error: "unauthorized" });
     const current = state.profiles.find((entry) => entry.id === state.current);
@@ -124,21 +140,23 @@ export async function startFakeLocalApi(profiles: FakeProfile[], { token = TOKEN
         return send(res, 200, loaded, etag === undefined ? {} : { Etag: etag });
       }
       case "POST /localapi/v0/serve-config": {
-        const commit = () => {
-          // Saved into whichever profile is current when the write lands.
-          const target = state.profiles.find((entry) => entry.id === state.current)!;
+        // v1.106.4 SetServeConfig: under the backend's lock, If-Match is compared with the hash of
+        // the config loaded now, and the write is saved, in one step. A held POST runs that step
+        // when it is released, against the state at that moment.
+        const ifMatch = String(req.headers["if-match"] ?? "");
+        const process = () => {
+          const loaded = state.profiles.find((entry) => entry.id === state.current);
+          if (ifMatch && etagOf(loaded ? loaded.config : null) !== ifMatch) return false;
+          const target = state.profiles.find((entry) => entry.id === (state.storeProfile ?? state.current))!;
           target.config = JSON.parse(recorded.body);
           delete target.storeFailure;
+          return true;
         };
-        const ifMatch = String(req.headers["if-match"] ?? "");
-        const landing = state.profiles.find((entry) => entry.id === state.current);
-        if (ifMatch && etagOf(landing ? landing.config : null) !== ifMatch) return send(res, 412, { error: "etag mismatch" });
         if (state.holdPosts) {
-          state.heldCommits.push(commit);
+          state.heldCommits.push(() => { process(); });
           return;
         }
-        commit();
-        return send(res, 200, undefined);
+        return process() ? send(res, 200, undefined) : send(res, 412, { error: "etag mismatch" });
       }
       default:
         return send(res, 404, { error: "not found" });

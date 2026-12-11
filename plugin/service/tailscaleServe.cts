@@ -43,12 +43,34 @@ function isPortKey(key: string) {
   return /^[1-9][0-9]{0,4}$/.test(key) && Number(key) <= 65535;
 }
 
-/** The port of a HostPort key ("host:port"), or null when it has none the plugin can read. */
+/**
+ * The port of a HostPort key as upstream reads it (`HostPort.Port`: `net.SplitHostPort`, then a
+ * decimal uint16, so `host:0443` is port 443). Null when the key has no port that parses: such a
+ * key makes the config one the plugin can't represent. Occupancy uses this number; the exact
+ * structure still needs the literal `F:P` (§8.1 rule 6).
+ */
 function hostPortPort(key: string): number | null {
-  const at = key.lastIndexOf(":");
-  if (at <= 0) return null;
-  const port = key.slice(at + 1);
-  return isPortKey(port) ? Number(port) : null;
+  let host: string;
+  let port: string;
+  if (key.startsWith("[")) {
+    const end = key.indexOf("]");
+    if (end < 0 || key[end + 1] !== ":") return null;
+    host = key.slice(1, end);
+    port = key.slice(end + 2);
+  } else {
+    const at = key.lastIndexOf(":");
+    if (at < 0) return null;
+    host = key.slice(0, at);
+    if (host.includes(":")) return null;
+    port = key.slice(at + 1);
+  }
+  if (/[\[\]]/.test(host) || !/^[0-9]+$/.test(port)) return null;
+  const value = Number(port);
+  return value <= 65535 ? value : null;
+}
+
+function hasHostPortKeys(value: JsonObject) {
+  return Object.keys(value).every((key) => hostPortPort(key) !== null);
 }
 
 function onlyKeys(value: JsonObject, allowed: string[]) {
@@ -85,7 +107,7 @@ function isTcpMap(value: Json) {
 }
 
 function isWebMap(value: Json) {
-  return isObject(value) && Object.values(value).every(isWebServer);
+  return isObject(value) && hasHostPortKeys(value) && Object.values(value).every(isWebServer);
 }
 
 function isServiceConfig(value: Json) {
@@ -102,7 +124,7 @@ function isRepresentable(value: Json): boolean {
   if ("TCP" in value && !isTcpMap(value.TCP)) return false;
   if ("Web" in value && !isWebMap(value.Web)) return false;
   if ("Services" in value && !(isObject(value.Services) && Object.values(value.Services).every(isServiceConfig))) return false;
-  if ("AllowFunnel" in value && !(isObject(value.AllowFunnel) && Object.values(value.AllowFunnel).every((allowed) => typeof allowed === "boolean"))) return false;
+  if ("AllowFunnel" in value && !(isObject(value.AllowFunnel) && hasHostPortKeys(value.AllowFunnel) && Object.values(value.AllowFunnel).every((allowed) => typeof allowed === "boolean"))) return false;
   if ("Foreground" in value && !(isObject(value.Foreground) && Object.values(value.Foreground).every(isRepresentable))) return false;
   return true;
 }

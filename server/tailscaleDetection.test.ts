@@ -104,11 +104,17 @@ test("the exact structure to another port n → 'Forwarding to another port n' w
     if (externalUrl) {
       assert.deepEqual(view.forwarding.offers.map((offer: any) => [offer.action, offer.confirm, offer.bound.targetPort]), [["turn_off", "D8", unrelated], ["move", "D8", unrelated]]);
     } else {
-      // Tailscale mode off (no address): the line is shown, and nothing writes until an address is saved.
+      // Tailscale mode off (no address): Change… still opens D8, with Turn off for this Mac's name
+      // and the P shown. Move would create a mapping to this server, which needs the mode on.
       assert.equal(view.addressSet, false);
-      assert.deepEqual(view.forwarding.offers, []);
+      assert.deepEqual(view.forwarding.offers.map((offer: any) => [offer.action, offer.confirm, offer.bound.targetPort, offer.bound.host, offer.bound.servePort]), [["turn_off", "D8", unrelated, DNS, 443]]);
     }
     assert.equal(h.api.posts().length, 0);
+    if (!externalUrl) {
+      const off = await h.forwarding.act(offerFor(view, "turn_off"));
+      assert.equal(off.kind, "done");
+      assert.deepEqual(h.api.profile().config, {});
+    }
   }
 });
 

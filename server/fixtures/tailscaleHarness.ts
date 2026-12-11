@@ -4,7 +4,7 @@ import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, startFakeLocalApi, 
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
-export const { createTailscaleForwarding, probePort, copyCommands, chooseCheckAddress, sendCheckRequest, serverStateFromManager } = require(`${GENERATED}/tailscaleForwarding.cjs`);
+export const { createTailscaleForwarding, probePort, copyCommands, chooseCheckAddress, sendCheckRequest, forwardingServerFromManager } = require(`${GENERATED}/tailscaleForwarding.cjs`);
 export const access = require(`${GENERATED}/tailscaleAccess.cjs`);
 export const serve = require(`${GENERATED}/tailscaleServe.cjs`);
 

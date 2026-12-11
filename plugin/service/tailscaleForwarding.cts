@@ -4,7 +4,7 @@ const { LocalApiNoAnswerError, TailscaleAccessError, openLocalApi } = require(".
 const { classifyPort, normalizeDnsName, otherServePorts, parseServeConfig, sameServeConfig, withMapping, withTarget, withoutMapping } = require("./tailscaleServe.cjs");
 const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
 
-import type { AccessOptions, AccessRefusal, LocalApi } from "./tailscaleAccess.cjs";
+import type { AccessOptions, AccessRefusal, AllowedBuild, LocalApi } from "./tailscaleAccess.cjs";
 import type { JsonObject, ParsedServeConfig, PortState, ServeConfig } from "./tailscaleServe.cjs";
 import type { TLSSocket, ConnectionOptions } from "tls";
 
@@ -30,6 +30,12 @@ interface ServerState {
   externalUrl: string;
 }
 
+/**
+ * Runs the final decision and the POST while the server's settings and listener can't change (the
+ * plugin's manager queue, S2). `current()` reads them at that moment.
+ */
+type Settled = <T>(task: (current: () => Promise<ServerState>) => Promise<T>) => Promise<T>;
+
 type ProbeResult = "accepted" | "refused" | "unknown";
 
 /** The §7.1 table, one code per row. */
@@ -51,14 +57,14 @@ type ActionKind = "turn_on" | "turn_off" | "move";
 interface BoundTarget {
   profileId: string;
   nodeId: string;
-  /** F, normalized. */
+  /** F, normalized: this Mac's verified Tailscale name at the read. */
   host: string;
   /** P. */
   servePort: number;
   state: PortState;
   /** n, the mapping's root target, when there is one. */
   targetPort: number | null;
-  /** <port> for Turn on and Move: this server's port when the offer was made. */
+  /** <port> for Turn on and Move: this server's configured port when the offer was made. */
   viewerPort: number | null;
   /** E0. */
   etag: string;
@@ -68,11 +74,17 @@ interface Offer {
   readonly action: ActionKind;
   /** The dialog the button opens before act() (§7.5): D14 for null, D8 for another port. D7 is S6b's first-use dialog. */
   readonly confirm: "D14" | "D8" | null;
+  /**
+   * "configured": from the line for the configured address (or, with no address, this Mac's name on
+   * 443). "old_address": from read({ externalUrl }) for an address being given up (D12, D15); only
+   * Turn off is offered there.
+   */
+  readonly scope: "configured" | "old_address";
   readonly bound: Readonly<BoundTarget>;
 }
 
 interface CheckOffer {
-  readonly bound: Readonly<{ profileId: string; nodeId: string; host: string; servePort: number; viewerPort: number; address: string }>;
+  readonly bound: Readonly<{ profileId: string; nodeId: string; host: string; servePort: number; viewerPort: number; address: string; origin: string }>;
 }
 
 interface ForwardingLine {
@@ -87,13 +99,15 @@ interface ForwardingLine {
 }
 
 type View =
-  | { available: false; reason: CopyReason; commands: CopyCommands | null }
+  | { available: false; reason: CopyReason; commands: CopyCommands }
   | {
     available: true;
     identity: { profileId: string; nodeId: string; dnsName: string };
+    /** The matched allowlist pair, for diagnostics (G1 item 12). */
+    build: AllowedBuild | null;
     /** The address the line is for: the configured HTTPS address, else this Mac's name on 443. */
     address: { host: string; servePort: number; origin: string };
-    /** The configured address names this Mac. Without it, nothing writes (S6b saves the address first). */
+    /** The address names this Mac. Turn on, Move and the check need it saved and matching. */
     addressMatches: boolean;
     addressSet: boolean;
     forwarding: ForwardingLine;
@@ -102,17 +116,26 @@ type View =
     commands: CopyCommands;
   };
 
-/** What one click did (D10 rows, §7.5). Every result carries the line as read afterwards, when it could be read. */
+/**
+ * What one click did (D10 rows, §7.5), by the stage it reached:
+ * - before any POST: `stale`, `refused`;
+ * - the POST answered: `not_changed` (412), `failed` (refused or another error status), then the
+ *   after-check: `done`, `account_changed`, `unexpected_after`, or `applied_unverified` when
+ *   Tailscale accepted the write but the settings couldn't be read back;
+ * - the POST got no answer: `no_answer` with a trustworthy read of now, or `unknown_applied`.
+ * No result is followed by a second POST.
+ */
 type ActResult =
   | { kind: "done"; view: View }
   | { kind: "stale"; view: View; reoffer: Offer | null }
-  | { kind: "refused"; reason: CopyReason | "port_in_use" | "port_unknown" | "no_etag"; view: View }
+  | { kind: "refused"; reason: CopyReason | "port_in_use" | "port_unknown"; view: View }
   | { kind: "not_changed"; view: View }
+  | { kind: "failed"; view: View }
   | { kind: "no_answer"; view: View }
-  | { kind: "unknown_applied"; view: View | null }
+  | { kind: "unknown_applied"; view: View }
   | { kind: "account_changed"; view: View }
   | { kind: "unexpected_after"; view: View }
-  | { kind: "failed"; view: View };
+  | { kind: "applied_unverified"; view: View };
 
 type CheckOutcome = "ok" | "no_answer" | "certificate" | "another_server" | "address_mismatch" | "not_offered";
 
@@ -124,23 +147,26 @@ interface CheckHandle {
 }
 
 interface CopyCommands {
-  /** The copy-path command (owner decision 7: no --bg; keep the window open). */
-  serve: string;
+  /** The copy-path command (owner decision 7: no --bg; keep the window open). Null when the saved address can't be read. */
+  serve: string | null;
+  /** Always there. */
   status: string;
-  /** Only for a `--bg` mapping made by hand (§7.4). */
-  handMadeOff: string;
+  /** Only for a `--bg` mapping made by hand (§7.4). Null when the saved address can't be read. */
+  handMadeOff: string | null;
   appStoreCli: string;
 }
 
 interface ForwardingOptions {
   serverState: () => Promise<ServerState>;
+  /** Default: no serialization, `current()` reads serverState again. The plugin passes the manager's queue. */
+  settled?: Settled;
   access?: AccessOptions;
   /** Replaces openLocalApi (tests). */
   openAccess?: () => Promise<LocalApi>;
   platform?: string;
   probe?: (port: number) => Promise<ProbeResult>;
-  /** The viewer's challenge for one connection check (the server manager's beginConnectionCheck). */
-  beginCheck?: () => CheckHandle | null;
+  /** The challenge from the viewer that serves `origin` on `port` now (the manager's beginConnectionCheck). */
+  beginCheck?: (target: { origin: string; port: number }) => CheckHandle | null;
   checkConnect?: (options: ConnectionOptions) => TLSSocket;
   checkCa?: string;
   checkDeadlineMs?: number;
@@ -149,14 +175,32 @@ interface ForwardingOptions {
 const PROBE_DEADLINE_MS = 1000;
 const CHECK_DEADLINE_MS = 8000;
 const CHECK_RESPONSE_LIMIT = 1024;
+const STATUS_COMMAND = "tailscale serve status --json";
+const APP_STORE_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
-function copyCommands(servePort: number, port: number): CopyCommands {
+function copyCommands(servePort: number | null, port: number | null): CopyCommands {
   return {
-    serve: `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`,
-    status: "tailscale serve status --json",
-    handMadeOff: `tailscale serve --bg --https=${servePort} --set-path=/ off`,
-    appStoreCli: "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    serve: servePort !== null && port !== null ? `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}` : null,
+    status: STATUS_COMMAND,
+    handMadeOff: servePort !== null ? `tailscale serve --bg --https=${servePort} --set-path=/ off` : null,
+    appStoreCli: APP_STORE_CLI,
   };
+}
+
+/** P of the saved address: 443 without an address or a port, null when it can't be read. */
+function savedServePort(externalUrl: string): number | null {
+  if (!externalUrlIsSet(externalUrl)) return 443;
+  try {
+    return normalizeExternalUrl(externalUrl).authority.port ?? 443;
+  } catch {
+    return null;
+  }
+}
+
+/** The one source of the copy-path commands (§7.4): from the settings when they can be read. */
+function commandsFor(server: ServerState | null, servePort?: number): CopyCommands {
+  if (!server) return copyCommands(null, null);
+  return copyCommands(servePort ?? savedServePort(server.externalUrl), server.port);
 }
 
 /**
@@ -309,6 +353,7 @@ function originOf(host: string, servePort: number) {
 
 function createTailscaleForwarding({
   serverState,
+  settled = (task) => task(serverState),
   access = {},
   openAccess,
   platform = process.platform,
@@ -349,22 +394,31 @@ function createTailscaleForwarding({
     return { host: identity.dnsName, servePort: 443, origin: originOf(identity.dnsName, 443), addressSet: false, addressMatches: false };
   }
 
-  async function lineFor(read: Extract<ConsistentRead, { ok: true }>, servePort: number, server: ServerState, canWrite: boolean): Promise<ForwardingLine> {
+  /**
+   * Which buttons a line may have (§8.1, §8.3; review round 1 finding 6):
+   * - creating a mapping to this server (Turn on, Move) needs the configured address, naming this Mac;
+   * - Turn off, the cleanup, needs only this Mac's verified name F and the P shown: also with
+   *   Tailscale mode off (no address), and for an old address being given up (D12, D15). An address
+   *   that names another host has no buttons: its mapping can't be matched to this Mac.
+   */
+  function permissions(address: ReturnType<typeof addressFor>, scope: Offer["scope"]) {
+    return {
+      canCreate: scope === "configured" && address.addressSet && address.addressMatches,
+      canCleanup: !address.addressSet || address.addressMatches,
+    };
+  }
+
+  async function lineFor(read: Extract<ConsistentRead, { ok: true }>, servePort: number, server: ServerState, allowed: { canCreate: boolean; canCleanup: boolean }, scope: Offer["scope"]): Promise<ForwardingLine> {
     const { identity, parsed, etag } = read;
     const classification = classifyPort(parsed, servePort, identity.dnsName, server.port);
     const n = classification.targetPort;
     let listener: ProbeResult | null = null;
     // The display probe: only on the mapping's port, and only when this server doesn't hold it.
     if (n !== null && server.listeningPort !== n) listener = await probe(n);
-    let code: LineCode;
-    switch (classification.state) {
-      case "on":
-        code = server.listeningPort === n ? "on" : listener === "accepted" ? "on_listener" : "on_stopped";
-        break;
-      default:
-        code = classification.state;
-    }
-    const bound = (viewerPort: number | null): BoundTarget => ({
+    const code: LineCode = classification.state === "on"
+      ? (server.listeningPort === n ? "on" : listener === "accepted" ? "on_listener" : "on_stopped")
+      : classification.state;
+    const bound = (viewerPort: number | null): Readonly<BoundTarget> => Object.freeze({
       profileId: identity.profileId,
       nodeId: identity.nodeId,
       host: identity.dnsName,
@@ -375,58 +429,63 @@ function createTailscaleForwarding({
       etag: etag!,
     });
     const offers: Offer[] = [];
-    if (canWrite && etag) {
-      if (classification.state === "off") offers.push(issue({ action: "turn_on", confirm: null, bound: Object.freeze(bound(server.port)) }));
-      if (classification.state === "null_config") offers.push(issue({ action: "turn_on", confirm: "D14", bound: Object.freeze(bound(server.port)) }));
-      if (classification.state === "on") offers.push(issue({ action: "turn_off", confirm: null, bound: Object.freeze(bound(null)) }));
+    if (etag) {
+      const offer = (action: ActionKind, confirm: Offer["confirm"], viewerPort: number | null) => offers.push(issue({ action, confirm, scope, bound: bound(viewerPort) }));
+      if (allowed.canCreate && classification.state === "off") offer("turn_on", null, server.port);
+      if (allowed.canCreate && classification.state === "null_config") offer("turn_on", "D14", server.port);
+      if (allowed.canCleanup && classification.state === "on") offer("turn_off", null, null);
       if (classification.state === "other_port") {
-        offers.push(issue({ action: "turn_off", confirm: "D8", bound: Object.freeze(bound(null)) }));
-        offers.push(issue({ action: "move", confirm: "D8", bound: Object.freeze(bound(server.port)) }));
+        // Change… (D8): Turn off always where cleanup is allowed; Move only where a mapping to this
+        // server may be created (mode on, the address naming this Mac).
+        if (allowed.canCleanup) offer("turn_off", "D8", null);
+        if (allowed.canCreate) offer("move", "D8", server.port);
       }
     }
     return { code, style: lineStyle(code), servePort, targetPort: n, listener, offers };
   }
 
-  async function viewFrom(read: ConsistentRead, server: ServerState, override?: { externalUrl?: string }): Promise<View> {
-    if (!read.ok) return { available: false, reason: read.reason, commands: null };
+  async function viewFrom(read: ConsistentRead, server: ServerState, build: AllowedBuild | null, override?: { externalUrl?: string }): Promise<View> {
+    if (!read.ok) return { available: false, reason: read.reason, commands: commandsFor(server) };
+    const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
-    const canWrite = address.addressMatches;
-    const forwarding = await lineFor(read, address.servePort, server, canWrite);
+    const allowed = permissions(address, scope);
+    const forwarding = await lineFor(read, address.servePort, server, allowed, scope);
     const alsoForwarded: Extract<View, { available: true }>["alsoForwarded"] = [];
     if (read.parsed.ok) {
       for (const other of otherServePorts(read.parsed.config, address.servePort)) {
-        const line = await lineFor(read, other, server, canWrite);
+        const line = await lineFor(read, other, server, { canCreate: false, canCleanup: allowed.canCleanup }, scope);
         if (line.code !== "on" && line.code !== "on_stopped" && line.code !== "on_listener") continue;
         alsoForwarded.push({ servePort: other, origin: originOf(read.identity.dnsName, other), offer: line.offers.find((offer) => offer.action === "turn_off") ?? null });
       }
     }
     const checkAddress = chooseCheckAddress(read.identity.ips);
-    const check = forwarding.code === "on" && canWrite && server.listeningPort === server.port && checkAddress
-      ? issue({ bound: Object.freeze({ profileId: read.identity.profileId, nodeId: read.identity.nodeId, host: read.identity.dnsName, servePort: address.servePort, viewerPort: server.port, address: checkAddress }) })
+    const check = forwarding.code === "on" && allowed.canCreate && server.listeningPort === server.port && checkAddress
+      ? issue({ bound: Object.freeze({ profileId: read.identity.profileId, nodeId: read.identity.nodeId, host: read.identity.dnsName, servePort: address.servePort, viewerPort: server.port, address: checkAddress, origin: address.origin }) })
       : null;
     return {
       available: true,
       identity: { profileId: read.identity.profileId, nodeId: read.identity.nodeId, dnsName: read.identity.dnsName },
+      build,
       address: { host: address.host, servePort: address.servePort, origin: address.origin },
       addressMatches: address.addressMatches,
       addressSet: address.addressSet,
       forwarding,
       alsoForwarded,
       check,
-      commands: copyCommands(address.servePort, server.port),
+      commands: commandsFor(server, address.servePort),
     };
   }
 
-  async function unavailable(reason: CopyReason): Promise<View> {
-    let commands: CopyCommands | null = null;
+  async function currentServer(): Promise<ServerState | null> {
     try {
-      const server = await serverState();
-      const servePort = externalUrlIsSet(server.externalUrl) ? (normalizeExternalUrl(server.externalUrl).authority.port ?? 443) : 443;
-      commands = copyCommands(servePort, server.port);
+      return await serverState();
     } catch {
-      commands = null;
+      return null;
     }
-    return { available: false, reason, commands };
+  }
+
+  async function unavailable(reason: CopyReason, server?: ServerState | null): Promise<View> {
+    return { available: false, reason, commands: commandsFor(server === undefined ? await currentServer() : server) };
   }
 
   function refusalReason(error: unknown): CopyReason {
@@ -434,32 +493,20 @@ function createTailscaleForwarding({
   }
 
   /** Opens access and makes one consistent read; never writes. */
-  async function readNow(override?: { externalUrl?: string }): Promise<{ api: LocalApi | null; view: View; read: ConsistentRead | null; server: ServerState | null }> {
-    if (platform !== "darwin") return { api: null, view: await unavailable("not_macos"), read: null, server: null };
+  async function readNow(override?: { externalUrl?: string }): Promise<View> {
+    if (platform !== "darwin") return unavailable("not_macos");
     let api: LocalApi;
     try {
       api = await open();
     } catch (error) {
-      return { api: null, view: await unavailable(refusalReason(error)), read: null, server: null };
+      return unavailable(refusalReason(error));
     }
     try {
-      const server = await serverState();
       const read = await consistentRead(api);
-      return { api, view: await viewFrom(read, server, override), read, server };
+      return await viewFrom(read, await serverState(), api.build, override);
     } catch (error) {
-      return { api, view: await unavailable(refusalReason(error)), read: null, server: null };
+      return unavailable(refusalReason(error));
     }
-  }
-
-  function matchingOffer(view: View, action: ActionKind, servePort: number): Offer | null {
-    if (!view.available) return null;
-    const lines = [view.forwarding, ...view.alsoForwarded.map((entry) => ({ servePort: entry.servePort, offers: entry.offer ? [entry.offer] : [] }))];
-    for (const line of lines) {
-      if (line.servePort !== servePort) continue;
-      const found = line.offers.find((offer) => offer.action === action);
-      if (found) return found;
-    }
-    return null;
   }
 
   function planned(action: ActionKind, config: ServeConfig, bound: BoundTarget): JsonObject {
@@ -468,11 +515,32 @@ function createTailscaleForwarding({
     return withoutMapping(config as JsonObject, bound.servePort, bound.host);
   }
 
+  /** The same choice in a fresh view, when it still applies (D14 or D8 shown again with new values). */
+  function reofferFrom(view: View, offer: Offer): Offer | null {
+    if (!view.available) return null;
+    const lines = offer.action === "turn_off"
+      ? [view.forwarding, ...view.alsoForwarded.map((entry) => ({ servePort: entry.servePort, offers: entry.offer ? [entry.offer] : [] }))].filter((line) => line.servePort === offer.bound.servePort)
+      // Turn on and Move go to the configured address as it is now, whatever P was offered.
+      : [view.forwarding];
+    for (const line of lines) {
+      const again = line.offers.find((entry) => entry.action === offer.action);
+      if (again && again.confirm === offer.confirm && again.bound.state === offer.bound.state) return again;
+    }
+    return null;
+  }
+
+  type Decision =
+    | { stage: "preflight"; result: "stale" | "refused"; reason?: CopyReason | "port_in_use" | "port_unknown"; server: ServerState }
+    | { stage: "answered"; status: number; expected: JsonObject }
+    | { stage: "unanswered"; expected: JsonObject }
+    | { stage: "refused_answer"; reason: CopyReason };
+
   async function actNow(offer: Offer): Promise<ActResult> {
     if (!issued.has(offer)) throw new Error("This action wasn't offered by a Tailscale read");
     const bound = offer.bound;
-    const override = { externalUrl: originOf(bound.host, bound.servePort) };
-    const refresh = async () => (await readNow(override)).view;
+    const creates = offer.action !== "turn_off";
+    // Views after the click are for the configured address, except a cleanup offered for an old one.
+    const override = offer.scope === "old_address" ? { externalUrl: originOf(bound.host, bound.servePort) } : undefined;
     if (platform !== "darwin") return { kind: "refused", reason: "not_macos", view: await unavailable("not_macos") };
     let api: LocalApi;
     try {
@@ -481,77 +549,100 @@ function createTailscaleForwarding({
       const reason = refusalReason(error);
       return { kind: "refused", reason, view: await unavailable(reason) };
     }
+    const viewOf = async (read: ConsistentRead) => viewFrom(read, await serverState(), api.build, override);
+
+    // Preflight: nothing is sent until every part of the bound target matches.
+    let read: ConsistentRead;
+    let decision: Decision;
     try {
-      let server = await serverState();
-      // Turn on step 3, Move step 1: the port must be free when this server doesn't hold it.
-      if ((offer.action === "turn_on" || offer.action === "move") && server.port === bound.viewerPort && server.listeningPort !== bound.viewerPort) {
-        const result = await probe(bound.viewerPort!);
-        if (result !== "refused") return { kind: "refused", reason: result === "accepted" ? "port_in_use" : "port_unknown", view: await refresh() };
-      }
-      // Right before the POST: a consistent read, compared with every part of the bound target.
-      server = await serverState();
-      const read = await consistentRead(api);
-      if (!read.ok) {
-        const view = await viewFrom(read, server);
-        return read.reason === "account_changed" ? { kind: "stale", view, reoffer: null } : { kind: "refused", reason: read.reason, view };
-      }
-      const view = await viewFrom(read, server, override);
-      const current = classifyPort(read.parsed, bound.servePort, bound.host, server.port);
-      // Turn on and Move go to this server's port at the configured address, both as offered.
-      const configured = addressFor(server, read.identity);
-      const viewerPortHolds = offer.action === "turn_off" || (server.port === bound.viewerPort && configured.addressMatches && configured.servePort === bound.servePort);
-      const matches = read.identity.profileId === bound.profileId
-        && read.identity.nodeId === bound.nodeId
-        && read.identity.dnsName === bound.host
-        && read.etag === bound.etag
-        && current.state === bound.state
-        && current.targetPort === bound.targetPort
-        && viewerPortHolds
-        && read.parsed.ok;
-      if (!matches) {
-        // The same choice with the new values, when it still applies (D14 or D8 shown again).
-        const again = matchingOffer(view, offer.action, bound.servePort);
-        return { kind: "stale", view, reoffer: again && again.confirm === offer.confirm && again.bound.state === bound.state ? again : null };
-      }
-      const config = (read.parsed as Extract<ParsedServeConfig, { ok: true }>).config;
-      const expected = planned(offer.action, config, bound);
-      let response;
-      try {
-        response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
-      } catch (error) {
-        if (!(error instanceof LocalApiNoAnswerError)) throw error;
-        try {
-          const after = await consistentRead(api);
-          return { kind: "no_answer", view: await viewFrom(after, await serverState(), override) };
-        } catch {
-          return { kind: "unknown_applied", view: null };
+      read = await consistentRead(api);
+      const fresh = read;
+      decision = await settled(async (current): Promise<Decision> => {
+        // The server's settings and listener now, after the consistent read; they can't change
+        // until the POST has its answer.
+        const server = await current();
+        if (!fresh.ok) return { stage: "preflight", result: fresh.reason === "account_changed" ? "stale" : "refused", reason: fresh.reason, server };
+        const now = classifyPort(fresh.parsed, bound.servePort, bound.host, server.port);
+        const configured = addressFor(server, fresh.identity);
+        const matches = fresh.identity.profileId === bound.profileId
+          && fresh.identity.nodeId === bound.nodeId
+          && fresh.identity.dnsName === bound.host
+          && fresh.etag === bound.etag
+          && fresh.parsed.ok
+          && now.state === bound.state
+          && now.targetPort === bound.targetPort
+          // Turn on and Move: to this server's port at the configured address, both as confirmed.
+          && (!creates || (server.port === bound.viewerPort && configured.addressSet && configured.addressMatches && configured.servePort === bound.servePort));
+        if (!matches) return { stage: "preflight", result: "stale", server };
+        // Turn on step 3, Move step 1: the port must be free when this server doesn't hold it now.
+        if (creates && server.listeningPort !== bound.viewerPort) {
+          const result = await probe(bound.viewerPort!);
+          if (result !== "refused") return { stage: "preflight", result: "refused", reason: result === "accepted" ? "port_in_use" : "port_unknown", server };
         }
-      }
-      if (response.status === 412) return { kind: "not_changed", view: await refresh() };
-      if (response.status < 200 || response.status > 299) return { kind: "failed", view: await refresh() };
-      // After-check: the same account, the change exactly as planned, everything else unchanged.
-      const after = await consistentRead(api);
-      const afterView = await viewFrom(after, await serverState(), override);
-      if (!after.ok) return after.reason === "account_changed" || after.reason === "multiple_accounts" ? { kind: "account_changed", view: afterView } : { kind: "unexpected_after", view: afterView };
-      if (after.identity.profileId !== bound.profileId || after.identity.nodeId !== bound.nodeId || after.identity.dnsName !== bound.host) return { kind: "account_changed", view: afterView };
-      if (!after.parsed.ok || !sameServeConfig(after.parsed.config, expected)) return { kind: "unexpected_after", view: afterView };
-      return { kind: "done", view: afterView };
+        const expected = planned(offer.action, (fresh.parsed as Extract<ParsedServeConfig, { ok: true }>).config, bound);
+        // The one POST of this click.
+        try {
+          const response = await api.request("setServeConfig", { body: JSON.stringify(expected), ifMatch: bound.etag });
+          return { stage: "answered", status: response.status, expected };
+        } catch (error) {
+          if (error instanceof TailscaleAccessError) return { stage: "refused_answer", reason: refusalReason(error) };
+          return { stage: "unanswered", expected };
+        }
+      });
     } catch (error) {
       const reason = refusalReason(error);
       return { kind: "refused", reason, view: await unavailable(reason) };
+    }
+
+    if (decision.stage === "preflight") {
+      const view = await viewFrom(read, decision.server, api.build, override);
+      if (decision.result === "stale") return { kind: "stale", view, reoffer: reofferFrom(view, offer) };
+      return { kind: "refused", reason: decision.reason!, view };
+    }
+    // Tailscale answered with a refusal (401, 403, an unlisted daemon): the write wasn't taken.
+    if (decision.stage === "refused_answer") return { kind: "failed", view: await unavailable(decision.reason) };
+    if (decision.stage === "unanswered") {
+      // Only a trustworthy read of now may be shown; otherwise nobody knows.
+      try {
+        const after = await consistentRead(api);
+        if (after.ok) return { kind: "no_answer", view: await viewOf(after) };
+        return { kind: "unknown_applied", view: await unavailable(after.reason) };
+      } catch (error) {
+        return { kind: "unknown_applied", view: await unavailable(refusalReason(error)) };
+      }
+    }
+    if (decision.status === 412) return { kind: "not_changed", view: await readNow(override) };
+    if (decision.status < 200 || decision.status > 299) return { kind: "failed", view: await readNow(override) };
+    // Tailscale accepted the write. After-check: the same account, the change exactly as planned,
+    // everything else unchanged. A failure to read back keeps the accepted status.
+    try {
+      const after = await consistentRead(api);
+      if (!after.ok) {
+        const view = await unavailable(after.reason);
+        return after.reason === "account_changed" || after.reason === "multiple_accounts" ? { kind: "account_changed", view } : { kind: "applied_unverified", view };
+      }
+      const afterView = await viewOf(after);
+      if (after.identity.profileId !== bound.profileId || after.identity.nodeId !== bound.nodeId || after.identity.dnsName !== bound.host) return { kind: "account_changed", view: afterView };
+      if (!after.parsed.ok || !sameServeConfig(after.parsed.config, decision.expected)) return { kind: "unexpected_after", view: afterView };
+      return { kind: "done", view: afterView };
+    } catch (error) {
+      return { kind: "applied_unverified", view: await unavailable(refusalReason(error)) };
     }
   }
 
   async function checkNow(offer: CheckOffer): Promise<{ outcome: CheckOutcome; view: View }> {
     if (!issued.has(offer)) throw new Error("This check wasn't offered by a Tailscale read");
     const bound = offer.bound;
-    // Profile and forwarding are checked again at the click.
-    const { view } = await readNow({ externalUrl: originOf(bound.host, bound.servePort) });
+    // Profile, forwarding and the configured address are checked again at the click.
+    const view = await readNow();
     const fresh = view.available ? view.check : null;
-    if (!fresh || fresh.bound.profileId !== bound.profileId || fresh.bound.nodeId !== bound.nodeId || fresh.bound.host !== bound.host || fresh.bound.servePort !== bound.servePort || fresh.bound.viewerPort !== bound.viewerPort) {
-      return { outcome: "not_offered", view };
-    }
-    const handle = beginCheck();
+    const same = fresh
+      && fresh.bound.profileId === bound.profileId && fresh.bound.nodeId === bound.nodeId
+      && fresh.bound.host === bound.host && fresh.bound.servePort === bound.servePort
+      && fresh.bound.viewerPort === bound.viewerPort && fresh.bound.origin === bound.origin;
+    if (!fresh || !same) return { outcome: "not_offered", view };
+    // The challenge comes from the viewer serving this address on this port, or there is no check.
+    const handle = beginCheck({ origin: bound.origin, port: bound.viewerPort });
     if (!handle) return { outcome: "not_offered", view };
     try {
       const answer = await sendCheckRequest({ address: fresh.bound.address, servePort: bound.servePort, host: bound.host, challenge: handle.challenge, connect: checkConnect, ca: checkCa, deadlineMs: checkDeadlineMs });
@@ -564,8 +655,11 @@ function createTailscaleForwarding({
   }
 
   return {
-    /** The forwarding line and its offers. `override.externalUrl` reads it for another address (D15's old one). */
-    read: (override?: { externalUrl?: string }) => queued(async () => (await readNow(override)).view),
+    /**
+     * The forwarding line and its offers for the configured address. `override.externalUrl` reads it
+     * for an address being given up (D12, D15): only Turn off is offered there.
+     */
+    read: (override?: { externalUrl?: string }) => queued(() => readNow(override)),
     /** The only write: one click on Turn on, Turn off or Move, for an offer from read(). */
     act: (offer: Offer) => queued(() => actNow(offer)),
     /** Check connection (§8.2), for view.check. */
@@ -586,11 +680,21 @@ function createTailscaleForwarding({
   };
 }
 
-/** The forwarding line's view of the plugin's server manager. */
-function serverStateFromManager(manager: { status(): Promise<{ state: string; port: number; settings: { port: number; externalUrl: string } }> }) {
-  return async (): Promise<ServerState> => {
-    const status = await manager.status();
-    return { port: status.settings.port, listeningPort: status.state === "running" ? status.port : null, externalUrl: status.settings.externalUrl };
+interface ManagerForForwarding {
+  status(): Promise<{ state: string; port: number; settings: { port: number; externalUrl: string } }>;
+  whileSettled<T>(task: (current: () => Promise<ServerState>) => Promise<T>): Promise<T>;
+  beginConnectionCheck(target: { origin: string; port: number }): CheckHandle | null;
+}
+
+/** The forwarding line's view of the plugin's server manager: display state, its queue, the check. */
+function forwardingServerFromManager(manager: ManagerForForwarding) {
+  return {
+    serverState: async (): Promise<ServerState> => {
+      const status = await manager.status();
+      return { port: status.settings.port, listeningPort: status.state === "running" ? status.port : null, externalUrl: status.settings.externalUrl };
+    },
+    settled: ((task) => manager.whileSettled(task)) as Settled,
+    beginCheck: (target: { origin: string; port: number }) => manager.beginConnectionCheck(target),
   };
 }
 
@@ -599,8 +703,8 @@ module.exports = {
   copyCommands,
   createTailscaleForwarding,
   probePort,
+  forwardingServerFromManager,
   sendCheckRequest,
-  serverStateFromManager,
 };
 
-export type { ActResult, CheckHandle, CheckOffer, CheckOutcome, CopyCommands, CopyReason, ForwardingLine, LineCode, Offer, ServerState, View };
+export type { ActResult, CheckHandle, CheckOffer, CheckOutcome, CopyCommands, CopyReason, ForwardingLine, LineCode, Offer, ServerState, Settled, View };

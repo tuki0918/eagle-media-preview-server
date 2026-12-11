@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
-import { chooseCheckAddress, createTailscaleForwarding, serverStateFromManager } from "./fixtures/tailscaleHarness";
+import { chooseCheckAddress, createTailscaleForwarding, forwardingServerFromManager } from "./fixtures/tailscaleHarness";
 
 // Step S6a, design §8.2 (the connection check) and the §9 S6 "Check" row. A local TLS frontend
 // stands in for Tailscale Serve in front of the real viewer; the check connects to the chosen
@@ -127,10 +127,10 @@ async function setup({ servePort, ips = ["100.101.102.103", "fd7a:115c:a1e0::123
   const challenges: string[] = [];
   const forwarding = createTailscaleForwarding({
     platform: "darwin",
-    serverState: serverStateFromManager(manager),
+    ...forwardingServerFromManager(manager),
     access: { stateDir: tree.dir, allowlist: [BUNDLE], runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid },
-    beginCheck: () => {
-      const handle = manager.beginConnectionCheck();
+    beginCheck: (target: { origin: string; port: number }) => {
+      const handle = manager.beginConnectionCheck(target);
       if (handle) challenges.push(handle.challenge);
       return handle;
     },
@@ -174,6 +174,12 @@ tlsTest("another server's 204 at the address → another server answered; a 421 
   assert.equal((await second.forwarding.checkConnection((await second.forwarding.read()).check)).outcome, "address_mismatch");
 });
 
+/** The address and port the running viewer serves: what a check is bound to. */
+async function checkTarget(manager: { status(): Promise<{ url: string; port: number }> }) {
+  const status = await manager.status();
+  return { origin: status.url, port: status.port };
+}
+
 tlsTest("the viewer accepts a challenge once, before it expires, for the latest check, on the same viewer", async () => {
   const { manager, front } = await setup();
   const send = (challenge: string) => new Promise<number>((resolveSend, rejectSend) => {
@@ -185,27 +191,27 @@ tlsTest("the viewer accepts a challenge once, before it expires, for the latest 
     socket.once("error", rejectSend);
   });
   // Reused.
-  const first = manager.beginConnectionCheck();
+  const first = manager.beginConnectionCheck(await checkTarget(manager));
   assert.equal(await send(first.challenge), 204);
   assert.equal(first.accepted(), true);
   assert.equal(await send(first.challenge), 404);
   // Parallel: a newer check discards the older one.
-  const a = manager.beginConnectionCheck();
-  const b = manager.beginConnectionCheck();
+  const a = manager.beginConnectionCheck(await checkTarget(manager));
+  const b = manager.beginConnectionCheck(await checkTarget(manager));
   assert.equal(await send(a.challenge), 404);
   assert.equal(a.accepted(), false);
   assert.equal(await send(b.challenge), 204);
   // Viewer swap: a restart gives a new viewer that never saw the challenge.
-  const swapped = manager.beginConnectionCheck();
+  const swapped = manager.beginConnectionCheck(await checkTarget(manager));
   await manager.restart();
   assert.equal(await send(swapped.challenge), 404);
   assert.equal(swapped.accepted(), false);
   // A settings save discards it too.
-  const saved = manager.beginConnectionCheck();
+  const saved = manager.beginConnectionCheck(await checkTarget(manager));
   await manager.saveSettings({ autoStart: true, revision: (await manager.status()).settingsRevision });
   assert.equal(await send(saved.challenge), 404);
   // Not on the local route: the same request straight to the viewer is refused.
-  const local = manager.beginConnectionCheck();
+  const local = manager.beginConnectionCheck(await checkTarget(manager));
   const status = (await manager.status()).port;
   const localStatus = await new Promise<number>((resolveLocal, rejectLocal) => {
     const request = httpRequest({ host: "127.0.0.1", port: status, path: "/api/connection-check", headers: { "X-EMPS-Check": local.challenge }, agent: false }, (response) => {
@@ -219,7 +225,7 @@ tlsTest("the viewer accepts a challenge once, before it expires, for the latest 
   assert.equal(local.accepted(), false);
   // Stopped: nothing to begin.
   await manager.stop();
-  assert.equal(manager.beginConnectionCheck(), null);
+  assert.equal(manager.beginConnectionCheck(await checkTarget(manager)), null);
 });
 
 test("an expired challenge is refused", () => {

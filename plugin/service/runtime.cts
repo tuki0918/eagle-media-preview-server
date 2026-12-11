@@ -1181,9 +1181,13 @@ function createServerManager({
     // The challenge for one connection check (design §8.2), bound to the viewer running now: it
     // counts only while that same viewer is the running one. Not queued, and it changes nothing
     // the queue orders; a stop, a save or a new viewer discards it.
-    beginConnectionCheck() {
+    // `target` is the address and port being checked: the running viewer must be the one built for
+    // that address and listening on that port, or there is no check.
+    beginConnectionCheck(target: { origin: string; port: number }) {
       const running = viewer;
       if (!running || running.status().state !== "running" || !running.beginConnectionCheck) return null;
+      const served = builtFrom.get(running);
+      if (!served || externalOrigin(served.externalUrl) !== target.origin || running.status().port !== target.port) return null;
       const handle = running.beginConnectionCheck();
       if (!handle) return null;
       return {
@@ -1191,6 +1195,18 @@ function createServerManager({
         accepted: () => viewer === running && handle.accepted(),
         cancel: () => handle.cancel(),
       };
+    },
+
+    // The Tailscale switch's final decision and its one POST (design §8.3) run here, in this queue:
+    // no save, start or stop can change the port or the listener between the moment `current()`
+    // reads them and the POST's answer. The task holds the queue for at most a probe and one
+    // LocalAPI request, each with its own deadline.
+    whileSettled<T>(task: (current: () => Promise<{ port: number; listeningPort: number | null; externalUrl: string }>) => Promise<T>) {
+      return serialized(() => task(async () => {
+        const settings = await settingsStore.load();
+        const status = viewer?.status();
+        return { port: settings.port, listeningPort: status?.state === "running" ? status.port : null, externalUrl: settings.externalUrl };
+      }));
     },
 
     // Sign out all devices (design §4.4): a new epoch for this settings file. This viewer refuses
