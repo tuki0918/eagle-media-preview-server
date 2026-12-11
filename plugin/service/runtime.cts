@@ -126,6 +126,8 @@ interface ViewerStatus {
 }
 
 interface ManagedViewer {
+  beginConnectionCheck?(): { challenge: string; accepted(): boolean; cancel(): void } | null;
+  discardConnectionCheck?(): void;
   notifyLibraryChanged?(): void;
   refreshSessionEpoch?(): void;
   openLibraryId?(): Promise<string>;
@@ -1159,6 +1161,8 @@ function createServerManager({
         await noteIgnoredForwardedFor(settings);
         // A save may have written a new session epoch; this viewer refuses the old one at once.
         viewer?.refreshSessionEpoch?.();
+        // A connection check started before the save was about the old settings (design §8.2).
+        viewer?.discardConnectionCheck?.();
         if (!serverRestartSettingsChanged(current, settings)) return snapshot(settings);
         if (viewer) {
           const wasRunning = viewer.status().state === "running";
@@ -1172,6 +1176,21 @@ function createServerManager({
         }
         return snapshot(settings);
       });
+    },
+
+    // The challenge for one connection check (design §8.2), bound to the viewer running now: it
+    // counts only while that same viewer is the running one. Not queued, and it changes nothing
+    // the queue orders; a stop, a save or a new viewer discards it.
+    beginConnectionCheck() {
+      const running = viewer;
+      if (!running || running.status().state !== "running" || !running.beginConnectionCheck) return null;
+      const handle = running.beginConnectionCheck();
+      if (!handle) return null;
+      return {
+        challenge: handle.challenge,
+        accepted: () => viewer === running && handle.accepted(),
+        cancel: () => handle.cancel(),
+      };
     },
 
     // Sign out all devices (design §4.4): a new epoch for this settings file. This viewer refuses
