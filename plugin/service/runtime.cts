@@ -886,7 +886,6 @@ function buildAccessUrl({ customDomain = "", externalUrl = "", host = "0.0.0.0",
   return `${httpsEnabled ? "https" : "http"}://${address}:${port}`;
 }
 
-// An invalid address isn't remote mode (the start check refuses it), so the direct URL is shown.
 /** A saved address whose host is a Tailscale name (`*.ts.net`): S6d derives it at each start. */
 function namesTailscaleHost(externalUrl: string) {
   if (!externalUrlIsSet(externalUrl)) return false;
@@ -897,6 +896,7 @@ function namesTailscaleHost(externalUrl: string) {
   }
 }
 
+// An invalid address isn't remote mode (the start check refuses it), so the direct URL is shown.
 function externalOrigin(externalUrl: string) {
   if (!externalUrlIsSet(externalUrl)) return "";
   try {
@@ -904,6 +904,11 @@ function externalOrigin(externalUrl: string) {
   } catch {
     return "";
   }
+}
+
+/** The external origin a viewer built from `served` answers on, or "" for none. */
+function activeOriginOf(served: PluginSettings) {
+  return externalOrigin(served.externalUrl);
 }
 
 function selectLanAddress({ lanAddresses = [], host = "0.0.0.0" }: {
@@ -962,6 +967,9 @@ function createServerManager({
       startBlock: viewer ? null : blocked,
       // S6d: the running viewer started without the Tailscale address, and why (null otherwise).
       tailscaleName: viewer ? nameReads.get(viewer) ?? null : null,
+      // The external origin the running viewer serves ("" for none), null while none runs. The saved
+      // address is the configured mode; only this origin is a route (review s6d-1 finding 5).
+      activeOrigin: viewer ? activeOriginOf(served) : null,
       // B2 before S7, B1 and the hold from S7 (design §5, §7.5); the banner itself is S6's.
       legacyHttps: legacyHttpsStatus(loadedSettings.legacyHttps, legacyHttpsHold, loadedSettings.legacyHttpsNoticeDismissed),
       // Sent back with a save from the form showing these settings (see SettingsStore.save).
@@ -1053,18 +1061,45 @@ function createServerManager({
 
   /**
    * S6d: on the verified path the external origin is this Mac's Tailscale name, read at each start.
-   * A new name is saved first (a URL change: the store writes a new session epoch, S3); an unusable
-   * read starts the viewer without the external route; a path that can't read the name keeps the
-   * saved address. Only a saved address that names a Tailscale host is derived.
+   * The saved settings are checked first, so a failed name read never skips the start rules (review
+   * s6d-1 finding 2). The read runs outside the settings lock; under the lock the plan is made again
+   * from the settings as they are then (finding 1):
+   * - another writer changed the address during the read: the start reads it again from the new
+   *   settings, once; a second change refuses the start with a settings conflict. Its address is
+   *   never overwritten or restored;
+   * - a new name is saved in the same lock (a URL change: the store writes a new session epoch, S3);
+   * - an unusable read builds the viewer without the external route, from the settings under the
+   *   lock, which keep the configured address;
+   * - a path that can't read the name keeps the saved address.
+   * Only a saved address that names a Tailscale host is derived.
    */
-  async function withTailscaleOrigin(settings: PluginSettings): Promise<{ settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
-    if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
-    const read: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
-    if (read.kind === "unusable") return { settings, served: { ...settings, externalUrl: "" }, read };
-    if (read.kind !== "name" || externalOrigin(settings.externalUrl) === read.origin) return { settings, served: settings, read };
-    const saved = await settingsStore.save(() => ({ externalUrl: read.origin }), { legacyHttpsHold });
-    logSystemEvent("settings_changed", { fields: ["externalUrl"] });
-    return { settings: saved, served: saved, read };
+  async function planStart(loaded: PluginSettings): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
+    let settings = loaded;
+    for (let attempt = 0; ; attempt += 1) {
+      const block = startBlockFor(settings, legacyHttpsHold);
+      if (block) return { block, settings };
+      if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
+      const read: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
+      const readFor = settings.externalUrl;
+      let observed: PluginSettings | null = null;
+      let derived = false;
+      const current: PluginSettings = await settingsStore.save((now) => {
+        observed = now;
+        if (now.externalUrl !== readFor || read.kind !== "name" || externalOrigin(now.externalUrl) === read.origin) return null;
+        derived = true;
+        return { externalUrl: read.origin };
+      }, { legacyHttpsHold });
+      if (!observed || (observed as PluginSettings).externalUrl !== readFor) {
+        if (attempt >= 1) throw new SettingsConflictError("Settings changed while the server was starting. Start the server again.");
+        settings = current;
+        continue;
+      }
+      if (derived) logSystemEvent("settings_changed", { fields: ["externalUrl"] });
+      // Fields another writer saved during the read are checked like any start.
+      const after = startBlockFor(current, legacyHttpsHold);
+      if (after) return { block: after, settings: current };
+      return { settings: current, served: read.kind === "unusable" ? { ...current, externalUrl: "" } : current, read };
+    }
   }
 
   async function startNow() {
@@ -1073,20 +1108,21 @@ function createServerManager({
     if (viewer?.status().state === "running") return snapshot(loaded);
     // A viewer that failed to start was built from older settings; it is never started again.
     await discardViewer();
-    let settings = loaded;
-    let served = loaded;
-    let nameRead: TailscaleNameRead | null = null;
+    // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
+    // read, before anything is created, and the viewer is built from those same settings.
+    let plan: Awaited<ReturnType<typeof planStart>>;
     try {
-      ({ settings, served, read: nameRead } = await withTailscaleOrigin(loaded));
+      plan = await planStart(loaded);
     } catch (error) {
       blocked = null;
       stateOverride = "error";
       lastError = errorMessage(error);
       logSystemEvent("server_start_failed", { path: lastError });
-      return snapshot(loaded);
+      return snapshot();
     }
-    // Every start (manual, Auto start, a settings save, restart) is checked on the settings just
-    // read, before anything is created, and the viewer is built from those same settings.
+    if ("block" in plan) return refuse(plan.block, plan.settings);
+    const { settings, served, read: nameRead } = plan;
+    // The viewer without its external route listens as the saved settings allow (checked above).
     const block = startBlockFor(served, legacyHttpsHold);
     if (block) return refuse(block, settings);
     // A first start creates the session epoch (design §4.4). Reading it is S3's; a failure here
@@ -1271,14 +1307,22 @@ function createServerManager({
     // The task holds this queue for at most a probe (1 s), the lock wait (2 s) and one LocalAPI
     // request (5 s), and the lock for one file read and that request.
     whileSettled<T>(task: (
-      current: () => Promise<{ port: number; listeningPort: number | null; externalUrl: string }>,
+      current: () => Promise<{ port: number; listeningPort: number | null; externalUrl: string; withoutRoute: boolean }>,
       locked: <R>(inner: (saved: { port: number; externalUrl: string }) => Promise<R>) => Promise<R>,
     ) => Promise<T>) {
       return serialized(() => task(
         async () => {
           const settings = await settingsStore.load();
           const status = viewer?.status();
-          return { port: settings.port, listeningPort: status?.state === "running" ? status.port : null, externalUrl: settings.externalUrl };
+          const running = status?.state === "running";
+          const served = running && viewer ? builtFrom.get(viewer) : undefined;
+          return {
+            port: settings.port,
+            listeningPort: running ? status!.port : null,
+            externalUrl: settings.externalUrl,
+            // Running without the saved address as its route: nothing may forward to it until a restart.
+            withoutRoute: running && externalUrlIsSet(settings.externalUrl) && (!served || activeOriginOf(served) !== externalOrigin(settings.externalUrl)),
+          };
         },
         (inner) => {
           const saved = (settings: PluginSettings) => inner({ port: settings.port, externalUrl: settings.externalUrl });

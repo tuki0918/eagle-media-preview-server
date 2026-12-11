@@ -1329,10 +1329,12 @@ test("S6d 3: started without the Tailscale address: Server Status and the tab sa
   }
 });
 
-test("S6d 3: the HTTPS address field stays where the name can't be read (App Store, more than one account, no service) and for a manual address that isn't a Tailscale name", async () => {
+test("S6d 3: the HTTPS address field stays where the name can't be read (App Store, more than one account, an unlisted daemon, no service) and for a manual address that isn't a Tailscale name", async () => {
   const cases: Array<[string, Json | null, Json]> = [
     ["App Store", { available: false, reason: "app_store", commands: copyCommands(443, 41532) }, stoppedTailscale()],
-    ["more than one account", { available: false, reason: "multiple_accounts", commands: copyCommands(443, 41532), verified: true }, stoppedTailscale()],
+    ["more than one account", { available: false, reason: "multiple_accounts", commands: copyCommands(443, 41532), verified: false }, stoppedTailscale()],
+    // Review s6d-1 finding 3: an unlisted daemon (the version header) is the copy path.
+    ["unlisted daemon", { available: false, reason: "not_allowlisted", commands: copyCommands(443, 41532), verified: false }, stoppedTailscale()],
     ["no service", null, stoppedTailscale()],
     ["reverse proxy", view("off", { targetPort: null }), stoppedTailscale({ externalUrl: "https://viewer.home.example" })],
   ];
@@ -1347,3 +1349,129 @@ test("S6d 3: the HTTPS address field stays where the name can't be read (App Sto
     }
   }
 }, 20000);
+
+// ---- S6d fix round 1 (code-review-s6d-1.md) ----
+
+test("S6d fix 1 (finding 4): turning Tailscale on reads the name again and saves the name read now; with HTTPS Certificates off nothing is saved and the tab says why", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [] }));
+  const p = await panel({ status: stoppedLocal(), forwarding });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
+    // The Mac's name changes after the status read.
+    const renamed = "studio-mac-2.tail1234.ts.net";
+    forwarding.current = { ...view("off", { targetPort: null, addressSet: false, offers: [] }), identity: { profileId: "p", nodeId: "n", dnsName: renamed }, httpsReady: false };
+    p.toggle("Tailscale").click();
+    await waitFor(() => Boolean(p.doc.querySelector('[data-testid="httpsOff"]')));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(p.calls.filter(([call]) => call === "save").length, 0, "no certificate for the name: nothing is saved");
+    forwarding.current = { ...forwarding.current, httpsReady: true };
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.calls.some(([call]) => call === "save"));
+    assert.equal((p.calls.find(([call]) => call === "save")![1] as Json).externalUrl, `https://${renamed}`);
+  } finally {
+    p.close();
+  }
+});
+
+test("S6d fix 1 (finding 4): B2's switch also saves the name read now", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false }));
+  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: false, notice: "removal_warning" } }, forwarding });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
+    forwarding.current = { ...view("off", { targetPort: null, addressSet: false }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net" } };
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.calls.some(([call]) => call === "resolve"));
+    assert.equal((p.calls.find(([call]) => call === "resolve")![1] as Json).externalUrl, "https://studio-mac-2.tail1234.ts.net");
+  } finally {
+    p.close();
+  }
+});
+
+test("S6d fix 1 (finding 5): running without the Tailscale route (active origin empty): the local QR isn't muted, no forwarding caption, no Check, no Turn on", async () => {
+  const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [] }));
+  const p = await panel({ status: { ...stoppedTailscale(), state: "running", url: "http://localhost:41532", activeOrigin: "", tailscaleName: { kind: "unusable", reason: "not_connected" } }, forwarding });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(p.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted"), null);
+    assert.equal(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Opens only on this computer.");
+    assert.equal(p.button("Check connection"), undefined);
+    assert.equal(p.button("Turn on forwarding"), undefined);
+    assert.match(statusLineText(p) || "", /then restart the server\./);
+  } finally {
+    p.close();
+  }
+});
+
+test("S6d fix 1 (finding 6): running with Funnel, Services or Serve settings the plugin can't read: one warning line in Server Status, no button; a Terminal forwarding stays quiet while running", async () => {
+  const running = { ...stoppedTailscale(), state: "running" };
+  const cases: Array<[string, string, RegExp | null]> = [
+    ["funnel", "funnel", /^Port 443 has Funnel settings in Tailscale\. Use the commands in Settings, Tailscale\.$/],
+    ["services", "services", /^Tailscale Services are set up on this Mac\. Use the commands in Settings, Tailscale\.$/],
+    ["unreadable", "unknown_keys", /^The plugin couldn't confirm Tailscale's settings\. Use the commands in Settings, Tailscale\.$/],
+    ["Terminal", "foreground", null],
+  ];
+  for (const [name, code, expected] of cases) {
+    const p = await panel({ status: running, forwarding: fakeForwarding(view(code, { targetPort: null })) });
+    try {
+      await waitFor(() => Boolean(p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const line = statusSection(p).querySelector('[data-testid="statusForwarding"]')?.textContent ?? null;
+      if (expected) assert.match(line ?? "", expected, name);
+      else assert.equal(line, null, name);
+      assert.equal(statusSection(p).querySelectorAll('[data-testid="statusForwarding"] button').length, 0, name);
+    } finally {
+      p.close();
+    }
+  }
+}, 30000);
+
+test("S6d fix 1 (review coverage): an address drafted before access is verified: the save still asks D15 and Turn off at the old address acts before the save", async () => {
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const order: string[] = [];
+  const forwarding = fakeForwarding(view("on", { offers: [turnOff] }), { act: async () => { order.push("act"); return { kind: "done", view: view("off", { targetPort: null }) }; } });
+  // Reads wait: until one answers, the panel can't tell the path and shows the field.
+  let release!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  const read = forwarding.read;
+  forwarding.read = async (override?: Json) => {
+    await gate;
+    return read(override);
+  };
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn off forwarding"] });
+  try {
+    await waitFor(() => Boolean(p.doc.querySelector('[aria-label="HTTPS address"]')));
+    setInput(p, '[aria-label="HTTPS address"]', "https://studio-mac.tail1234.ts.net:8443");
+    release();
+    await waitFor(() => p.text().includes("Forwarding: on"));
+    const save = p.manager.saveSettings;
+    p.manager.saveSettings = async (payload: Json) => { order.push("save"); return save(payload); };
+    submitForm(p);
+    await waitFor(() => order.length === 2);
+    assert.equal(p.dialogs[0].message, "Turn off Tailscale forwarding at the old address?");
+    assert.deepEqual(order, ["act", "save"]);
+    assert.deepEqual(forwarding.acts, [turnOff]);
+  } finally {
+    p.close();
+  }
+});
+
+test("S6d fix 1 (review coverage): on the copy path a status toggle saves only itself; the address and port drafts are neither saved nor lost", async () => {
+  const forwarding = fakeForwarding({ available: false, reason: "app_store", commands: copyCommands(443, 41532), verified: false });
+  const p = await panel({ status: stoppedTailscale({ autoStart: false }), forwarding });
+  try {
+    await waitFor(() => Boolean(p.doc.querySelector('[aria-label="HTTPS address"]')));
+    setInput(p, '[aria-label="Port"]', "41600");
+    setInput(p, '[aria-label="HTTPS address"]', "https://studio-mac.tail1234.ts.net:8443");
+    p.toggle("Auto start").click();
+    await waitFor(() => p.calls.some(([call]) => call === "save"));
+    const saves = p.calls.filter(([call]) => call === "save").map(([, payload]) => payload as Json);
+    assert.equal(saves.length, 1);
+    assert.deepEqual([saves[0].autoStart, Number(saves[0].port), saves[0].externalUrl], [true, 41532, ORIGIN]);
+    assert.equal(p.dialogs.length, 0);
+    await waitFor(() => p.doc.querySelector<HTMLInputElement>('[aria-label="Port"]')?.value === "41600");
+    assert.equal(p.doc.querySelector<HTMLInputElement>('[aria-label="HTTPS address"]')?.value, "https://studio-mac.tail1234.ts.net:8443");
+  } finally {
+    p.close();
+  }
+});

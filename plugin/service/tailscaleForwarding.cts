@@ -22,12 +22,31 @@ import type { TLSSocket, ConnectionOptions } from "tls";
 /** Why the line can't read Tailscale and the panel shows the copy commands (§8.0 "Scope"). */
 type CopyReason = AccessRefusal | "multiple_accounts" | "not_connected" | "account_changed";
 
+/**
+ * Reasons that put this Mac on the copy path (the HTTPS address field, review s6d-1 finding 3): the
+ * plugin can't use LocalAPI here by design, so they last. Anything else, `unconfirmed` (signature,
+ * credential, refused credential, an unexpected answer, no answer), `not_connected` and
+ * `account_changed`, is a failed read on the verified path: a start goes without the external route
+ * and the reason is shown.
+ */
+const COPY_PATH_REASONS: ReadonlySet<CopyReason> = new Set(["not_macos", "not_installed", "app_store", "not_allowlisted", "not_admin", "multiple_accounts"]);
+
+function onCopyPath(reason: CopyReason) {
+  return COPY_PATH_REASONS.has(reason);
+}
+
 /** The server as the forwarding line needs it: its configured port, whether it listens, the address. */
 interface ServerState {
   port: number;
   /** The port the plugin's own viewer listens on now, or null when it isn't running. */
   listeningPort: number | null;
   externalUrl: string;
+  /**
+   * The viewer runs without the saved address as its route (it started while Tailscale's name
+   * couldn't be used, review s6d-1 finding 5): nothing creates or moves a mapping to it, and Check
+   * isn't offered, until a restart. Turning a mapping off is still offered.
+   */
+  withoutRoute?: boolean;
 }
 
 /** The saved settings the switch depends on. */
@@ -207,6 +226,16 @@ function copyCommands(servePort: number | null, port: number | null): CopyComman
     handMadeOff: servePort !== null ? `tailscale serve --bg --https=${servePort} --set-path=/ off` : null,
     appStoreCli: APP_STORE_CLI,
   };
+}
+
+/** The origin of a saved address, "" when there is none or it can't be read. */
+function originOfAddress(externalUrl: string): string {
+  if (!externalUrlIsSet(externalUrl)) return "";
+  try {
+    return normalizeExternalUrl(externalUrl).origin as string;
+  } catch {
+    return "";
+  }
 }
 
 /** P of the saved address: 443 without an address or a port, null when it can't be read. */
@@ -395,31 +424,32 @@ type NameRead =
 
 /**
  * Reads this Mac's DNS name with the plugin's verified access: `profiles/`, `profiles/current` and
- * `status`, GETs only. A name is used only when it is the one account, Running, and in
- * CertDomains; the origin is then https://<name> on 443. Paths that can't read it (access refused,
- * more than one account) answer "copy": the saved address is used as it is.
+ * `status`, twice, GETs only. A name is used only when it is the one account, Running, and in
+ * CertDomains in both reads, with the same account, device and name: a switch during the read is
+ * `account_changed` (review s6d-1 finding 4). The origin is then https://<name> on 443. Only a
+ * copy-path reason (COPY_PATH_REASONS: App Store, an unlisted app or daemon, Windows, not an admin,
+ * more than one account) answers "copy", where the saved address is used as it is; every other
+ * failure is "unusable" (finding 3).
  */
 function createTailscaleNameReader({ access = {}, openAccess, platform = process.platform }: { access?: AccessOptions; openAccess?: () => Promise<LocalApi>; platform?: string } = {}) {
   const open = openAccess ?? (() => openLocalApi({ platform, ...access }));
+  const refused = (reason: CopyReason): NameRead => onCopyPath(reason) ? { kind: "copy", reason }
+    : { kind: "unusable", reason: reason === "not_connected" || reason === "account_changed" ? reason : "unconfirmed" };
   return async function readName(): Promise<NameRead> {
     if (platform !== "darwin") return { kind: "copy", reason: "not_macos" };
-    let api: LocalApi;
     try {
-      api = await open();
+      const api = await open();
+      const first = await readIdentity(api);
+      if ("reason" in first) return refused(first.display ?? first.reason);
+      const second = await readIdentity(api);
+      // The first read was one account: anything else now is a change during the read.
+      if ("reason" in second) return refused(second.reason === "multiple_accounts" && !second.display ? "account_changed" : second.display ?? second.reason);
+      if (!sameIdentity(first, second)) return { kind: "unusable", reason: "account_changed" };
+      if (!first.httpsReady || !second.httpsReady) return { kind: "unusable", reason: "https_off" };
+      return { kind: "name", dnsName: second.dnsName, origin: originOf(second.dnsName, 443) };
     } catch (error) {
-      return { kind: "copy", reason: error instanceof TailscaleAccessError ? (error as InstanceType<typeof TailscaleAccessError>).reason : "unconfirmed" };
-    }
-    try {
-      const identity = await readIdentity(api);
-      if ("reason" in identity) {
-        const shown = identity.display ?? identity.reason;
-        if (shown === "multiple_accounts") return { kind: "copy", reason: "multiple_accounts" };
-        return { kind: "unusable", reason: shown === "not_connected" || shown === "account_changed" ? shown : "unconfirmed" };
-      }
-      if (!identity.httpsReady) return { kind: "unusable", reason: "https_off" };
-      return { kind: "name", dnsName: identity.dnsName, origin: originOf(identity.dnsName, 443) };
-    } catch {
-      return { kind: "unusable", reason: "unconfirmed" };
+      // An access refusal before or during a request (an unlisted daemon answers with its header).
+      return refused(error instanceof TailscaleAccessError ? (error as InstanceType<typeof TailscaleAccessError>).reason : "unconfirmed");
     }
   };
 }
@@ -518,12 +548,16 @@ function createTailscaleForwarding({
   }
 
   async function viewFrom(read: ConsistentRead, server: ServerState, build: AllowedBuild | null, override?: { externalUrl?: string }): Promise<View> {
-    if (!read.ok) return { available: false, reason: read.display ?? read.reason, commands: commandsFor(server), verified: true };
+    if (!read.ok) {
+      const reason = read.display ?? read.reason;
+      return { available: false, reason, commands: commandsFor(server), verified: !onCopyPath(reason) };
+    }
     const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
     const permitted = permissions(address, scope);
     // Nothing that creates a mapping is offered until HTTPS Certificates are on (§6 step 4').
-    const allowed = { ...permitted, canCreate: permitted.canCreate && read.identity.httpsReady };
+    // Nor while the running viewer doesn't answer on the address (finding 5).
+    const allowed = { ...permitted, canCreate: permitted.canCreate && read.identity.httpsReady && !server.withoutRoute };
     const forwarding = await lineFor(read, address.servePort, server, allowed, scope);
     const alsoForwarded: Extract<View, { available: true }>["alsoForwarded"] = [];
     if (read.parsed.ok) {
@@ -563,7 +597,7 @@ function createTailscaleForwarding({
   }
 
   async function unavailable(reason: CopyReason, server?: ServerState | null): Promise<View> {
-    return { available: false, reason, commands: commandsFor(server === undefined ? await currentServer() : server) };
+    return { available: false, reason, commands: commandsFor(server === undefined ? await currentServer() : server), verified: !onCopyPath(reason) };
   }
 
   function refusalReason(error: unknown): CopyReason {
@@ -583,7 +617,7 @@ function createTailscaleForwarding({
       const read = await consistentRead(api);
       return await viewFrom(read, await serverState(), api.build, override);
     } catch (error) {
-      return { available: false, reason: refusalReason(error), commands: commandsFor(await currentServer()), verified: true };
+      return await unavailable(refusalReason(error));
     }
   }
 
@@ -650,7 +684,7 @@ function createTailscaleForwarding({
           && now.state === bound.state
           && now.targetPort === bound.targetPort
           // Turn on and Move: to this server's port at the configured address, both as confirmed.
-          && (!creates || (server.port === bound.viewerPort && configured.addressSet && configured.addressMatches && configured.servePort === bound.servePort));
+          && (!creates || (server.port === bound.viewerPort && configured.addressSet && configured.addressMatches && configured.servePort === bound.servePort && !server.withoutRoute));
         if (!matches) return { stage: "preflight", result: "stale", server };
         // §6 step 4': no certificate for this Mac's name, nothing is written.
         if (creates && !fresh.identity.httpsReady) return { stage: "preflight", result: "refused", reason: "https_off", server };
@@ -785,7 +819,7 @@ function createTailscaleForwarding({
 }
 
 interface ManagerForForwarding {
-  status(): Promise<{ state: string; port: number; settings: { port: number; externalUrl: string } }>;
+  status(): Promise<{ state: string; port: number; settings: { port: number; externalUrl: string }; activeOrigin?: string | null }>;
   whileSettled<T>(task: (current: () => Promise<ServerState>, locked: Locked) => Promise<T>): Promise<T>;
   beginConnectionCheck(target: { origin: string; port: number }): CheckHandle | null;
 }
@@ -795,7 +829,10 @@ function forwardingServerFromManager(manager: ManagerForForwarding) {
   return {
     serverState: async (): Promise<ServerState> => {
       const status = await manager.status();
-      return { port: status.settings.port, listeningPort: status.state === "running" ? status.port : null, externalUrl: status.settings.externalUrl };
+      const running = status.state === "running";
+      // A manager without activeOrigin (older) serves the saved address.
+      const withoutRoute = running && Boolean(status.settings.externalUrl) && typeof status.activeOrigin === "string" && status.activeOrigin !== originOfAddress(status.settings.externalUrl);
+      return { port: status.settings.port, listeningPort: running ? status.port : null, externalUrl: status.settings.externalUrl, withoutRoute };
     },
     settled: ((task) => manager.whileSettled(task)) as Settled,
     beginCheck: (target: { origin: string; port: number }) => manager.beginConnectionCheck(target),

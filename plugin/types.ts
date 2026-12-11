@@ -94,6 +94,8 @@ export interface PluginStatus {
   settingsRevision?: string;
   /** S6d: the running server started without its Tailscale address, and why; null otherwise. */
   tailscaleName?: { kind: string; reason?: string } | null;
+  /** The external origin the running viewer serves ("" for none), null while none runs (S6d fix 1). */
+  activeOrigin?: string | null;
   state?: ServerState | string;
   url?: string;
 }

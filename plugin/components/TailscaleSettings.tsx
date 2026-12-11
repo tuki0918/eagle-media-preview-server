@@ -33,19 +33,23 @@ export function shownAlsoForwarded(view: View | null, { port, tailscaleOn, copyP
 const MUST_ACT = new Set(["on_stopped", "on_listener", "other_port"]);
 // Settings the plugin can't turn off or confirm off: a warning once the server is stopped.
 const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foreground", "other_settings"]);
+// Of those, the known conflicts with this server's address: a warning while it runs too (review s6d-1
+// finding 6). A Terminal forwarding or other settings may be what serves it while it runs.
+const CONFLICTS = new Set(["funnel", "services", "unknown_keys"]);
 
 /**
  * Server Status's one warning line (S6d 1), or null in every normal state. It is shown only when the
  * user must act: forwarding on while the server is stopped, another app on the forwarded port, a
- * forwarding to another port, settings the plugin can't confirm off (also the copy path's warning
- * while stopped), an Also forwarded mapping. Its buttons are in Settings, Tailscale, and it says so.
+ * forwarding to another port, Funnel, Services or Serve settings the plugin can't read, other
+ * settings the plugin can't confirm off while stopped (also the copy path's warning while stopped),
+ * an Also forwarded mapping. Its buttons are in Settings, Tailscale, and it says so.
  */
 export function statusForwardingLine(view: View | null, { port, endpointOrigin, tailscaleOn, copyPath, running }: { port: number; endpointOrigin: string | null; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: LineText["style"] } | null {
   const where = (text: string) => /Settings, Tailscale/.test(text) ? text : `${text} See Settings, Tailscale.`;
   if (copyPath) return tailscaleOn && !running ? { text: forwardingLine(null, port).text, style: "warning" } : null;
   const code = view?.available ? view.forwarding.code : null;
   const shown = shownForwardingLine(view, { port, endpointOrigin, tailscaleOn, copyPath });
-  const main = shown && code && (MUST_ACT.has(code) || (!running && NOT_CONFIRMED_OFF.has(code))) ? shown : null;
+  const main = shown && code && (MUST_ACT.has(code) || CONFLICTS.has(code) || (!running && NOT_CONFIRMED_OFF.has(code))) ? shown : null;
   const also = shownAlsoForwarded(view, { port, tailscaleOn, copyPath });
   if (!main && !also.length) return null;
   const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
@@ -128,7 +132,7 @@ export function TailscaleTab({ view, port, servePort, endpointOrigin, busy, copy
       </div>
       {problem ? <span className={`${sectionClassName} text-[11.5px] text-[#8a5a00]`} role="status" data-testid="tailscaleProblem">{problem}</span> : null}
       {fieldInBlock ? null : field}
-      {tailscaleOn && view?.available && !view.httpsReady ? (
+      {view?.available && !view.httpsReady ? (
         <div className={`${sectionClassName} flex flex-wrap items-center`} data-testid="httpsOff">
           <span className="text-[11.5px] text-[#8a5a00]">{HTTPS_OFF_LINE}</span>
           <button className={`${buttonClassName} justify-self-start`} type="button" onClick={() => onOpenLink(ADMIN_DNS_URL)}>Open admin console</button>

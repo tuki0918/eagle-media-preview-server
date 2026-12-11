@@ -12,7 +12,7 @@ import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, profile, startFakeL
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
 const { createServerManager, createSettingsStore, hashPassword } = require(`${GENERATED}/runtime.cjs`);
-const { createTailscaleNameReader } = require(`${GENERATED}/tailscaleForwarding.cjs`);
+const { createTailscaleForwarding, createTailscaleNameReader, forwardingServerFromManager } = require(`${GENERATED}/tailscaleForwarding.cjs`);
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -24,11 +24,9 @@ async function fakeTailscale(profiles = [profile("a", {})], allowlist: unknown[]
   cleanups.push(() => api.close());
   const tree = await makeStateTree(api.port);
   cleanups.push(() => tree.cleanup());
-  const readName = createTailscaleNameReader({
-    platform: "darwin",
-    access: { stateDir: tree.dir, allowlist, runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid },
-  });
-  return { api, readName };
+  const access = { stateDir: tree.dir, allowlist, runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid };
+  const readName = createTailscaleNameReader({ platform: "darwin", access });
+  return { api, tree, access, readName };
 }
 
 async function manager(readName: (() => Promise<unknown>) | undefined, settings: Record<string, unknown> = {}) {
@@ -55,13 +53,13 @@ async function manager(readName: (() => Promise<unknown>) | undefined, settings:
   cleanups.push(() => created.stop());
   const saved = async () => JSON.parse(await readFile(filePath, "utf8"));
   const epoch = () => readFile(`${filePath}.epoch`, "utf8").catch(() => null);
-  return { manager: created, port, saved, epoch, filePath };
+  return { manager: created, port, saved, epoch, filePath, writer: createSettingsStore({ filePath }) };
 }
 
-test("S6d 3: the name reader answers from three GETs only: a name in CertDomains, not connected, certificates off, more than one account, an unlisted app", async () => {
+test("S6d 3: the name reader answers from GETs only (the identity read twice): a name in CertDomains, not connected, certificates off, more than one account, an unlisted app", async () => {
   const ok = await fakeTailscale();
   assert.deepEqual(await ok.readName(), { kind: "name", dnsName: DNS, origin: `https://${DNS}` });
-  assert.deepEqual(ok.api.requests.map((request: { method: string }) => request.method), ["GET", "GET", "GET"]);
+  assert.deepEqual(ok.api.requests.map((request: { method: string }) => request.method), ["GET", "GET", "GET", "GET", "GET", "GET"]);
   ok.api.status.BackendState = "Stopped";
   assert.deepEqual(await ok.readName(), { kind: "unusable", reason: "not_connected" });
   ok.api.status.BackendState = "Running";
@@ -140,4 +138,182 @@ test("S6d 3: a read that throws starts without the route; paths that can't read 
   assert.equal(reads, 0, "a manual address for another name isn't derived");
   const standalone = await manager(undefined, { externalUrl: `https://${DNS}:8443` });
   assert.equal((await standalone.manager.start()).url, `https://${DNS}:8443`);
+});
+
+/** A reader that waits for `release` before it answers, so another writer can save meanwhile. */
+function pausedReader(answer: () => unknown) {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
+  const reading = new Promise<void>((resolveEntered) => { entered = resolveEntered; });
+  let reads = 0;
+  const readName = async () => {
+    reads += 1;
+    if (reads === 1) {
+      entered();
+      await gate;
+    }
+    return answer();
+  };
+  return { readName, release, reading, reads: () => reads };
+}
+
+const OTHER = "studio-mac-2.tail1234.ts.net";
+
+test("S6d fix 1 (finding 1): another writer saves a manual address during the name read: it is kept, never overwritten, and the start uses it", async () => {
+  const paused = pausedReader(() => ({ kind: "name", dnsName: OTHER, origin: `https://${OTHER}` }));
+  const m = await manager(paused.readName);
+  await m.manager.stop();
+  const starting = m.manager.start();
+  await paused.reading;
+  await m.writer.save({ externalUrl: "https://viewer.home.example" });
+  const epochAfterWriter = await m.epoch();
+  paused.release();
+  const started = await starting;
+  assert.equal(started.state, "running");
+  assert.equal(started.url, "https://viewer.home.example");
+  assert.equal((await m.saved()).externalUrl, "https://viewer.home.example", "the other writer's address is kept");
+  assert.equal(await m.epoch(), epochAfterWriter, "no second URL change");
+  assert.equal(paused.reads(), 1, "a manual address for another name isn't read for");
+});
+
+test("S6d fix 1 (finding 1): an address cleared during the read stays cleared; a host changed during the read is checked like any start; two changes refuse the start", async () => {
+  const cleared = pausedReader(() => ({ kind: "unusable", reason: "not_connected" }));
+  const a = await manager(cleared.readName);
+  await a.manager.stop();
+  const startingA = a.manager.start();
+  await cleared.reading;
+  await a.writer.save({ externalUrl: "" });
+  cleared.release();
+  const startedA = await startingA;
+  assert.equal(startedA.state, "running");
+  assert.equal(startedA.url, `http://localhost:${a.port}`);
+  assert.equal(startedA.tailscaleName, null, "not a Tailscale start any more");
+  assert.equal((await a.saved()).externalUrl, "", "never restored");
+
+  const host = pausedReader(() => ({ kind: "unusable", reason: "not_connected" }));
+  const b = await manager(host.readName);
+  await b.manager.stop();
+  const startingB = b.manager.start();
+  await host.reading;
+  await b.writer.save({ host: "0.0.0.0" });
+  host.release();
+  const startedB = await startingB;
+  assert.equal(startedB.state, "blocked");
+  assert.equal(startedB.startBlock?.code, "remote_and_lan", "a failed read never skips the start rules");
+
+  let reads = 0;
+  let writer: { save(input: unknown): Promise<unknown> } | null = null;
+  const twice = await manager(async () => {
+    reads += 1;
+    await writer!.save({ externalUrl: `https://${reads === 1 ? OTHER : DNS}:${8000 + reads}` });
+    return { kind: "name", dnsName: DNS, origin: `https://${DNS}` };
+  });
+  writer = twice.writer;
+  await twice.manager.stop();
+  const startedC = await twice.manager.start();
+  assert.equal(startedC.state, "error");
+  assert.match(startedC.lastError, /Settings changed while the server was starting/);
+  assert.equal((await twice.saved()).externalUrl, `https://${DNS}:8002`, "the other writer's last address is kept");
+});
+
+test("S6d fix 1 (finding 2): a failed name read never starts settings the start rules refuse; the valid local and LAN starts", async () => {
+  let reads = 0;
+  const notConnected = async () => { reads += 1; return { kind: "unusable", reason: "not_connected" }; };
+  const lan = await manager(notConnected, { host: "0.0.0.0" });
+  const refused = await lan.manager.start();
+  assert.equal(refused.state, "blocked");
+  assert.equal(refused.startBlock?.code, "remote_and_lan");
+  const open = await manager(notConnected, { authEnabled: false, authUsers: [] });
+  assert.equal((await open.manager.start()).startBlock?.code, "remote_requires_password");
+  assert.equal(reads, 0, "the saved intent is checked before Tailscale is read");
+  // Valid: Tailscale mode on 127.0.0.1 starts on 127.0.0.1 only, without the route.
+  const local = await manager(notConnected);
+  const started = await local.manager.start();
+  assert.equal(started.state, "running");
+  assert.equal(started.host, "127.0.0.1");
+  assert.equal(started.url, `http://localhost:${local.port}`);
+  assert.equal(started.activeOrigin, "");
+  // Valid: Public Network without Tailscale is not read for and listens on every address.
+  const network = await manager(notConnected, { host: "0.0.0.0", externalUrl: "" });
+  const lanStarted = await network.manager.start();
+  assert.equal(lanStarted.state, "running");
+  assert.equal(lanStarted.host, "0.0.0.0");
+  assert.equal(lanStarted.activeOrigin, "");
+  assert.equal(reads, 1);
+});
+
+test("S6d fix 1 (finding 3): an unlisted daemon is the copy path in the start and the panel read; a missing credential at start is a failed read, not the copy path", async () => {
+  const unlisted = await fakeTailscale();
+  unlisted.api.version = "1.200.0-tdifferent-gfffffffff";
+  assert.deepEqual(await unlisted.readName(), { kind: "copy", reason: "not_allowlisted" });
+  const view = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: unlisted.access }).read();
+  assert.equal(view.available, false);
+  assert.equal(view.reason, "not_allowlisted");
+  assert.equal(view.verified, false, "the panel shows the HTTPS address field");
+  const m = await manager(unlisted.readName, { externalUrl: `https://${DNS}:8443` });
+  assert.equal((await m.manager.start()).url, `https://${DNS}:8443`, "the copy path keeps the saved address");
+
+  const missing = await fakeTailscale();
+  await rm(missing.tree.dir, { recursive: true, force: true });
+  assert.deepEqual(await missing.readName(), { kind: "unusable", reason: "unconfirmed" });
+  const missingView = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: missing.access }).read();
+  assert.equal(missingView.reason, "unconfirmed");
+  assert.equal(missingView.verified, true, "the verified path: no field, a reason with the next step");
+  const started = await (await manager(missing.readName)).manager.start();
+  assert.equal(started.state, "running");
+  assert.deepEqual(started.tailscaleName, { kind: "unusable", reason: "unconfirmed" }, "the warning line");
+  assert.equal(started.activeOrigin, "");
+  const two = await fakeTailscale([profile("a", {}), profile("b", {})]);
+  const twoView = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: "" }), access: two.access }).read();
+  assert.equal(twoView.reason, "multiple_accounts");
+  assert.equal(twoView.verified, false);
+});
+
+test("S6d fix 1 (finding 4): an account switch during the start's read is account_changed, never the new account's name", async () => {
+  const added = await fakeTailscale();
+  added.api.profiles.push(profile("b", {}, { dnsName: OTHER, nodeId: "n-b" }));
+  added.api.listCurrentOnly = true;
+  added.api.before = (request, index) => {
+    // After profiles/ and profiles/current of the first read: account B, newly added, is current.
+    if (index === 2 && request.method === "GET") {
+      added.api.current = "b";
+      added.api.listCurrentOnly = false;
+    }
+  };
+  assert.deepEqual(await added.readName(), { kind: "unusable", reason: "account_changed" });
+  const replaced = await fakeTailscale();
+  replaced.api.profiles.push(profile("b", {}, { dnsName: OTHER, nodeId: "n-b" }));
+  replaced.api.listCurrentOnly = true;
+  replaced.api.before = (request, index) => {
+    if (index === 2 && request.method === "GET") replaced.api.current = "b";
+  };
+  assert.deepEqual(await replaced.readName(), { kind: "unusable", reason: "account_changed" });
+  assert.equal(added.api.posts().length + replaced.api.posts().length, 0);
+});
+
+test("S6d fix 1 (finding 5): started without the name, then Tailscale connects: no Turn on, Move or Check for the running viewer until a restart; Turn off is kept", async () => {
+  const t = await fakeTailscale();
+  t.api.status.BackendState = "Stopped";
+  const m = await manager(t.readName);
+  const started = await m.manager.start();
+  assert.equal(started.activeOrigin, "");
+  t.api.status.BackendState = "Running";
+  const forwarding = createTailscaleForwarding({ platform: "darwin", ...forwardingServerFromManager(m.manager), access: t.access, probe: async () => "refused" });
+  const view = await forwarding.read();
+  assert.equal(view.available, true);
+  assert.equal(view.forwarding.code, "off");
+  assert.deepEqual(view.forwarding.offers, [], "no Turn on for an address the viewer doesn't answer on");
+  assert.equal(view.check, null);
+  // An existing mapping to this server can still be turned off.
+  t.api.profile().config = { TCP: { "443": { HTTPS: true } }, Web: { [`${DNS}:443`]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${m.port}` } } } } };
+  const mapped = await forwarding.read();
+  assert.deepEqual(mapped.forwarding.offers.map((entry: { action: string }) => entry.action), ["turn_off"]);
+  await m.manager.stop();
+  const restarted = await m.manager.start();
+  assert.equal(restarted.activeOrigin, `https://${DNS}`);
+  t.api.profile().config = {};
+  const after = await forwarding.read();
+  assert.deepEqual(after.forwarding.offers.map((entry: { action: string }) => entry.action), ["turn_on"]);
+  assert.equal(t.api.posts().length, 0);
 });

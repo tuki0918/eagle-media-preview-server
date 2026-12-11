@@ -37,7 +37,7 @@ Read the linked pages for the full terms. They can change.
 
 ### The address
 
-When the plugin can read Tailscale (on macOS with the Tailscale app from Tailscale's website), there is no address to type. Each time the server starts, the plugin reads this Mac's name from Tailscale and uses `https://<name>`, such as `https://studio-mac.tail1234.ts.net`, on port 443. The Endpoint and the QR code show it while the server runs.
+When the plugin can read Tailscale (on macOS with the Tailscale app from Tailscale's website), there is no address to type. Turning on **Tailscale** in **Settings → Tailscale** reads this Mac's name and saves it; if the name can't be used then, nothing is saved and the tab says why. Each time the server starts, the plugin reads the name again and uses `https://<name>`, such as `https://studio-mac.tail1234.ts.net`, on port 443. The Endpoint and the QR code show it while the server runs.
 
 If the name can't be used when the server starts, the server starts without the Tailscale address: this Mac and, with **Public Network** on, other devices on your network still work. **Server Status** and **Settings → Tailscale** say why, with what to do:
 
@@ -45,9 +45,11 @@ If the name can't be used when the server starts, the server starts without the 
 - HTTPS Certificates are off: turn them on in the admin console, then restart the server.
 - The plugin couldn't read Tailscale: open Tailscale and check that it's running, then restart the server.
 
-The address is fixed while the server runs. If this Mac's name in Tailscale changes, the next start uses the new name, and every device signs in again, as after any address change.
+Until that restart, the server runs without the Tailscale address: the Endpoint and the QR code are this Mac's or your network's, and **Turn on forwarding** and **Check connection** aren't offered. **Turn off forwarding** still is.
 
-With the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or with more than one Tailscale account on this Mac, the plugin can't read the name, and **Settings → Tailscale** has an **HTTPS address** field instead (see "With the command" below). A saved address that isn't a Tailscale name, such as one for your own reverse proxy, also keeps its field.
+The address is fixed while the server runs. If another app or the command line saves a different address while the server is starting, the start uses that address and doesn't change it. If this Mac's name in Tailscale changes, the next start uses the new name, and every device signs in again, as after any address change.
+
+With the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, from a macOS account that isn't an administrator, or with more than one Tailscale account on this Mac, the plugin can't read the name, and **Settings → Tailscale** has an **HTTPS address** field instead (see "With the command" below). A saved address that isn't a Tailscale name, such as one for your own reverse proxy, also keeps its field.
 
 ### With the switch
 
@@ -55,11 +57,11 @@ On macOS, with the Tailscale app downloaded from Tailscale's website, **Turn on 
 
 Forwarding changes only when you click one of these buttons. Starting or stopping the server, saving settings, reading this Mac's name, and turning Tailscale mode on or off don't change it.
 
-**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, forwarding the plugin can't confirm is off, a forwarding left at another address, or Tailscale's name not usable. The buttons for it are in **Settings → Tailscale**.
+**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, Funnel, Services or Serve settings the plugin can't read, other forwarding the plugin can't confirm is off while the server is stopped, a forwarding left at another address, or Tailscale's name not usable. The buttons for it are in **Settings → Tailscale**.
 
 If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and **Turn on forwarding** isn't offered until they are on.
 
-The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, or when the plugin can't confirm Tailscale's settings. **Settings → Tailscale** then says why, and shows the command instead.
+The switch isn't offered with the App Store version of Tailscale, on Windows, with a Tailscale version the plugin hasn't been checked with, from a macOS account that isn't an administrator, or with more than one Tailscale account. **Settings → Tailscale** then says why, and shows the command instead. When the plugin can't read Tailscale for another reason, for example Tailscale isn't running, the tab says what to do, and the command isn't needed.
 
 ### With the command
 
@@ -105,7 +107,7 @@ Forwarding stays on when you stop the server or quit Eagle, until you turn it of
 
 ### How to turn forwarding off
 
-- In the panel: **Turn off forwarding** in **Server Status** or in **Settings → Tailscale**.
+- In the panel: **Turn off forwarding** in **Settings → Tailscale**. It is there whether the server runs or not, and with Tailscale mode off. While forwarding is on and the server is stopped, **Server Status** shows one line that points there.
 - Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
@@ -146,7 +148,7 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - If pages load but videos stall on one network only, try another network.
 - With the command: the Terminal window is still open.
 - The panel says "Something is listening on port <port>, and Tailscale is set to forward to it": turn forwarding off, or stop that app.
-- **Check connection** in **Server Status** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs with the command or with an address of another device, **Open in browser** is there instead.
+- **Check connection** in **Settings → Tailscale** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs, it is there once forwarding to this server is on. With the command, with an address of another device, or after a start without the Tailscale address, it isn't; click the Endpoint in **Server Status** to open the address in your browser instead (after a start without the address, restart the server first).
 
 ## 7. Moving from built-in HTTPS
 
@@ -154,7 +156,7 @@ Built-in HTTPS (your own certificate files) will be removed in the next version.
 
 **In this version**, the panel shows "Built-in HTTPS will be removed in the next version." with **Set up Tailscale** and **Close**:
 
-- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you enter or accept the Tailscale address there and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
+- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
 - **Close** hides the notice. Built-in HTTPS keeps working in this version.
 
 **In the next version**, a server that still uses built-in HTTPS doesn't start. The panel shows **Set up Tailscale**, **Use without encryption…** and **Close**:

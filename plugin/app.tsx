@@ -220,13 +220,16 @@ function App() {
   const savedExternalUrl = String(savedSettings.externalUrl || "").trim();
   const tailscaleOn = savedExternalUrl !== "";
   const switchAvailable = Boolean(forwardingRef.current && tailscaleView?.available);
-  // S6d 3: this Mac reads its name from Tailscale (the verified access opened, one account): no HTTPS
-  // address field, and a reason with the next step when the name can't be used.
-  const verifiedPath = Boolean(forwardingRef.current && tailscaleView && (tailscaleView.available || (tailscaleView.verified && tailscaleView.reason !== "multiple_accounts")));
+  // S6d 3: this Mac reads its name from Tailscale (the service says when it can't by design: the copy
+  // path): no HTTPS address field, and a reason with the next step when the name can't be used now.
+  const verifiedPath = Boolean(forwardingRef.current && tailscaleView && (tailscaleView.available || tailscaleView.verified));
   // A saved address for another name (a reverse proxy) keeps its field.
   const showAddress = !verifiedPath || (savedExternalUrl !== "" && !/^https:\/\/[^/:?#]+\.ts\.net(:\d+)?\/?$/i.test(savedExternalUrl));
   // S6d 3: the running viewer started without its Tailscale address; its Endpoint is local or LAN.
   const runningWithoutName = serverState === "running" && status.tailscaleName?.kind === "unusable" ? status.tailscaleName.reason || "unconfirmed" : null;
+  // The running viewer doesn't answer on the saved address (review s6d-1 finding 5): its Endpoint and
+  // QR are local or LAN, and nothing offers Check or forwarding to it until a restart.
+  const runningWithoutRoute = serverState === "running" && tailscaleOn && (Boolean(runningWithoutName) || status.activeOrigin === "");
   // Why Tailscale's name can't be used now, in Tailscale mode on the verified path.
   const nameProblem = !tailscaleOn || !verifiedPath || !tailscaleView ? null
     : !tailscaleView.available ? tailscaleView.reason
@@ -236,10 +239,10 @@ function App() {
   const windows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || "");
   const startBlock = serverState === "running" ? null : status.startBlock ?? null;
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
-  const route: Route = tailscaleOn && !runningWithoutName ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
+  const route: Route = tailscaleOn && !runningWithoutRoute ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
   // The service's classification describes the configured address only when that address names
   // this Mac; a manual address it doesn't classify keeps its QR, action and route line (Hammer S6b-2 5).
-  const verifiedView = tailscaleOn && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
+  const verifiedView = tailscaleOn && !runningWithoutRoute && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
   // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet (Jelly S6b 2).
   const forwardingMissing = serverState === "running" && Boolean(verifiedView && FORWARDING_MISSING_CODES.has(verifiedView.forwarding.code));
   const endpointBase = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
@@ -256,7 +259,7 @@ function App() {
   // answer is local (S6c 6; Hammer S6c 2). Running, it is offered for this Mac's verified address or
   // while Tailscale isn't connected; the copy path and a manual address naming another device keep
   // Open in browser: the plugin can't check them (§8.2; Hammer S6b-2 5).
-  const checkShown = tailscaleOn && (serverState !== "running" || Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected));
+  const checkShown = tailscaleOn && (serverState !== "running" || (!runningWithoutRoute && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected))));
   const tailscalePort = Number(savedSettings.port) || 41532;
   // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
   const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: !verifiedPath, running: serverState === "running" });
@@ -385,7 +388,8 @@ function App() {
   // display probe on the mapping's port (§7.1). So the status line follows a connect and a disconnect
   // (S6c 5; Hammer S6c 3), and no cached probe result can replace a fresher read (Hammer S6c-2 1).
   // Reads only. Also after an account refusal, which a sign-in or sign-out can clear.
-  const statusRefresh = Boolean(forwardingRef.current) && Boolean(tailscaleView && (tailscaleView.available || ["not_connected", "multiple_accounts", "account_changed"].includes(tailscaleView.reason)));
+  // A failed read on the verified path (S6d fix 1, finding 3) is refreshed too, so it clears.
+  const statusRefresh = Boolean(forwardingRef.current) && Boolean(tailscaleView && (tailscaleView.available || tailscaleView.verified || ["not_connected", "multiple_accounts", "account_changed"].includes(tailscaleView.reason)));
   useEffect(() => {
     if (!statusRefresh) return;
     const timer = window.setInterval(() => {
@@ -1100,6 +1104,16 @@ function App() {
     if (leaving.d3) await ask(dialogs.d3(leaving.servePort, windows ? "command window" : "Terminal window"));
   }
 
+  /**
+   * This Mac's address on 443 from a new read, for a save: the read the status line shows, made now,
+   * one account, the same account and device through the read, and its name in CertDomains (review
+   * s6d-1 finding 4). Null when it can't be used; the new view says why. GETs only.
+   */
+  async function freshTailscaleOrigin(): Promise<string | null> {
+    const fresh = await refreshTailscale();
+    return fresh?.available && fresh.httpsReady ? `https://${fresh.identity.dnsName}` : null;
+  }
+
   // The Tailscale switch sets the server's mode only; it never writes Tailscale settings (§7.1).
   async function changeTailscaleMode(checked: boolean) {
     if (busyCountRef.current > 0 || tailscaleBusyRef.current) return;
@@ -1115,17 +1129,19 @@ function App() {
       }
       if (publicNetwork && await ask(dialogs.d2("same_network")) !== "continue") return;
       const typed = String(settings.externalUrl || "").trim();
+      // S6d 3: on the verified path the address is this Mac's Tailscale name on 443, read again now
+      // (review s6d-1 finding 4) and at each start; while it can't be used, the tab says why and
+      // nothing is saved.
+      const fresh = verifiedPath ? await freshTailscaleOrigin() : null;
+      if (verifiedPath && !fresh) return;
       if (!typed && (httpsEnabled || status.legacyHttps?.held)) {
         // Built-in HTTPS is on: on the verified path the switch accepts this Mac's address, which
         // resolves it (S6d 3); elsewhere the address is entered in the Tailscale tab.
-        if (verifiedPath && view?.available) await useSuggestedAddress(`https://${view.identity.dnsName}`);
+        if (fresh) await useSuggestedAddress(fresh);
         else await setUpTailscaleFromBanner();
         return;
       }
-      // S6d 3: on the verified path the address is this Mac's Tailscale name on 443, read now and
-      // again at each start; while it can't be read, the tab says why and nothing is saved.
-      if (verifiedPath && !view?.available) return;
-      const address = verifiedPath && view?.available ? `https://${view.identity.dnsName}` : typed;
+      const address = fresh ?? typed;
       if (!address) {
         // The copy path before any address (§6 step 3): this server listens on this computer only,
         // and the command is shown under the row, then the address it prints goes in Connection.
