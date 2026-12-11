@@ -42,7 +42,6 @@ interface TailscaleForwarding {
   read(override?: { externalUrl?: string }): Promise<View>;
   act(offer: Offer): Promise<ActResult>;
   checkConnection(offer: CheckOffer): Promise<{ outcome: CheckOutcome; view: View }>;
-  refreshProbe(view: View): Promise<View>;
 }
 
 interface ForwardingModule {
@@ -365,30 +364,17 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [urlCopied]);
 
-  // The display probe every 10 s while the panel is open and the line points at a port (§7.1).
-  const probeTarget = tailscaleView?.available ? tailscaleView.forwarding.targetPort : null;
-  useEffect(() => {
-    if (probeTarget === null) return;
-    const timer = window.setInterval(() => {
-      const current = tailscaleViewRef.current;
-      const forwarding = forwardingRef.current;
-      if (document.visibilityState !== "visible" || !current || !forwarding || tailscaleBusyRef.current) return;
-      void forwarding.refreshProbe(current).then((next) => {
-        if (tailscaleViewRef.current === current) setTailscaleView(next);
-      }).catch(() => {});
-    }, TAILSCALE_PROBE_REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [probeTarget]);
-
-  // Connected or not connected: read Tailscale again every 10 s while the window is visible, so the
-  // status line follows a connect and a disconnect (S6c 5; Hammer S6c 3). Reads only.
-  const statusRefresh = Boolean(forwardingRef.current) && (Boolean(tailscaleView?.available) || notConnected);
+  // One refresh every 10 s while the window is visible: a full read of Tailscale, which also runs the
+  // display probe on the mapping's port (§7.1). So the status line follows a connect and a disconnect
+  // (S6c 5; Hammer S6c 3), and no cached probe result can replace a fresher read (Hammer S6c-2 1).
+  // Reads only. Also after an account refusal, which a sign-in or sign-out can clear.
+  const statusRefresh = Boolean(forwardingRef.current) && Boolean(tailscaleView && (tailscaleView.available || ["not_connected", "multiple_accounts", "account_changed"].includes(tailscaleView.reason)));
   useEffect(() => {
     if (!statusRefresh) return;
     const timer = window.setInterval(() => {
       const forwarding = forwardingRef.current;
       if (document.visibilityState !== "visible" || !forwarding || tailscaleBusyRef.current || busyCountRef.current > 0) return;
-      // A newer view (an action's result, a check) set meanwhile wins over this read.
+      // A newer view (an action's result, a check, a settings change) set meanwhile wins over this read.
       const before = tailscaleViewRef.current;
       void forwarding.read().then((next) => {
         if (tailscaleViewRef.current === before) setTailscaleView(next);

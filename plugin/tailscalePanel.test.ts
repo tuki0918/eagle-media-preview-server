@@ -1206,3 +1206,78 @@ test("Hammer S6c 5: messages point only to controls that are there: a Terminal f
     funnel.close();
   }
 });
+
+// ---- S6c code review round 2 (code-review-s6c-2.md) ----
+
+test("Hammer S6c-2 1: with a mapping, one 10 s refresh reads Tailscale and the listener together; a cached probe never hides a disconnect; a later action wins over a slow read", async () => {
+  const turnOff = offer("turn_off", { bound: { state: "on", targetPort: 41532, viewerPort: null } });
+  const forwarding = fakeForwarding(view("on_stopped", { offers: [turnOff] }), { act: async () => ({ kind: "done", view: view("off", { targetPort: null }) }) });
+  // A probe answers at once from the view it was given; a Tailscale read takes a while (the
+  // reviewer's interleaving: the probe's result is rendered before the read comes back).
+  let delayMs = 300;
+  let inFlight = 0;
+  forwarding.refreshProbe = async (current: Json) => current.available
+    ? { ...current, forwarding: { ...current.forwarding, code: "on_listener", style: "error", listener: "accepted" } }
+    : current;
+  forwarding.read = async (override?: Json) => {
+    if (override) return forwarding.current;
+    const value = forwarding.current;
+    inFlight += 1;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    inFlight -= 1;
+    return value;
+  };
+  const p = await panel({ status: stoppedTailscale(), forwarding });
+  try {
+    Object.defineProperty(p.doc, "visibilityState", { value: "visible", configurable: true });
+    const status = () => p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent;
+    const line = () => p.doc.querySelector('[data-testid="forwardingLine"]')?.textContent || "";
+    await waitFor(() => line().startsWith("Forwarding is still on."));
+    // The Mac disconnects: shown at the next refresh, whatever the probe says.
+    forwarding.current = { available: false, reason: "not_connected", commands: copyCommands(443, 41532) };
+    await waitFor(() => status() === "Tailscale is installed but not connected. Open Tailscale and connect.", { timeoutMs: 12000 });
+    // Connected again, and something listens on the mapping's port: the same refresh shows both.
+    forwarding.current = view("on_listener", { offers: [turnOff] });
+    await waitFor(() => line().startsWith("Something is listening on port 41532"), { timeoutMs: 12000 });
+    assert.equal(status(), "Tailscale connected, this Mac is studio-mac.");
+    // A read in flight, then Turn off: the action's result stands when the older read comes back.
+    delayMs = 2000;
+    await waitFor(() => inFlight > 0, { timeoutMs: 12000 });
+    p.button("Turn off forwarding")!.click();
+    await waitFor(() => line().startsWith("Forwarding: off"));
+    await waitFor(() => inFlight === 0, { timeoutMs: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(line().startsWith("Forwarding: off"), line());
+    assert.equal(forwarding.acts.length, 1);
+  } finally {
+    p.close();
+  }
+}, 50000);
+
+test("Hammer S6c-2 5: after a write's account warning the 10 s refresh keeps running, so the tab follows a sign-out or the other account going away", async () => {
+  const turnOn = offer("turn_on");
+  // The readback found a second account (the D10 dialog); the tab shows that until a read says otherwise.
+  const forwarding = fakeForwarding(view("off", { targetPort: null, offers: [turnOn] }), {
+    act: async () => ({ kind: "account_changed", view: { available: false, reason: "multiple_accounts", commands: copyCommands(443, 41532) } }),
+  });
+  let reads = 0;
+  const read = forwarding.read;
+  forwarding.read = async (override?: Json) => { if (!override) reads += 1; return read(override); };
+  const p = await panel({ status: stoppedTailscale(), forwarding, answers: ["Turn on", "OK"] });
+  try {
+    Object.defineProperty(p.doc, "visibilityState", { value: "visible", configurable: true });
+    const status = () => p.doc.querySelector('[data-testid="tailscaleStatus"]')?.textContent;
+    await waitFor(() => Boolean(p.button("Turn on forwarding")));
+    p.button("Turn on forwarding")!.click();
+    await waitFor(() => forwarding.acts.length === 1);
+    await waitFor(() => status() !== "Tailscale connected, this Mac is studio-mac.");
+    const before = reads;
+    // The Mac signs out: the next refresh says so.
+    forwarding.current = { available: false, reason: "not_connected", commands: copyCommands(443, 41532) };
+    await waitFor(() => status() === "Tailscale is installed but not connected. Open Tailscale and connect.", { timeoutMs: 12000 });
+    assert.ok(reads > before);
+    assert.equal(forwarding.acts.length, 1);
+  } finally {
+    p.close();
+  }
+}, 30000);

@@ -44,4 +44,29 @@ test("Hammer S6c 4: an accepted Turn on followed by an account switch to B with 
   const result = await h.forwarding.act(offer);
   assert.equal(h.api.posts().length, 1);
   assert.equal(result.kind, "account_changed");
+  // Hammer S6c-2 5: the view returned with it says what a read of the same state says.
+  assert.equal(result.view.available, false);
+  assert.equal(result.view.reason, "not_connected");
+  assert.equal((await h.forwarding.read()).reason, "not_connected");
+  assert.equal(h.api.posts().length, 1);
+});
+
+test("Hammer S6c-2 5: a POST with no answer, then account B with Tailscale Stopped: unknown_applied, and the view says not connected", async () => {
+  const h = await harness(cleanups, { profiles: [profile("a", {})], probe: async () => "refused", requestDeadlineMs: 300 });
+  const offer = offerFor(await h.forwarding.read(), "turn_on");
+  h.api.holdPosts = true;
+  let switched = false;
+  h.api.before = (request) => {
+    if (!switched && h.api.posts().length === 1 && request.method === "GET") {
+      switched = true;
+      h.api.profiles.push(profile("b", {}));
+      h.api.current = "b";
+      h.api.status.BackendState = "Stopped";
+    }
+  };
+  const result = await h.forwarding.act(offer);
+  assert.equal(h.api.posts().length, 1);
+  assert.equal(result.kind, "unknown_applied");
+  assert.equal(result.view.available, false);
+  assert.equal(result.view.reason, "not_connected");
 });

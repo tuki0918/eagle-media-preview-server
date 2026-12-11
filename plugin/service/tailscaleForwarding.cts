@@ -668,7 +668,7 @@ function createTailscaleForwarding({
         // Trustworthy: the same kind of read as the decision's, with a Serve config it can parse.
         const after = await consistentRead(api);
         if (after.ok && after.parsed.ok) return { kind: "no_answer", view: await viewOf(after) };
-        return { kind: "unknown_applied", view: await unavailable(after.ok ? "unconfirmed" : after.reason) };
+        return { kind: "unknown_applied", view: await unavailable(after.ok ? "unconfirmed" : after.display ?? after.reason) };
       } catch (error) {
         return { kind: "unknown_applied", view: await unavailable(refusalReason(error)) };
       }
@@ -680,7 +680,8 @@ function createTailscaleForwarding({
     try {
       const after = await consistentRead(api);
       if (!after.ok) {
-        const view = await unavailable(after.reason);
+        // The result is classed by the reason; the view shows what a read of the same state shows.
+        const view = await unavailable(after.display ?? after.reason);
         return after.reason === "account_changed" || after.reason === "multiple_accounts" ? { kind: "account_changed", view } : { kind: "applied_unverified", view };
       }
       const afterView = await viewOf(after);
