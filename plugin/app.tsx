@@ -7,7 +7,7 @@ import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
 import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
+import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, forwardingLines, HTTPS_OFF_TEXT, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
@@ -96,6 +96,8 @@ declare global {
 }
 
 type BusyAction = "restarting" | "starting" | "stopping";
+/** What turning Tailscale on confirmed: the switch writes only for this (review s6e-1 finding 1). `state` is null when no write was confirmed. */
+type SwitchTarget = { profileId: string; nodeId: string; host: string; servePort: number; viewerPort: number; state: "off" | "null_config" | null };
 
 const busyActionLabels = Object.freeze({ restarting: "Restarting", starting: "Starting", stopping: "Stopping" });
 const AUTH_PASSWORD_REQUIRED_MESSAGE = "Enter a password for every user before enabling password protection.";
@@ -110,6 +112,8 @@ const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then en
 // Tailscale turned off while it couldn't be read (S6e): the forwarding shows once it can be read.
 const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
 const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. Settings, Tailscale shows it now.";
+// Nothing at all on P: the only read after a removal that shows it gone.
+const FORWARDING_ABSENT_CODES = new Set(["off", "null_config"]);
 // Lines where the configured address doesn't reach this server (Jelly S6b 2).
 const FORWARDING_MISSING_CODES = new Set(["off", "null_config", "other_port"]);
 // Port P taken in Serve: what a Turn on that found it used says (§7.5).
@@ -783,6 +787,8 @@ function App() {
     installCountRef.current += 1;
     setReloadFailed(false);
     formBaseRef.current = next.settings;
+    // At once, for a flow that goes on before the next render (the switch's line after a rollback).
+    statusRef.current = next;
     setStatus(next);
     setPasswordVisibleByIndex({});
     unsharedLibrariesRef.current.clear();
@@ -1061,34 +1067,50 @@ function App() {
   }
 
   /**
-   * Turning Tailscale on on the verified path (S6e, decision 19.3): D7 (and D14) first when the
-   * forwarding is off, then this Mac's name is saved, which the offer is bound to, then the one
-   * write. The switch shows on only when the forwarding is there; otherwise the address is cleared
-   * again and one line says why. A forwarding already on for this server needs no write.
+   * Turning Tailscale on on the verified path (S6e, decision 19.3): the switch, B2's switch and Use
+   * this address. D7 (and D14) first when the forwarding is off, then the address is saved, which the
+   * offer is bound to, then the one write. The switch shows on only when the forwarding is there;
+   * otherwise the address goes back to `previous` and one line says why. A forwarding already on for
+   * this server needs no write; any other Serve setting on the port keeps the switch as it was, and
+   * the tab's line says why (review s6e-1 finding 3). `before` is a new read for `origin`.
    */
-  async function turnOnWithForwarding(origin: string, before: View) {
+  async function turnOnWithForwarding(origin: string, before: View, previous = "") {
     if (!before.available) return;
-    const code = before.forwarding.code;
-    const create = code === "off" || code === "null_config";
+    const line = before.forwarding;
+    const viewerPort = Number(settings.port);
+    const create = line.code === "off" || line.code === "null_config";
+    if (!create && !(forwardedHere(before) && line.targetPort === viewerPort)) {
+      // The switch's own read is the tab's line already; a new address's line is said here.
+      if (previous) setCheckNote({ text: forwardingLines(before, { port: viewerPort, tailscaleOn: false })[0]?.text ?? CHANGED_MEANWHILE, key: checkKey });
+      return;
+    }
+    if (before.address.origin !== origin) {
+      setCheckNote({ text: CHANGED_MEANWHILE, key: checkKey });
+      return;
+    }
     if (create) {
       if (await ask(dialogs.d7(origin)) !== "turn_on") return;
-      if (code === "null_config" && await ask(dialogs.d14()) !== "turn_on") return;
+      if (line.code === "null_config" && await ask(dialogs.d14()) !== "turn_on") return;
     }
+    // What the click confirmed (review s6e-1 finding 1): the write after the save may go only to the
+    // same account, device, name and P, to this port, from the same Serve state.
+    const target: SwitchTarget = { profileId: before.identity.profileId, nodeId: before.identity.nodeId, host: before.identity.dnsName, servePort: line.servePort, viewerPort, state: create ? line.code as SwitchTarget["state"] : null };
+    // B2: the save is the built-in HTTPS resolution, which also starts the server.
+    const legacy = !previous && (Boolean(formBaseRef.current?.httpsEnabled) || Boolean(status.legacyHttps?.held));
     const wasRunning = serverState === "running";
     switchingRef.current = true;
     setSwitching(true);
-    let failure: string | null = null;
     try {
-      const patch = { externalUrl: origin, host: "127.0.0.1" };
+      const patch = previous ? { externalUrl: origin } : { externalUrl: origin, host: "127.0.0.1" };
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true })) return;
-      if (create) failure = await createSwitchForwarding(before, code === "null_config");
+      const failure = await establishSwitchForwarding(target);
       if (failure !== null) {
-        const off = { externalUrl: "" };
-        updateSettings(off);
-        await saveSettings({ patch: off, scoped: true });
+        const back = { externalUrl: previous };
+        updateSettings(back);
+        await saveSettings({ patch: back, scoped: true });
         void refreshTailscale();
-        if (failure) setCheckNote({ text: failure, key: `${serverState}|false` });
+        if (failure) setCheckNote({ text: failure, key: `${normalizeServerState(statusRef.current.state)}|${Boolean(previous)}` });
         return;
       }
     } finally {
@@ -1096,28 +1118,41 @@ function App() {
       setSwitching(false);
     }
     // A start the panel sees checks the connection by itself; a server already running is checked here.
-    if (!wasRunning) await startServer();
+    if (!wasRunning && !legacy && !previous) await startServer();
     else void autoCheck(`running|true`);
   }
 
   /**
-   * The switch's one write, on a new read after the save: null when created, "" when cancelled. It
-   * acts only for the account, device and name the user confirmed in D7 (`confirmed`, the read the
-   * dialog showed; Hammer S6b 1): anything else needs a new click.
+   * The switch's one write, on a new read after the save: null when the forwarding is there, "" when
+   * cancelled, otherwise why not. It acts only on an offer for exactly what the click confirmed
+   * (`target`; Hammer S6b 1, review s6e-1 finding 1); anything else needs a new click.
    */
-  async function createSwitchForwarding(confirmed: Extract<View, { available: true }>, d14Asked: boolean): Promise<string | null> {
+  async function establishSwitchForwarding(target: SwitchTarget): Promise<string | null> {
     const fresh = await refreshTailscale();
     if (!fresh?.available) return statusLine(fresh);
-    if (forwardedHere(fresh)) return null;
-    const offer = fresh.forwarding.offers.find((entry) => entry.action === "turn_on");
-    if (!offer) return PORT_TAKEN_CODES.has(fresh.forwarding.code) ? portTakenText(fresh.forwarding.servePort) : CHANGED_MEANWHILE;
-    const { profileId, nodeId, dnsName } = confirmed.identity;
-    if (offer.bound.profileId !== profileId || offer.bound.nodeId !== nodeId || offer.bound.host !== dnsName) return CHANGED_MEANWHILE;
-    if (offer.confirm === "D14" && !d14Asked && await ask(dialogs.d14()) !== "turn_on") return "";
+    const line = fresh.forwarding;
+    if (!sameTarget(fresh, target)) return CHANGED_MEANWHILE;
+    if (forwardedFor(fresh, target)) return null;
+    const offer = line.offers.find((entry) => entry.action === "turn_on");
+    if (!offer) return PORT_TAKEN_CODES.has(line.code) ? portTakenText(line.servePort) : CHANGED_MEANWHILE;
+    const { bound } = offer;
+    if (target.state === null || bound.profileId !== target.profileId || bound.nodeId !== target.nodeId || bound.host !== target.host
+      || bound.servePort !== target.servePort || bound.viewerPort !== target.viewerPort || bound.state !== target.state) return CHANGED_MEANWHILE;
     const result = await act(offer);
     if (!result) return "";
-    if (result.kind === "done" || forwardedHere(result.view)) return null;
+    if (result.kind === "done" || forwardedFor(result.view, target)) return null;
     return failureOf(offer, result) ?? CHANGED_MEANWHILE;
+  }
+
+  /** The read is for the account, device, name and P of `target`. */
+  function sameTarget(view: View, target: Pick<SwitchTarget, "profileId" | "nodeId" | "host" | "servePort">) {
+    return view.available && view.identity.profileId === target.profileId && view.identity.nodeId === target.nodeId
+      && view.identity.dnsName === target.host && view.forwarding.servePort === target.servePort;
+  }
+
+  /** This server's forwarding for `target` is on in this read. */
+  function forwardedFor(view: View, target: SwitchTarget) {
+    return sameTarget(view, target) && forwardedHere(view) && view.available && view.forwarding.targetPort === target.viewerPort;
   }
 
   /**
@@ -1140,8 +1175,9 @@ function App() {
         if (!asked && await ask(dialogs.d12(lineOrigin(view, view.forwarding.servePort))) !== "turn_off") return null;
         const result = await act(turnOff);
         if (!result) return null;
-        // Removed when the write says so or the read after it shows nothing forwarded here.
-        const removed = result.kind === "done" || (result.view.available && !FORWARDING_ON_CODES.has(result.view.forwarding.code));
+        // Removed when the write says so, or when the read after it shows nothing on P for the same
+        // account, device and name (review s6e-1 finding 2). Any other read keeps Tailscale on.
+        const removed = result.kind === "done" || (sameTarget(result.view, turnOff.bound) && result.view.available && FORWARDING_ABSENT_CODES.has(result.view.forwarding.code));
         if (!removed) {
           setCheckNote({ text: failureOf(turnOff, result) ?? CHANGED_MEANWHILE, key: checkKey });
           return null;
@@ -1191,15 +1227,15 @@ function App() {
       const read = verifiedPath ? await freshTailscaleRead() : null;
       const fresh = read?.origin ?? null;
       if (verifiedPath && !fresh) return;
-      if (!typed && (httpsEnabled || status.legacyHttps?.held)) {
-        // Built-in HTTPS is on: on the verified path the switch accepts this Mac's address, which
-        // resolves it (S6d 3); elsewhere the address is entered in the Tailscale tab.
-        if (fresh) await useSuggestedAddress(fresh);
-        else await setUpTailscaleFromBanner();
-        return;
-      }
+      // With built-in HTTPS on (B2), the save is its resolution (S6d 3), after the same dialogs and
+      // before the same write (review s6e-1 finding 3).
       if (fresh) {
         await turnOnWithForwarding(read!.origin, read!.view);
+        return;
+      }
+      if (!typed && (httpsEnabled || status.legacyHttps?.held)) {
+        // Elsewhere the address is entered in the Tailscale tab.
+        await setUpTailscaleFromBanner();
         return;
       }
       const address = typed;
@@ -1258,7 +1294,17 @@ function App() {
   }
 
   // "Use this address": the suggestion from Tailscale, saved through the same checks as Save settings.
+  // While the switch can create the forwarding, through the switch's own transition, from a new read
+  // for that address, so the switch never shows an address without its forwarding (S6e fix 1).
   async function useSuggestedAddress(origin: string) {
+    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current) return;
+    if (switchAvailable) {
+      clearCheckNote();
+      const before = await refreshTailscale({ externalUrl: origin });
+      if (before?.available && before.httpsReady) await turnOnWithForwarding(origin, before, savedExternalUrl);
+      else setCheckNote({ text: before?.available ? HTTPS_OFF_TEXT : statusLine(before ?? null), key: checkKey });
+      return;
+    }
     const patch = { externalUrl: origin, host: "127.0.0.1" };
     updateSettings({ externalUrl: origin });
     await saveWithChecks({ patch: { externalUrl: origin }, hostIfNeeded: patch.host });

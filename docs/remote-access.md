@@ -57,7 +57,7 @@ With the App Store version of Tailscale, on Windows, with a Tailscale version th
 
 On macOS, with the Tailscale app downloaded from Tailscale's website, the **Tailscale** switch in **Settings → Tailscale** also turns the forwarding on and off. You don't need to stop the server to use it.
 
-- **Turning it on** asks first: "Turn on Tailscale?". After **Turn on**, the plugin checks Tailscale's current settings, saves this Mac's address, and adds one forwarding from this Mac's `https://` address to the server. The switch turns on only once that forwarding is there. With **Cancel**, or if the forwarding can't be added, the switch stays off, and one line under it says why. If the forwarding to this server is already on, there is nothing to ask, and the switch just turns on.
+- **Turning it on** asks first: "Turn on Tailscale?". After **Turn on**, the plugin checks Tailscale's current settings, saves this Mac's address, and adds one forwarding from this Mac's `https://` address to the server. The switch turns on only once that forwarding is there. With **Cancel**, or if the forwarding can't be added, the switch stays off, and one line under it says why. If the forwarding to this server is already on, there is nothing to ask, and the switch just turns on. If something else already uses the port in Tailscale, such as Funnel or a forwarding to another port, the switch stays off, and the line below it says what.
 - **Turning it off** asks first: "Turn off Tailscale?". After **Turn off**, the plugin removes the forwarding, then turns Tailscale off. If the removal fails or can't be confirmed, the switch stays on, and one line under it says why.
 
 Right after the switch turns on, and each time the server starts, the plugin checks that this Mac reaches the server at its address. Nothing shows when it works. If it doesn't, one line under the switch says what went wrong.
@@ -68,13 +68,13 @@ Tailscale's settings change only when you click the switch, or a link on one of 
 
 - The switch is on, but the forwarding was removed elsewhere: **Turn on** adds it again, after the same question.
 - A forwarding to this server is still on while the switch is off: **Turn off** removes it.
-- The forwarding stays on while the server is stopped: turn **Tailscale** off to remove it.
+- The forwarding stays on while the server is stopped: turn **Tailscale** off to remove it. This is normal, and only this tab says it.
 - Another app listens on the forwarded port: **Turn off** removes the forwarding.
 - Tailscale forwards this Mac's address to another port: **Change…** turns that forwarding off, or moves it to this server's port.
 - This Mac's address is also forwarded at another port: **Turn off** removes that one.
 - Funnel, Services, Serve settings the plugin can't read, or other settings on the port: the plugin doesn't change them. Change them with the `tailscale` command.
 
-**Server Status** shows nothing about Tailscale while everything works. It shows one line when you need to act: forwarding still on while the server is stopped, another app on the forwarded port, Funnel, Services or Serve settings the plugin can't read, other forwarding the plugin can't confirm is off while the server is stopped, a forwarding left on while Tailscale is off or left at another address, or Tailscale's name not usable. The links for it are in **Settings → Tailscale**.
+**Server Status** shows nothing about Tailscale while everything works. Stopping the server with **Tailscale** on is normal, so the forwarding that stays on isn't shown there. It shows one line when you need to act: another app on the forwarded port, Funnel, Services or Serve settings the plugin can't read, other forwarding the plugin can't confirm is off while the server is stopped, a forwarding left on while Tailscale is off or left at another address, or Tailscale's name not usable. The links for it are in **Settings → Tailscale**.
 
 If HTTPS Certificates are off, **Settings → Tailscale** says so with a link to the admin console, and the switch doesn't turn on until they are on.
 
@@ -124,7 +124,7 @@ Forwarding stays on when you stop the server or quit Eagle, until you turn it of
 
 ### How to turn forwarding off
 
-- In the panel: turn off **Tailscale** in **Settings → Tailscale**, whether the server runs or not. A forwarding left on while the switch is off has its own **Turn off** link there. While forwarding is on and the server is stopped, **Server Status** shows one line that points there.
+- In the panel: turn off **Tailscale** in **Settings → Tailscale**, whether the server runs or not. A forwarding left on while the switch is off has its own **Turn off** link there, and **Server Status** shows one line that points there.
 - Without the panel: let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). First run `tailscale serve status --json` and check that port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port. Then run, in the same macOS account, with the same `P`:
 
   ```bash
@@ -173,7 +173,7 @@ Built-in HTTPS (your own certificate files) will be removed in the next version.
 
 **In this version**, the panel shows "Built-in HTTPS will be removed in the next version." with **Set up Tailscale** and **Close**:
 
-- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address.
+- **Set up Tailscale** opens **Settings → Tailscale**. Nothing changes until you turn on **Tailscale** there, which uses this Mac's name, or, where the plugin can't read the name, enter the address and save it. Then built-in HTTPS is turned off and the server uses the Tailscale address. With the switch, the forwarding is added right after: if it can't be added, the switch stays off, and built-in HTTPS stays off too, so the server opens only on this computer until you turn **Tailscale** on again.
 - **Close** hides the notice. Built-in HTTPS keeps working in this version.
 
 **In the next version**, a server that still uses built-in HTTPS doesn't start. The panel shows **Set up Tailscale**, **Use without encryption…** and **Close**:
@@ -194,6 +194,8 @@ After you move:
 To sign out a device you lost, change the password of each user who signed in on it, in **Settings → Access**. A new password signs out every device of that user; the other users stay signed in.
 
 Sign-ins are also tied to `~/.eagle-media-preview-server/settings.json.epoch`, beside the settings file. Restoring an old copy of that file brings back the sign-ins that were valid when it was copied. After restoring settings from a backup, change each user's password, so every device signs in again.
+
+The panel's own server applies a new password at once. Another server still running with the same settings, such as the standalone server, keeps the old sign-ins until it restarts. After you change the passwords, also after a restore, restart every other server that uses these settings.
 
 ## 9. Device addresses
 

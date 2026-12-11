@@ -10,8 +10,11 @@ const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-
 const sectionClassName = "grid min-w-0 gap-1.5 border-t border-[#efeff1] py-2.5";
 const smallTextClassName = "text-[11px] leading-snug text-[#5f6670]";
 
-// Forwarding the user must act on (S6d 1): on while stopped, another app on the port, another port.
-const MUST_ACT = new Set(["on_stopped", "on_listener", "other_port"]);
+// Forwarding the user must act on (S6d 1): another app on the port, another port.
+const MUST_ACT = new Set(["on_listener", "other_port"]);
+// This server's forwarding, on while Tailscale mode is off: left on (S6e). With the mode on it is
+// the ordinary state, also while the server is stopped, and only the tab says so (review s6e-1 finding 4).
+const LEFT_ON = new Set(["on", "on_stopped"]);
 // Settings the plugin can't turn off or confirm off: a warning once the server is stopped.
 const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foreground", "other_settings"]);
 // Of those, the known conflicts with this server's address: a warning while it runs too (review s6d-1
@@ -19,17 +22,16 @@ const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foregr
 const CONFLICTS = new Set(["funnel", "services", "unknown_keys"]);
 
 /**
- * Server Status's one warning line (S6d 1), or null in every normal state: the tab's lines the user
- * must act on (forwarding on while the server is stopped, another app on the forwarded port, a
- * forwarding to another port, Funnel, Services or Serve settings the plugin can't read, other
- * settings it can't confirm off while stopped, a forwarding left on with Tailscale off, an also
- * forwarded address), and the copy path's warning while stopped. Their links are in Settings,
- * Tailscale, and it says so.
+ * Server Status's one warning line (S6d 1), or null in every normal state, also after an ordinary
+ * stop: the tab's lines the user must act on (another app on the forwarded port, a forwarding to
+ * another port, Funnel, Services or Serve settings the plugin can't read, other settings it can't
+ * confirm off while stopped, a forwarding left on with Tailscale off, an also forwarded address),
+ * and the copy path's warning while stopped. Their links are in Settings, Tailscale, and it says so.
  */
 export function statusForwardingLine(view: View | null, { port, tailscaleOn, copyPath, running }: { port: number; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: TabLine["style"] } | null {
   if (copyPath) return tailscaleOn && !running ? { text: COPY_PATH_FORWARDING_LINE, style: "warning" } : null;
   const shown = forwardingLines(view, { port, tailscaleOn }).filter(({ code }) => code === "also" || MUST_ACT.has(code) || CONFLICTS.has(code)
-    || (!running && NOT_CONFIRMED_OFF.has(code)) || (!tailscaleOn && code === "on"));
+    || (!running && NOT_CONFIRMED_OFF.has(code)) || (!tailscaleOn && LEFT_ON.has(code)));
   if (!shown.length) return null;
   const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
   return { text: `${shown.map((line) => sentence(line.text)).join(" ")} See Settings, Tailscale.`, style: shown.some((line) => line.style === "error") ? "error" : "warning" };

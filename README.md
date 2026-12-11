@@ -110,7 +110,7 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when forwarding is still on while the server is stopped; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, **Public Network**, and **Built-in HTTPS (being removed)**. In Tailscale mode, a line under the URL appears only when you need to act, for example when another app uses the forwarded port; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
