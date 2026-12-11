@@ -14,7 +14,7 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
 1. **Check this Mac's name.** Tailscale's HTTPS addresses use the device name, such as `https://studio-mac.tail1234.ts.net`. The certificate for that name is published in public certificate logs, so anyone can see the name. If the Mac's name includes something private, such as your full name, rename the Mac in Tailscale first.
 2. **Install Tailscale** on this Mac and on each phone or tablet you want to use, and sign in to the same Tailscale account on all of them.
 3. **Turn on MagicDNS and HTTPS Certificates** on the DNS page of the [Tailscale admin console](https://login.tailscale.com/admin/dns). Without them, Tailscale can't give this Mac an `https://` address.
-4. **Add a user** in **Settings → Access**. The plugin asks for a user name and password for every Tailscale connection.
+4. **Add a user** with a password in **Settings → Access**, and turn on **Password protection**. The plugin asks for a user name and password for every Tailscale connection, and the server doesn't start in Tailscale mode without both.
 
 ## 2. Tailscale's plan and rules, in plain words
 
@@ -53,11 +53,23 @@ tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
 
 1. Start the server.
 2. Run the command in Terminal. **Keep the Terminal window open while your devices connect.** Forwarding stops when the command stops.
-3. Enter the `https://` address that the command printed in the **HTTPS address** field in **Settings → Connection**, and save it. You can do this while the server runs; it restarts with the address.
+3. Enter the `https://` address that the command printed in the **HTTPS address** field in **Settings → Connection**, and save it. In Eagle you can do this while the server runs; it restarts with the address.
+
+In the standalone server's management panel, settings are saved only while the server is stopped, so the order there is different. The command doesn't need the server running:
+
+1. Run the command and keep its window open.
+2. Paste the `https://` address it printed in **HTTPS address** in **Settings → Connection**, and save.
+3. Start the server.
 
 To stop it, press Control-C in that Terminal window. Closing the window also stops it, but you can't see the result.
 
-With the App Store app, run the command with the app's own executable, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, in place of `tailscale`. See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
+The App Store app has no `tailscale` command, so the panel shows the command with the app's own executable, for example:
+
+```bash
+"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=443 --set-path=/ http://127.0.0.1:41532
+```
+
+See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
 
 ### Why the two differ
 
@@ -92,7 +104,7 @@ Run `tailscale serve status --json`. The HTTPS port must appear neither at the t
 
 - One `https://` address per server. Within one configuration (the plugin's settings and the standalone server's `standalone.json`), two servers can't use the same Tailscale name with different ports, because sign-ins don't tell ports apart: use the ports of one server, or separate configurations.
 - The switch changes a forwarding only after you confirm, and only one that has exactly the shape it makes: one mount at `/` to this server's port. It can't tell who made such a forwarding, so one made by hand with the same shape is treated the same way. It never turns on `tailscale funnel`.
-- Accounts: if this Mac switches to another Tailscale account while the plugin is changing forwarding, the change can land in that other account. Tailscale itself can switch accounts on its own and apply the change to the account it switched to. The plugin can't detect or prevent this; the `tailscale serve` command has the same limit. If the panel says the account changed, check `tailscale serve status --json` in each account.
+- Accounts: if this Mac switches to another Tailscale account while the plugin is changing forwarding, the change can land in that other account. Tailscale itself can switch accounts on its own and apply the change to the account it switched to. The change then replaces that other account's Serve settings with the ones the plugin checked in this account: forwardings and other Serve settings that existed only in the other account can be lost. The plugin can't detect or prevent this; the `tailscale serve` command has the same limit. If the panel says the account changed, check `tailscale serve status --json` in each account.
 
 ## 4. Direct or relayed
 
