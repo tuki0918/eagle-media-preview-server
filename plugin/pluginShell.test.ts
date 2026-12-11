@@ -219,7 +219,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.doesNotMatch(app, /value=\{userPasswords/);
   assert.match(uiSource, /<button className=\{`ml-auto inline-flex h-8 items-center rounded-full px-4 text-\[12px\] font-semibold \$\{primaryButtonClassName\}`\} type="submit" disabled=\{settingsInputDisabled\}>/);
   assert.match(uiSource, />\s*Save settings\s*<\/button>/);
-  assert.match(app, /saveSettings\(\{ forceSave: !starting, patch: nextPatch, successMessage: starting \? "" : successMessage \}\)/);
+  assert.match(app, /saveSettings\(\{ forceSave: !starting, patch: nextPatch, successMessage: starting \? "" : successMessage, own \}\)/);
   assert.doesNotMatch(uiSource, /onBlur=\{[^}]*saveSettings/);
   assert.doesNotMatch(app, /saveSettings\(\{ forceSave: true, patch: \{ port:/);
   // A row keeps its own help while the server runs; the lock is explained once, by the server status panel.
@@ -1149,7 +1149,7 @@ test("plugin app labels the status badge with the in-flight server action", asyn
 test("plugin app restores status when a restart settings save fails", async () => {
   const app = await readPluginAppSource();
 
-  assert.match(app, /const previousStatus = status;/);
+  assert.match(app, /const previousStatus = statusRef\.current;/);
   assert.match(app, /if \(!saved && installCountRef\.current === installsBefore\) setStatus\(previousStatus\);/);
 });
 

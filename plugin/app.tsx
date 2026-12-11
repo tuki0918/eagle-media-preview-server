@@ -111,8 +111,10 @@ const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
 const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
 // Tailscale turned off while it couldn't be read (S6e): the forwarding shows once it can be read.
 const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
-// The switch's write failed, and its address couldn't be taken back (S6e fix 2).
-const ADDRESS_KEPT_MESSAGE = "The settings changed meanwhile, so the address stays saved.";
+// The switch's write failed, and its address couldn't be taken back: the settings as reloaded (S6e fix 3).
+const addressAfterRefusal = (address: string) => address
+  ? `The settings changed meanwhile, so ${address} stays saved.`
+  : "The settings changed meanwhile, and no address is saved now.";
 const MOVE_DROPPED_MESSAGE = "Tailscale changed meanwhile, so the forwarding wasn't moved. Settings, Tailscale shows it now.";
 // Nothing at all on P: the only read after a removal that shows it gone.
 const FORWARDING_ABSENT_CODES = new Set(["off", "null_config"]);
@@ -137,7 +139,6 @@ function App() {
   const busyCountRef = useRef(0);
   const commandChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const showRefreshQueuedRef = useRef(false);
-  const busy = busyCount > 0;
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [serverCommandError, setServerCommandError] = useState<{ action: BusyAction | null; message: string } | null>(null);
   const forwardingRef = useRef<TailscaleForwarding | null>(null);
@@ -156,6 +157,8 @@ function App() {
   // The switch's own flow (S6e): it shows off until the forwarding is created, and takes no click.
   const [switching, setSwitching] = useState(false);
   const switchingRef = useRef(false);
+  // The switch's transition (save, write, rollback) holds the whole panel too (review s6e-3 finding 1).
+  const busy = busyCount > 0 || switching;
   // The copy path before an address is saved: the command is shown in Settings, Tailscale (§6 step 3).
   const [copySetup, setCopySetup] = useState(false);
   // The address Tailscale mode filled in from this Mac's name, for the one line that says so (S6c 4).
@@ -444,6 +447,12 @@ function App() {
     }
   }
 
+  // A command is queued or running, or the switch's transition is under way: a click starts nothing.
+  // The transition's own saves pass `own`; they queue behind a command already running.
+  function panelBusy(own = false) {
+    return own ? false : busyCountRef.current > 0 || switchingRef.current;
+  }
+
   function changeBusyCount(delta: number) {
     busyCountRef.current += delta;
     setBusyCount(busyCountRef.current);
@@ -479,10 +488,11 @@ function App() {
     }
   }
 
-  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts: formPasswordDrafts = userPasswordsRef.current, successMessage = "", scoped = false, revision }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string; scoped?: boolean; revision?: string } = {}) {
+  async function saveSettings({ forceSave = false, restartRunning = true, patch = {}, passwordDrafts: formPasswordDrafts = userPasswordsRef.current, successMessage = "", scoped = false, revision, own = false }: { forceSave?: boolean; passwordDrafts?: Record<string, string>; restartRunning?: boolean; patch?: Record<string, unknown>; successMessage?: string; scoped?: boolean; revision?: string; own?: boolean } = {}) {
     // A save is built from the form as shown, so it may start only when no command is queued that
-    // could replace the form first (the queue is empty whenever the count is zero).
-    if (busyCountRef.current > 0) return false;
+    // could replace the form first (the queue is empty whenever the count is zero). The switch's
+    // transition saves with `own` and a revision, so a command that changed the file first refuses it.
+    if (panelBusy(own)) return false;
     // A scoped save (the status toggles) sends the saved settings with only `patch` changed, so it
     // never commits a draft (an address or port without D15); the drafts stay in the form (Hammer S6b-2 4).
     const formSettings = settings;
@@ -549,8 +559,9 @@ function App() {
     // Every save, including the one before a Start, runs as a command: the form is busy until the
     // save and any re-read of the saved settings are done, so it is never editable on settings
     // that are being replaced.
-    const previousStatus = status;
-    const restarting = restartRunning && willRestartServer({ ...status, settings: source }, payload);
+    // The status as last installed: a transition's save runs after its own earlier save.
+    const previousStatus = statusRef.current;
+    const restarting = restartRunning && willRestartServer({ ...previousStatus, settings: source }, payload);
     if (restarting) {
       setStatus((current) => ({ ...current, state: "stopped" }));
     }
@@ -908,7 +919,7 @@ function App() {
 
   // The power button: unsaved drafts go through the same checks as Save settings (D1, D2, D15).
   async function startOrStopServer(checked: boolean) {
-    if (busyCountRef.current > 0) return;
+    if (panelBusy()) return;
     clearCheckNote();
     if (checked) {
       const saved = await saveWithChecks({ starting: true });
@@ -1107,7 +1118,7 @@ function App() {
     try {
       const patch = previous ? { externalUrl: origin } : { externalUrl: origin, host: "127.0.0.1" };
       updateSettings(patch);
-      if (!await saveWithChecks({ patch, confirmed: true })) return;
+      if (!await saveWithChecks({ patch, confirmed: true, own: true })) return;
       // The settings this click saved: the rollback goes only onto them, so a change made elsewhere
       // meanwhile stays, and the line says the address stays (review s6e-2 finding 1).
       const savedRevision = statusRef.current.settingsRevision;
@@ -1115,12 +1126,14 @@ function App() {
       if (failure !== null) {
         const back = { externalUrl: previous };
         updateSettings(back);
-        const restored = await saveSettings({ patch: back, scoped: true, revision: savedRevision });
+        const restored = await saveSettings({ patch: back, scoped: true, revision: savedRevision, own: true });
         void refreshTailscale();
-        const text = restored ? failure : [failure, ADDRESS_KEPT_MESSAGE].filter(Boolean).join(" ");
-        // Keyed to the settings now shown, whichever save they came from.
+        // Keyed to the settings now shown, whichever save they came from; a refused rollback says
+        // which address they hold (review s6e-3 finding 2).
         const shown = statusRef.current;
-        if (text) setCheckNote({ text, key: `${normalizeServerState(shown.state)}|${String(shown.settings?.externalUrl || "").trim() !== ""}` });
+        const address = String(shown.settings?.externalUrl || "").trim();
+        const text = restored ? failure : [failure, addressAfterRefusal(address)].filter(Boolean).join(" ");
+        if (text) setCheckNote({ text, key: `${normalizeServerState(shown.state)}|${address !== ""}` });
         return;
       }
     } finally {
@@ -1218,7 +1231,7 @@ function App() {
   // The Tailscale switch sets the server's mode; on the verified path it also creates and removes
   // the forwarding, on its own click and after its dialog only (S6e, decision 19.3; decision 9).
   async function changeTailscaleMode(checked: boolean) {
-    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current) return;
+    if (panelBusy() || tailscaleBusyRef.current) return;
     clearCheckNote();
     const view = tailscaleViewRef.current;
     if (checked) {
@@ -1281,7 +1294,7 @@ function App() {
   }
 
   async function changeSameNetwork(checked: boolean) {
-    if (busyCountRef.current > 0) return;
+    if (panelBusy()) return;
     clearCheckNote();
     const patch: Record<string, unknown> = { host: checked ? "0.0.0.0" : "127.0.0.1" };
     let leaving: { d3: boolean; servePort: number; unread: boolean } | null = null;
@@ -1307,7 +1320,7 @@ function App() {
   // the address each start uses (S6d 3; review s6e-2 finding 2), through the switch's own transition
   // from a new read for it, so the switch never shows an address without its forwarding (S6e fix 1).
   async function useSuggestedAddress(origin: string) {
-    if (busyCountRef.current > 0 || tailscaleBusyRef.current || switchingRef.current || !switchAvailable) return;
+    if (panelBusy() || tailscaleBusyRef.current || !switchAvailable) return;
     clearCheckNote();
     const before = await refreshTailscale({ externalUrl: origin });
     if (!before?.available) setCheckNote({ text: statusLine(before ?? null), key: checkKey });
@@ -1333,8 +1346,8 @@ function App() {
     return origin !== "" && origin === describe(b).origin;
   }
 
-  async function saveWithChecks({ patch = {}, starting = false, confirmed = false, hostIfNeeded, successMessage = "Saved" }: { patch?: Record<string, unknown>; starting?: boolean; confirmed?: boolean; hostIfNeeded?: string; successMessage?: string } = {}) {
-    if (busyCountRef.current > 0) return false;
+  async function saveWithChecks({ patch = {}, starting = false, confirmed = false, hostIfNeeded, successMessage = "Saved", own = false }: { patch?: Record<string, unknown>; starting?: boolean; confirmed?: boolean; hostIfNeeded?: string; successMessage?: string; own?: boolean } = {}) {
+    if (panelBusy(own)) return false;
     clearCheckNote();
     const base = formBaseRef.current || {};
     const draft = { ...settings, ...patch };
@@ -1384,7 +1397,7 @@ function App() {
       const before = mapped.forwarding.offers[0]?.bound;
       const choice = await ask(dialogs.d15Port(lineOrigin(mapped, mapped.forwarding.servePort), oldPort, newPort));
       if (choice === null) return false;
-      const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage });
+      const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage, own });
       if (!saved) return false;
       // Every completed port save reads Tailscale again, so the line shows what it says now.
       const after = await refreshTailscale();
@@ -1400,7 +1413,7 @@ function App() {
       }
       return true;
     }
-    const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage });
+    const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage, own });
     if (!saved) return false;
     if (leaving) await afterLeavingTailscale(leaving);
     else if (newUrl) setCopySetup(false);
@@ -1445,6 +1458,7 @@ function App() {
   }
 
   async function useWithoutEncryption() {
+    if (panelBusy()) return;
     if (await ask(dialogs.d6()) !== "http") return;
     const revision = status.settingsRevision;
     await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "http", revision }), { action: "restarting", savingSettings: true });

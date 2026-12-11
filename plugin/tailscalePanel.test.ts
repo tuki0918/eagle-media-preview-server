@@ -478,7 +478,7 @@ test("S6e fix 2 (finding 1): after a failed write the rollback goes onto the rev
           assert.equal(p.calls.filter(([call]) => call === "refused").length, 1, label);
           assert.equal(settings.sessionDurationDays, 3, label);
           assert.equal(settings.externalUrl, ORIGIN, label);
-          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so the address stays saved.", label);
+          assert.equal(p.note(), `Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so ${ORIGIN} stays saved.`, label);
         } else {
           assert.equal(p.names().includes("refused"), false, label);
           assert.equal(settings.externalUrl, previous, label);
@@ -544,7 +544,7 @@ test("S6e fix 2 (finding 1), the real settings manager: after a failed write the
           assert.equal(p.calls.filter(([call]) => call === "refused").length, 1, label);
           assert.equal(saved.sessionDurationDays, 3, label);
           assert.equal(saved.externalUrl, ORIGIN, label);
-          assert.equal(p.note(), "Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so the address stays saved.", label);
+          assert.equal(p.note(), `Tailscale refused the change. Nothing was changed. The settings changed meanwhile, so ${ORIGIN} stays saved.`, label);
         } else {
           assert.equal(p.names().includes("refused"), false, label);
           assert.equal(saved.externalUrl ?? "", previous, label);
@@ -583,6 +583,80 @@ test("S6e fix 2 (finding 1), the real settings manager: after a failed write the
     await rm(dir, { recursive: true, force: true });
   }
 }, 90000);
+
+test("S6e fix 3: while the switch's transition waits for its write, the power switch and the other controls take no click; B2's rollback then reaches the real settings file, and Stop works afterwards", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-s6e-fix3-"));
+  const filePath = path.join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s6e-fix3-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], httpsEnabled: true, httpsCertPath: "/nowhere/c.pem", httpsKeyPath: "/nowhere/k.pem" }, null, 2));
+  // A viewer whose Stop takes a while, as the Activity log's flush does.
+  const viewerServerFactory = (options: Json) => {
+    let state = "stopped";
+    return { start: async () => { state = "running"; }, stop: async () => { await new Promise((resolve) => setTimeout(resolve, 200)); state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+  };
+  const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "name", dnsName: DNS, origin: ORIGIN }) });
+  const turnOn = offer("turn_on");
+  const off = view("off", { targetPort: null, offers: [turnOn] });
+  const written = deferred<Json>();
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), { act: () => written.promise });
+  const p = await panel({ status: {}, forwarding, answers: ["Turn on"], real });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"), { timeoutMs: 5000 });
+    p.toggle("Tailscale").click();
+    await waitFor(() => forwarding.acts.length === 1, { timeoutMs: 5000 });
+    // The resolution started the viewer; the write is pending.
+    const powerInput = p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!;
+    await waitFor(() => powerInput.checked);
+    assert.equal(powerInput.disabled, true, "no Stop while the transition runs");
+    assert.equal(p.toggle("Public Network").disabled, true);
+    assert.equal(p.toggle("Password protection").disabled, true);
+    power(p);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(p.names().includes("stop"), false);
+    written.resolve({ kind: "failed", view: off });
+    await waitFor(() => p.note() !== null, { timeoutMs: 5000 });
+    assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.");
+    const saved = JSON.parse(await readFile(filePath, "utf8"));
+    assert.equal(saved.externalUrl ?? "", "", "the rollback reached the file");
+    assert.equal(saved.httpsEnabled, false);
+    assert.equal(p.names().includes("refused"), false);
+    assert.equal(p.toggle("Tailscale").checked, false);
+    // Done: Stop takes a click again.
+    await waitFor(() => !powerInput.disabled, { timeoutMs: 5000 });
+    power(p);
+    await waitFor(() => p.names().includes("stop"), { timeoutMs: 5000 });
+    assert.equal(JSON.parse(await readFile(filePath, "utf8")).externalUrl ?? "", "");
+  } finally {
+    p.close();
+    await real.stop().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("S6e fix 3 (finding 2): a rollback refused because another window cleared the address says no address is saved now, and the switch shows off", async () => {
+  let p = null as unknown as Awaited<ReturnType<typeof panel>>;
+  const turnOn = offer("turn_on");
+  const off = view("off", { targetPort: null, offers: [turnOn] });
+  const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), {
+    act: async () => {
+      p.saveElsewhere({ externalUrl: "", sessionDurationDays: 3 });
+      return { kind: "failed", view: off };
+    },
+  });
+  p = await panel({ status: stoppedLocal(), forwarding, answers: ["Turn on"] });
+  try {
+    await waitFor(() => p.text().includes("Tailscale connected"));
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.note() !== null);
+    assert.equal(p.note(), "Tailscale refused the change. Nothing was changed. The settings changed meanwhile, and no address is saved now.");
+    assert.equal(p.calls.filter(([call]) => call === "refused").length, 1);
+    assert.equal(p.state.status.settings.sessionDurationDays, 3);
+    assert.equal(p.toggle("Tailscale").checked, false);
+  } finally {
+    p.close();
+  }
+});
 
 test("S6e fix 2 (finding 2): Use this address offers this Mac's name on 443 even when the saved proxy address has a port, and the write is for 443", async () => {
   const proxy = "https://proxy.example.com:8443";
