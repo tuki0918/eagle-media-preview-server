@@ -21,6 +21,7 @@ import { test } from "vitest";
 
 const require = createRequire(import.meta.url);
 const { createServerManager, createSettingsStore } = require("../dist/.generated/plugin-service/runtime.cjs");
+const { settingsLockSupported } = require("../dist/.generated/plugin-service/settingsLock.cjs");
 
 function random(seed: number) {
   let state = seed >>> 0;
@@ -157,8 +158,13 @@ async function runSeed(seed: number) {
     } else if (op === "libraries") {
       call = manager.libraries({ current: null, userDataPath: dir });
     } else {
-      // Another window changes a setting the plugin applies only on its next start.
-      call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null);
+      // Another window changes a setting the plugin applies only on its next start. Without the
+      // settings lock between stores (Linux, owner decision 15), a write that finds the file changed
+      // under it is refused rather than losing the other change; that refusal is the expected outcome.
+      call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null).catch((error: Error) => {
+        if (!settingsLockSupported && /Settings changed on disk/.test(error.message)) return null;
+        throw error;
+      });
     }
     pending.push(call.catch((error: Error) => violations.push(`${op} failed: ${error.message}`)));
     if (next() < 0.5) await pause();

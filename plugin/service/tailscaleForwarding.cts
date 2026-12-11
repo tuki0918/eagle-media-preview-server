@@ -260,6 +260,9 @@ function commandsFor(server: ServerState | null): CopyCommands {
  * (no result within the deadline, or any other error).
  */
 function probePort(port: number, deadlineMs = PROBE_DEADLINE_MS): Promise<ProbeResult> {
+  // Not a port anything can listen on: unknown on every platform, never "refused" (Linux answers
+  // ECONNREFUSED for port 0, which would read as free).
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return Promise.resolve("unknown");
   return new Promise((resolveProbe) => {
     let settled = false;
     const socket = net.connect({ host: "127.0.0.1", port });
