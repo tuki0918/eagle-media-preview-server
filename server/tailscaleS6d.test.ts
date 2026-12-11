@@ -19,12 +19,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function fakeTailscale(profiles = [profile("a", {})], allowlist: unknown[] = [BUNDLE]) {
+async function fakeTailscale(profiles = [profile("a", {})], allowlist: unknown[] = [BUNDLE], commands = fakeCommands()) {
   const api = await startFakeLocalApi(profiles);
   cleanups.push(() => api.close());
   const tree = await makeStateTree(api.port);
   cleanups.push(() => tree.cleanup());
-  const access = { stateDir: tree.dir, allowlist, runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid };
+  const access = { stateDir: tree.dir, allowlist, runCommand: commands.runCommand, appExists: commands.appExists, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid };
   const readName = createTailscaleNameReader({ platform: "darwin", access });
   return { api, tree, access, readName };
 }
@@ -316,4 +316,48 @@ test("S6d fix 1 (finding 5): started without the name, then Tailscale connects: 
   const after = await forwarding.read();
   assert.deepEqual(after.forwarding.offers.map((entry: { action: string }) => entry.action), ["turn_on"]);
   assert.equal(t.api.posts().length, 0);
+});
+
+test("S6d fix 2 (finding 1): Host changed to 0.0.0.0 during a read that found a new name: the start is refused and neither the address nor the epoch changes", async () => {
+  const paused = pausedReader(() => ({ kind: "name", dnsName: OTHER, origin: `https://${OTHER}` }));
+  const m = await manager(paused.readName);
+  await m.manager.stop();
+  const starting = m.manager.start();
+  await paused.reading;
+  await m.writer.save({ host: "0.0.0.0" });
+  const epoch = await m.epoch();
+  paused.release();
+  const started = await starting;
+  assert.equal(started.state, "blocked");
+  assert.equal(started.startBlock?.code, "remote_and_lan");
+  assert.equal((await m.saved()).externalUrl, `https://${DNS}`, "the derived address isn't saved");
+  assert.equal(await m.epoch(), epoch, "no URL change");
+});
+
+test("S6d fix 2 (finding 3): a bundle whose identifier can't be read is a failed read at start (no route, the warning); only an absent bundle is the copy path", async () => {
+  const unreadable = await fakeTailscale([profile("a", {})], [BUNDLE], fakeCommands({ identifierUnreadable: true }));
+  assert.deepEqual(await unreadable.readName(), { kind: "unusable", reason: "unconfirmed" });
+  const view = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: unreadable.access }).read();
+  assert.equal(view.reason, "unconfirmed");
+  assert.equal(view.verified, true, "no field: a reason with the next step");
+  const started = await (await manager(unreadable.readName)).manager.start();
+  assert.equal(started.state, "running");
+  assert.deepEqual(started.tailscaleName, { kind: "unusable", reason: "unconfirmed" });
+  assert.equal(started.activeOrigin, "");
+  assert.equal(unreadable.api.requests.length, 0, "nothing is asked of Tailscale after a refused check");
+
+  const absent = await fakeTailscale([profile("a", {})], [BUNDLE], fakeCommands({ identifier: null }));
+  assert.deepEqual(await absent.readName(), { kind: "copy", reason: "not_installed" });
+  const kept = await manager(absent.readName, { externalUrl: `https://${DNS}:8443` });
+  assert.equal((await kept.manager.start()).url, `https://${DNS}:8443`);
+
+  // The default absence check: a path that doesn't exist is absent; an existing bundle isn't.
+  const dir = await mkdtemp(join(tmpdir(), "emps-app-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const failing = async () => ({ code: 1, stdout: "" });
+  const missingApp = createTailscaleNameReader({ platform: "darwin", access: { appPath: join(dir, "Tailscale.app"), runCommand: failing } });
+  assert.deepEqual(await missingApp(), { kind: "copy", reason: "not_installed" });
+  await writeFile(join(dir, "Present.app"), "");
+  const presentApp = createTailscaleNameReader({ platform: "darwin", access: { appPath: join(dir, "Present.app"), runCommand: failing } });
+  assert.deepEqual(await presentApp(), { kind: "unusable", reason: "unconfirmed" });
 });

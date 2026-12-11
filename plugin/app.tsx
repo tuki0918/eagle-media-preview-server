@@ -7,7 +7,7 @@ import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
 import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { CHECK_STOPPED, checkCaption, checkNotOfferedText, d10For, DIALOG_TITLE, dialogs, endpointState, lineOrigin, startBlockedMessage, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
+import { CHECK_STOPPED, checkCaption, checkNotOfferedText, d10For, DIALOG_TITLE, dialogs, endpointState, lineOrigin, RESTART_FOR_ADDRESS, startBlockedMessage, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm, type HttpsFileField } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
@@ -230,19 +230,27 @@ function App() {
   // The running viewer doesn't answer on the saved address (review s6d-1 finding 5): its Endpoint and
   // QR are local or LAN, and nothing offers Check or forwarding to it until a restart.
   const runningWithoutRoute = serverState === "running" && tailscaleOn && (Boolean(runningWithoutName) || status.activeOrigin === "");
+  // The origin the running viewer answers on, as the manager reports it; null while stopped or from a
+  // manager that doesn't report it (then the saved address is the running one).
+  const activeOrigin = serverState === "running" && typeof status.activeOrigin === "string" ? status.activeOrigin : null;
+  // Running on an earlier address than the saved one (review s6d-2 finding 2): the view describes the
+  // saved address, so none of its state is shown as the running viewer's; a restart applies it.
+  const restartForAddress = tailscaleOn && Boolean(activeOrigin) && activeOrigin !== originOfAddress(savedExternalUrl);
+  // The view's forwarding state and Check apply to the running viewer only when they describe its origin.
+  const viewIsForRunning = activeOrigin === null || Boolean(tailscaleView?.available && activeOrigin !== "" && tailscaleView.address.origin === activeOrigin);
   // Why Tailscale's name can't be used now, in Tailscale mode on the verified path.
   const nameProblem = !tailscaleOn || !verifiedPath || !tailscaleView ? null
     : !tailscaleView.available ? tailscaleView.reason
     : !tailscaleView.httpsReady ? "https_off"
     : null;
-  const problemText = runningWithoutName ? tailscaleProblemLine(runningWithoutName, true) : nameProblem ? tailscaleProblemLine(nameProblem, false) : null;
+  const problemText = runningWithoutName ? tailscaleProblemLine(runningWithoutName, true) : restartForAddress ? RESTART_FOR_ADDRESS : nameProblem ? tailscaleProblemLine(nameProblem, false) : null;
   const windows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || "");
   const startBlock = serverState === "running" ? null : status.startBlock ?? null;
   const blocked = startBlock ? startBlockedMessage(startBlock.code, savedExternalUrl) : null;
-  const route: Route = tailscaleOn && !runningWithoutRoute ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
+  const route: Route = (activeOrigin !== null ? activeOrigin !== "" : tailscaleOn && !runningWithoutRoute) ? "tailscale" : httpsEnabled ? "https" : publicNetwork ? "lan" : "local";
   // The service's classification describes the configured address only when that address names
   // this Mac; a manual address it doesn't classify keeps its QR, action and route line (Hammer S6b-2 5).
-  const verifiedView = tailscaleOn && !runningWithoutRoute && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
+  const verifiedView = tailscaleOn && !runningWithoutRoute && viewIsForRunning && switchAvailable && tailscaleView?.available && tailscaleView.addressSet && tailscaleView.addressMatches ? tailscaleView : null;
   // Switch path, running in Tailscale mode, but nothing forwards the address to this server yet (Jelly S6b 2).
   const forwardingMissing = serverState === "running" && Boolean(verifiedView && FORWARDING_MISSING_CODES.has(verifiedView.forwarding.code));
   const endpointBase = endpointState({ state: serverState, route, url: status.url || "", externalOrigin: tailscaleOn ? status.url || "" : "", blocked: blocked?.message ?? null });
@@ -259,7 +267,7 @@ function App() {
   // answer is local (S6c 6; Hammer S6c 2). Running, it is offered for this Mac's verified address or
   // while Tailscale isn't connected; the copy path and a manual address naming another device keep
   // Open in browser: the plugin can't check them (§8.2; Hammer S6b-2 5).
-  const checkShown = tailscaleOn && (serverState !== "running" || (!runningWithoutRoute && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected))));
+  const checkShown = tailscaleOn && (serverState !== "running" || (!runningWithoutRoute && !restartForAddress && (Boolean(verifiedView) || (Boolean(forwardingRef.current) && notConnected))));
   const tailscalePort = Number(savedSettings.port) || 41532;
   // One line with its one action in Server Status, the same line the Tailscale tab shows (S6c 2).
   const statusForwarding = statusForwardingLine(switchAvailable ? tailscaleView : null, { port: tailscalePort, endpointOrigin, tailscaleOn, copyPath: !verifiedPath, running: serverState === "running" });
@@ -1588,7 +1596,7 @@ function App() {
               showAddress={showAddress}
               // The tab's status line already says not connected or certificates off; it adds only
               // that the running server started without its address.
-              problem={runningWithoutName ? problemText : null}
+              problem={runningWithoutName || restartForAddress ? problemText : null}
               check={checkShown ? { disabled: formDisabled || tailscaleBusy, onClick: () => void checkConnection() } : null}
               checkNote={shownCheckNote}
               address={{
@@ -1815,6 +1823,15 @@ function sameMapping(next: Offer, chosen: Offer) {
 function sameSettingsExcept(a: PluginSettings, b: PluginSettings, keys: string[]) {
   const pick = (value: PluginSettings) => (Object.keys(value) as Array<keyof PluginSettings>).filter((key) => !keys.includes(key) && key !== "blockedAddresses" && value[key] !== undefined).sort().map((key) => [key, value[key]]);
   return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
+}
+
+/** The origin of a saved address, as the manager reports origins ("" when it has none). */
+function originOfAddress(externalUrl: string) {
+  try {
+    return externalUrl ? new URL(externalUrl).origin : "";
+  } catch {
+    return "";
+  }
 }
 
 /** P of a saved address: 443 without a port (§7.4). */

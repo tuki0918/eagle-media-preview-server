@@ -1082,10 +1082,16 @@ function createServerManager({
       const read: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
       const readFor = settings.externalUrl;
       let observed: PluginSettings | null = null;
+      let blockedNow: StartBlock | null = null;
       let derived = false;
       const current: PluginSettings = await settingsStore.save((now) => {
         observed = now;
-        if (now.externalUrl !== readFor || read.kind !== "name" || externalOrigin(now.externalUrl) === read.origin) return null;
+        if (now.externalUrl !== readFor) return null;
+        // Fields another writer saved during the read are checked like any start, before anything is
+        // written: a refused start leaves the address and the session epoch as they are (review s6d-2
+        // finding 1).
+        blockedNow = startBlockFor(now, legacyHttpsHold);
+        if (blockedNow || read.kind !== "name" || externalOrigin(now.externalUrl) === read.origin) return null;
         derived = true;
         return { externalUrl: read.origin };
       }, { legacyHttpsHold });
@@ -1094,8 +1100,9 @@ function createServerManager({
         settings = current;
         continue;
       }
+      if (blockedNow) return { block: blockedNow, settings: current };
       if (derived) logSystemEvent("settings_changed", { fields: ["externalUrl"] });
-      // Fields another writer saved during the read are checked like any start.
+      // The derived address itself is checked like any start too.
       const after = startBlockFor(current, legacyHttpsHold);
       if (after) return { block: after, settings: current };
       return { settings: current, served: read.kind === "unusable" ? { ...current, externalUrl: "" } : current, read };

@@ -1475,3 +1475,32 @@ test("S6d fix 1 (review coverage): on the copy path a status toggle saves only i
     p.close();
   }
 });
+
+// ---- S6d fix round 2 (code-review-s6d-2.md) ----
+
+test("S6d fix 2 (finding 2): running on address A with B saved since: the QR and Endpoint are A's, not muted by B's forwarding state, no Check, and a restart is asked for", async () => {
+  const other = "https://studio-mac-2.tail1234.ts.net";
+  // The view describes the saved address B: forwarding off there, with Turn on and a Check offer.
+  const check = { bound: { profileId: "p", nodeId: "n", host: "studio-mac-2.tail1234.ts.net", servePort: 443, viewerPort: 41532, address: "100.64.0.1", origin: other } };
+  const forB = { ...view("off", { targetPort: null, offers: [offer("turn_on")], check }), identity: { profileId: "p", nodeId: "n", dnsName: "studio-mac-2.tail1234.ts.net" }, address: { host: "studio-mac-2.tail1234.ts.net", servePort: 443, origin: other } };
+  const p = await panel({ status: { ...stoppedTailscale({ externalUrl: other }), state: "running", url: ORIGIN, activeOrigin: ORIGIN }, forwarding: fakeForwarding(forB) });
+  try {
+    const restart = "The server still uses its earlier Tailscale address. Restart the server to use the saved one.";
+    await waitFor(() => statusLineText(p) === restart);
+    assert.equal(p.doc.querySelector('[data-testid="tailscaleProblem"]')?.textContent, restart);
+    assert.equal(p.doc.querySelector<HTMLTextAreaElement>("#accessUrl")!.value, ORIGIN);
+    assert.equal(p.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted"), null);
+    assert.equal(p.doc.querySelector('[data-testid="qrCaption"]')?.textContent, "Open on a device with Tailscale turned on.");
+    assert.equal(p.button("Check connection"), undefined);
+  } finally {
+    p.close();
+  }
+  // The same view once the running viewer serves B: its state applies again.
+  const q = await panel({ status: { ...stoppedTailscale({ externalUrl: other }), state: "running", url: other, activeOrigin: other }, forwarding: fakeForwarding(forB) });
+  try {
+    await waitFor(() => q.doc.querySelector('[aria-label="QR code"] img')?.getAttribute("data-muted") === "true");
+    assert.equal(q.doc.querySelector('[data-testid="tailscaleProblem"]'), null);
+  } finally {
+    q.close();
+  }
+});

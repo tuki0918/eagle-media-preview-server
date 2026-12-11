@@ -67,7 +67,9 @@ test("app checks: requirement fails, wrong identifier, App Store, Windows, bundl
     ["requirement fails", { commands: fakeCommands({ codesignCode: 3 }) }, "unconfirmed"],
     ["wrong identifier", { commands: fakeCommands({ identifier: "com.example.tailscale" }) }, "unconfirmed"],
     ["App Store", { commands: fakeCommands({ identifier: "io.tailscale.ipn.macos" }) }, "app_store"],
-    ["not installed", { commands: fakeCommands({ identifier: null as never }) }, "not_installed"],
+    ["not installed", { commands: fakeCommands({ identifier: null }) }, "not_installed"],
+    // Review s6d-2 finding 3: the bundle is there, its identifier can't be read: a failed read.
+    ["identifier unreadable", { commands: fakeCommands({ identifierUnreadable: true }) }, "unconfirmed"],
     ["bundle short version", { commands: fakeCommands({ shortVersion: "1.106.5" }) }, "not_allowlisted"],
     ["bundle version", { commands: fakeCommands({ version: "101.106.5" }) }, "not_allowlisted"],
     ["empty allowlist", { allowlist: [] }, "not_allowlisted"],

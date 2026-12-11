@@ -137,6 +137,12 @@ export function tailscaleProblemLine(reason: string, started: boolean) {
   return started ? `The server started without its Tailscale address. ${step}, then restart the server.` : `${step}.`;
 }
 
+/**
+ * The running server answers on an earlier Tailscale address than the saved one (saved since it
+ * started, by another window or the CLI): the restart applies it (review s6d-2 finding 2).
+ */
+export const RESTART_FOR_ADDRESS = "The server still uses its earlier Tailscale address. Restart the server to use the saved one.";
+
 /** Check connection while the server is stopped: nothing is sent (S6c 6). */
 export const CHECK_STOPPED = "The server is stopped. Start it, then check.";
 
@@ -358,7 +364,7 @@ export function allTexts(): string[] {
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(NOT_CONNECTED_LINE, tailscaleProblemLine("not_connected", true), tailscaleProblemLine("https_off", false), tailscaleProblemLine("unconfirmed", true), CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  texts.push(NOT_CONNECTED_LINE, tailscaleProblemLine("not_connected", true), tailscaleProblemLine("https_off", false), tailscaleProblemLine("unconfirmed", true), RESTART_FOR_ADDRESS, CHECK_STOPPED, HTTPS_OFF_TEXT, HTTPS_OFF_LINE, help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
   texts.push(banners.b1.message, banners.b1.detail, banners.b2.message, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

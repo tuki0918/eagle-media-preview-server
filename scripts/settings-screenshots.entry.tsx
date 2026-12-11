@@ -51,8 +51,9 @@ const tailscaleView = {
 } as unknown as View;
 const root = document.getElementById("root")!;
 const tab = (new URLSearchParams(location.search).get("tab") || "connection") as SettingsTab;
-// A library only shows Online while the server runs, and a running server locks the settings.
-const serverRunning = tab === "libraries";
+// A library only shows Online while the server runs, and a running server locks the settings. The
+// Tailscale tab shows the running, forwarding-on state, with Check connection (review s6d-2 finding 4).
+const serverRunning = tab === "libraries" || tab === "tailscale";
 
 createRoot(root).render(
   <SettingsForm
@@ -83,8 +84,9 @@ createRoot(root).render(
         tailscaleOn
         mode={{ checked: true, disabled: false, onChange: noop }}
         showAddress={false}
-        address={{ value: origin, saved: origin, disabled: false, running: false, suggestion: "", onChange: noop, onSave: noop, onUseSuggestion: noop }}
-        deviceAddresses={{ checked: false, disabled: false, onChange: noop }}
+        check={{ disabled: false, onClick: noop }}
+        address={{ value: origin, saved: origin, disabled: serverRunning, running: serverRunning, suggestion: "", onChange: noop, onSave: noop, onUseSuggestion: noop }}
+        deviceAddresses={{ checked: false, disabled: serverRunning, onChange: noop }}
         onButton={noop}
         onCopyCommand={noop}
         onOpenLink={noop}

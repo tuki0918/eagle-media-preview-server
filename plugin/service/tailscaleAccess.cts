@@ -89,6 +89,8 @@ interface AccessOptions {
   stateDir?: string;
   allowlist?: readonly AllowedBuild[];
   runCommand?: RunCommand;
+  /** Whether the app bundle is there at all (tests). Default: lstat of the bundle path. */
+  appExists?: (appPath: string) => Promise<boolean>;
   /** The owner tailscaled's files must have. Tests use their own uid and gid. */
   expectedOwnerUid?: number;
   expectedAdminGid?: number;
@@ -112,10 +114,28 @@ async function bundleValue(runCommand: RunCommand, appPath: string, key: string)
   return /^[\x21-\x7e]{1,64}$/.test(value) ? value : null;
 }
 
+/**
+ * Whether the bundle is absent: only a path that doesn't exist is. Anything else (it exists, or
+ * lstat fails another way) is a bundle the plugin couldn't read (review s6d-2 finding 3).
+ */
+async function appExistsDefault(appPath: string): Promise<boolean> {
+  try {
+    await lstat(appPath);
+    return true;
+  } catch (error) {
+    return !(isNodeError(error) && (error.code === "ENOENT" || error.code === "ENOTDIR"));
+  }
+}
+
 /** The app checks of §8.0 items 1 and 2 (the bundle half of the pair). */
-async function verifyApp({ appPath = TAILSCALE_APP, allowlist = TAILSCALE_ALLOWLIST, runCommand = runCommandDefault }: AccessOptions) {
+async function verifyApp({ appPath = TAILSCALE_APP, allowlist = TAILSCALE_ALLOWLIST, runCommand = runCommandDefault, appExists = appExistsDefault }: AccessOptions) {
   const identifier = await bundleValue(runCommand, appPath, "CFBundleIdentifier");
-  if (identifier === null) throw new TailscaleAccessError("not_installed", "Tailscale isn't installed in /Applications");
+  // Not installed only when the bundle is absent; an identifier that can't be read from a bundle
+  // that is there (plutil failed or timed out) is a failed read, not the copy path.
+  if (identifier === null) {
+    if (!await appExists(appPath)) throw new TailscaleAccessError("not_installed", "Tailscale isn't installed in /Applications");
+    throw new TailscaleAccessError("unconfirmed", "The plugin couldn't read the Tailscale app's identifier");
+  }
   if (identifier === APP_STORE_BUNDLE_ID) throw new TailscaleAccessError("app_store", "The App Store app uses the copy path");
   if (identifier !== STANDALONE_BUNDLE_ID) throw new TailscaleAccessError("unconfirmed", "Not the standalone Tailscale app");
   const signature = await runCommand(CODESIGN, ["--verify", "--strict", "--deep", "--all-architectures", `-R=${SIGNATURE_REQUIREMENT}`, appPath]);

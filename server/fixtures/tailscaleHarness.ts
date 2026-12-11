@@ -33,7 +33,7 @@ export async function harness(cleanups: Array<() => unknown>, { profiles, port, 
   const forwarding = createTailscaleForwarding({
     platform: "darwin",
     serverState: async () => ({ ...server }),
-    access: { stateDir: tree.dir, allowlist, runCommand: commands.runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid, ...(requestDeadlineMs ? { requestDeadlineMs } : {}) },
+    access: { stateDir: tree.dir, allowlist, runCommand: commands.runCommand, appExists: commands.appExists, expectedOwnerUid: process.getuid!(), expectedAdminGid: tree.gid, ...(requestDeadlineMs ? { requestDeadlineMs } : {}) },
     probe: async (target: number) => {
       probes.push(target);
       return probe ? probe(target) : probePort(target);

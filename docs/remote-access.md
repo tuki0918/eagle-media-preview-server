@@ -148,7 +148,7 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - If pages load but videos stall on one network only, try another network.
 - With the command: the Terminal window is still open.
 - The panel says "Something is listening on port <port>, and Tailscale is set to forward to it": turn forwarding off, or stop that app.
-- **Check connection** in **Settings → Tailscale** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs, it is there once forwarding to this server is on. With the command, with an address of another device, or after a start without the Tailscale address, it isn't; click the Endpoint in **Server Status** to open the address in your browser instead (after a start without the address, restart the server first).
+- **Check connection** in **Settings → Tailscale** tells you whether this Mac reached the server at its address, and what went wrong if it didn't. While the server is stopped it is there whenever Tailscale mode is on, and says "The server is stopped. Start it, then check." While it runs, it is there for this Mac's address: with forwarding on it checks the connection, and with forwarding off it says to turn forwarding on first. With the command, with an address of another device, or after a start without the Tailscale address, it isn't; click the Endpoint in **Server Status** to open the address in your browser instead (after a start without the address, restart the server first).
 
 ## 7. Moving from built-in HTTPS
 

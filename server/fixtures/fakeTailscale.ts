@@ -199,20 +199,25 @@ export async function makeStateTree(port: number, { token = TOKEN, dirMode = 0o7
 
 export interface CommandCall { file: string; args: readonly string[] }
 
-/** codesign and plutil as the app checks call them; `codesignCode` 0 passes the requirement. */
-export function fakeCommands({ identifier = "io.tailscale.ipn.macsys", shortVersion = BUNDLE.bundleShortVersion, version = BUNDLE.bundleVersion, codesignCode = 0 } = {}) {
+/**
+ * codesign and plutil as the app checks call them; `codesignCode` 0 passes the requirement. The
+ * bundle is there unless `identifier` is null (not installed); `identifierUnreadable` makes plutil
+ * fail for the identifier of a bundle that is there (a failed or timed-out read).
+ */
+export function fakeCommands({ identifier = "io.tailscale.ipn.macsys" as string | null, shortVersion = BUNDLE.bundleShortVersion, version = BUNDLE.bundleVersion, codesignCode = 0, identifierUnreadable = false } = {}) {
   const calls: CommandCall[] = [];
   const runCommand = async (file: string, args: readonly string[]) => {
     calls.push({ file, args });
     if (file === "/usr/bin/codesign") return { code: codesignCode, stdout: "" };
     if (file === "/usr/bin/plutil") {
-      const values: Record<string, string | null> = { CFBundleIdentifier: identifier, CFBundleShortVersionString: shortVersion, CFBundleVersion: version };
+      const values: Record<string, string | null> = { CFBundleIdentifier: identifierUnreadable ? null : identifier, CFBundleShortVersionString: shortVersion, CFBundleVersion: version };
       const value = values[args[1]];
       return value == null ? { code: 1, stdout: "" } : { code: 0, stdout: `${value}\n` };
     }
     return { code: 127, stdout: "" };
   };
-  return { calls, runCommand };
+  const appExists = async () => identifier !== null;
+  return { calls, runCommand, appExists };
 }
 
 export function profile(id: string, config: unknown, overrides: Partial<FakeProfile> = {}): FakeProfile {
