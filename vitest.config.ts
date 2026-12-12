@@ -16,6 +16,8 @@ export default defineConfig({
   test: {
     env: { TEMP: testTmpDir, TMP: testTmpDir, TMPDIR: testTmpDir, EAGLE_MEDIA_PREVIEW_LOG_DIR: join(testTmpDir, "logs") },
     environment: "node",
+    // A fake Eagle API endpoint for the viewers that read through Eagle (see the file).
+    globalSetup: ["server/fixtures/fakeEagle.ts"],
     globals: true,
     include: [
       "src/**/*.test.ts",

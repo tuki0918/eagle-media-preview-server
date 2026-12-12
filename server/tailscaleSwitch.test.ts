@@ -13,7 +13,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const OTHER = { TCP: { "8443": { HTTPS: true } }, Web: { [`${DNS}:8443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } } };
+// Another app's port in the fake Serve settings: a free port of this test's, so the real probe never
+// reaches a service on this Mac (nothing listens on it, as for 3000 before).
+const APP = await freePort();
+const OTHER = { TCP: { "8443": { HTTPS: true } }, Web: { [`${DNS}:8443`]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${APP}` } } } } };
 const merge = (...configs: any[]) => {
   const out: any = {};
   for (const config of configs) for (const [key, value] of Object.entries(config)) out[key] = { ...(out[key] ?? {}), ...(value as object) };
@@ -132,7 +135,7 @@ test("Turn off removes only the exact mapping; other handlers on P → nothing r
 });
 
 test("null: unset store and a store read failure → 'no Serve settings' → the no-Serve-settings dialog; Turn on replaces what was stored", async () => {
-  for (const storeFailure of [undefined, mapping(8443, 3000)]) {
+  for (const storeFailure of [undefined, mapping(8443, APP)]) {
     const h = await harness(cleanups, { profiles: [profile("a", null, storeFailure ? { storeFailure } : {})] });
     const view = await h.forwarding.read();
     assert.equal(view.forwarding.code, "null_config");
@@ -174,7 +177,7 @@ test("null: changes while the no-Serve-settings dialog is open → no POST; a ne
 });
 
 test("bound target: n changes to m with the same structure while the change-port dialog, the forwarding question, the port-in-use dialog or the Turn off dialog is open → no POST; Also forwarded acts on P' only", async () => {
-  const h = await harness(cleanups, { profiles: [profile("a", mapping(443, 3000))], listening: false, probe: async () => "refused" });
+  const h = await harness(cleanups, { profiles: [profile("a", mapping(443, APP))], listening: false, probe: async () => "refused" });
   const d8 = await h.forwarding.read();
   const off = offerFor(d8, "turn_off");
   const move = offerFor(d8, "move");
@@ -235,7 +238,7 @@ test("profile: a switch to a profile with a different config before the POST →
   const starts: Array<[string, (port: number) => any, number | null]> = [
     ["turn_on", () => structuredClone(OTHER), null],
     ["turn_off", (port) => merge(OTHER, mapping(443, port)), null],
-    ["move", () => merge(OTHER, mapping(443, 3000)), 3000],
+    ["move", () => merge(OTHER, mapping(443, APP)), APP],
   ];
   for (const [action, start] of starts) {
     const h = await harness(cleanups, { profiles: [profile("a", null), profile("b", null)], port: base, listening: false, probe: async () => "refused" });
@@ -260,7 +263,7 @@ test("consistent read for Turn on, Turn off, Move and after the no-Serve-setting
     ["turn_on", () => ({})],
     ["turn_on after D14", () => null],
     ["turn_off", (port) => mapping(443, port)],
-    ["move", () => mapping(443, 3000)],
+    ["move", () => mapping(443, APP)],
   ];
   for (const [name, start] of starts) {
     const action = name.split(" ")[0];
@@ -298,7 +301,7 @@ test("profile: a switch away and back before the write lands is not detectable: 
 });
 
 test("Move: one POST that changes only the root Proxy; probe accepted → no POST; 412 → unchanged", async () => {
-  const start = merge(OTHER, mapping(443, 3000));
+  const start = merge(OTHER, mapping(443, APP));
   const h = await harness(cleanups, { profiles: [profile("a", structuredClone(start))], listening: false });
   const move = offerFor(await h.forwarding.read(), "move");
   const result = await h.forwarding.act(move);
@@ -327,7 +330,7 @@ test("Move: one POST that changes only the root Proxy; probe accepted → no POS
 });
 
 test("no answer to a POST: the line shows what a fresh read reports (late commit before or after it), or 'doesn't know' when the read fails", async () => {
-  const start = mapping(443, 3000);
+  const start = mapping(443, APP);
   for (const when of ["before the after-read", "after the after-read", "read fails"]) {
     const h = await harness(cleanups, { profiles: [profile("a", structuredClone(start))], listening: false, probe: async () => "refused", requestDeadlineMs: 300 });
     const offer = offerFor(await h.forwarding.read(), "move");
@@ -345,7 +348,7 @@ test("no answer to a POST: the line shows what a fresh read reports (late commit
       assert.equal(result.view.commands.status, "tailscale serve status --json");
     } else {
       assert.equal(result.kind, "no_answer");
-      assert.equal(result.view.forwarding.targetPort, when === "before the after-read" ? h.server.port : 3000);
+      assert.equal(result.view.forwarding.targetPort, when === "before the after-read" ? h.server.port : APP);
     }
     h.api.heldCommits.splice(0).forEach((commit) => commit());
     assert.equal(h.api.posts().length, 1, "nothing is retried");
