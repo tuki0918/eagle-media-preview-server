@@ -1367,7 +1367,7 @@ test("the verified plugin: Set up Tailscale asks about this Mac's name read now,
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes(changes ? "refused" : "resolve"), { timeoutMs: 5000 });
       const question = p.dialogs.find((shown) => shown.message === "Use the saved Tailscale address?")!;
-      assert.equal(question.detail, `Built-in HTTPS turns off and ${now} is saved. The server stays stopped until you start it.`, `${changes}: the name read now`);
+      assert.equal(question.detail, `Built-in HTTPS turns off and ${now} is saved. The server stays stopped until you start it. When you start the server, the plugin reads this Mac's Tailscale name again.`, `${changes}: the name read now`);
       assert.deepEqual(question.buttons, ["Cancel", "Use this address"]);
       const file = JSON.parse(await readFile(filePath, "utf8"));
       if (changes) {

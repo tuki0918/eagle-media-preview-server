@@ -1469,8 +1469,9 @@ function App() {
     const revision = status.settingsRevision;
     if (saved && legacyHeld) {
       const address = await Promise.resolve(managerRef.current?.legacyTailscaleAddress?.()).catch(() => null) || saved;
-      // Change address only where the tab has an address field.
-      const choice = await ask(dialogs.useSavedAddress(address, showAddress ? "Settings, Tailscale" : null));
+      // Change address only where the tab has an address field; without one the address is this
+      // Mac's name, which Start reads again.
+      const choice = await ask(dialogs.useSavedAddress(address, showAddress ? "Settings, Tailscale" : null, !showAddress));
       if (choice === "change") openSettingsTab("tailscale");
       if (choice !== "use") return;
       const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { savingSettings: true });
