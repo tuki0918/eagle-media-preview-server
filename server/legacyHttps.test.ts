@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterEach, test } from "vitest";
 
@@ -400,7 +401,8 @@ const password = (settingsPath: string) => `turn on password protection in ${til
 // The settings file named with --settings, on a line of its own after the instructions.
 const fileLines = (settingsPath: string) => ["  <file>, as one argument:", `    ${settingsPath}`].join("\n");
 
-test("held CLI: a --settings path with spaces or a quote is printed on its own line, as it is, and the command names it with a placeholder", async () => {
+// A held CLI run whose --settings path has spaces, a quote and a dollar sign: its output, and the path it printed.
+async function heldWithAwkwardSettingsPath() {
   const dir = join(await tempDir(), "migration with spaces");
   await mkdir(dir, { recursive: true });
   const photos = await createLibrary(dir);
@@ -412,14 +414,23 @@ test("held CLI: a --settings path with spaces or a quote is printed on its own l
     .then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
   assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
   const text = lines.join("\n");
+  const all = text.split("\n");
+  const printed = all[all.indexOf("  <file>, as one argument:") + 1].slice(4);
+  return { settingsPath, text, printed };
+}
+
+test("held CLI: a --settings path with spaces or a quote is printed on its own line, as it is, and the command names it with a placeholder", async () => {
+  const { settingsPath, text, printed } = await heldWithAwkwardSettingsPath();
   // No quoting for a guessed shell: the command has the placeholder, and the path is a line of its own.
   assert.match(text, /\(open it with --panel --settings <file>\),$/m);
   assert.ok(text.includes(fileLines(settingsPath)), text);
   // The printed path, as one argument, names that file.
-  const all = text.split("\n");
-  const printed = all[all.indexOf("  <file>, as one argument:") + 1].slice(4);
   assert.equal(parseArgs(["--panel", "--settings", printed]).settingsPath, settingsPath);
-  // POSIX: the path, single-quoted, stays one argument with its spaces, quote and dollar sign.
+});
+
+// Only where a POSIX shell exists; native Windows has none at /bin/sh.
+test.skipIf(!existsSync("/bin/sh"))("held CLI, POSIX shell only (skipped without /bin/sh): the printed --settings path, single-quoted, stays one argument with its spaces, quote and dollar sign", async () => {
+  const { settingsPath, printed } = await heldWithAwkwardSettingsPath();
   const quoted = `'${printed.replace(/'/g, "'\\''")}'`;
   const words = require("node:child_process").execFileSync("/bin/sh", ["-c", `printf '%s\\n' --panel --settings ${quoted}`], { encoding: "utf8" }).split("\n").slice(0, -1);
   assert.deepEqual(words, ["--panel", "--settings", settingsPath]);
