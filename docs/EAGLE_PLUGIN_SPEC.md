@@ -56,7 +56,7 @@ Defaults and how to change them:
 | Viewer server port | `41532` | **Settings → General → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
-| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale URL** field, the address `tailscale serve` printed (see [docs/remote-access.md](remote-access.md)) |
+| Tailscale URL (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale URL** field, the address `tailscale serve` printed (see [docs/remote-access.md](remote-access.md)) |
 | Tailscale on or off (`tailscaleEnabled`) | absent | **Settings → Tailscale**: the **Tailscale** toggle. Off keeps `externalUrl` but doesn't serve it. Absent (a file saved before this setting): on exactly when `externalUrl` is set |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
@@ -71,16 +71,16 @@ All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields un
 
 The server identifies each visitor by the address of the connection it receives. Tailscale Serve runs on this computer and opens that connection itself, so everyone who comes in through it appears as this computer (`127.0.0.1`). In **Activity**, those visitors share one Devices row, cannot be blocked one by one, and share the sign-in lockout per user name. Devices on the same network are shown and blocked by their own address.
 
-For a Tailscale address (a `*.ts.net` name), the server reads the device's address from the `X-Forwarded-For` header that Tailscale Serve sets. For any other address, it does so only with `trustForwardedFor: true` in `settings.json`, which the panel doesn't show. In both cases:
+For a Tailscale URL (a `*.ts.net` name), the server reads the device's address from the `X-Forwarded-For` header that Tailscale Serve sets. For any other address, it does so only with `trustForwardedFor: true` in `settings.json`, which the panel doesn't show. In both cases:
 
-- only for requests on the Tailscale route: from this computer, for the configured Tailscale address (`externalUrl`);
+- only for requests on the Tailscale route: from this computer, for the configured Tailscale URL (`externalUrl`);
 - only when the request has exactly one `X-Forwarded-For` line holding one IP address, without a port. Anything else falls back to this computer.
 
 That address is then used for the Activity log, blocked addresses, and the sign-in lockout.
 
 This works with a front end that replaces the header with the one address it saw, as Tailscale Serve does. A front end that adds its address to a header the device sent produces a list, which is never believed: everyone coming through it appears as this computer.
 
-Other tunnels and reverse proxies on this computer are not supported. They use their own host names, which the server refuses (`421`), and a request from this computer that carries a forwarding header is not treated as the computer's own browser. A `"trustForwardedFor": true` saved by an older version without a Tailscale address has no effect, and Activity shows "Device addresses are now read only for Tailscale connections." once.
+Other tunnels and reverse proxies on this computer are not supported. They use their own host names, which the server refuses (`421`), and a request from this computer that carries a forwarding header is not treated as the computer's own browser. A `"trustForwardedFor": true` saved by an older version without a Tailscale URL has no effect, and Activity shows "Device addresses are now read only for Tailscale connections." once.
 
 ### Access log
 
@@ -226,7 +226,7 @@ A `sharedLibraries` entry with `access: "selected"` can be opened only by the us
 
 `blockedAddresses` holds single addresses or CIDR ranges, managed from **Activity → Blocked addresses**; changes apply to the running server without a restart. Entries that overlap loopback (`127.0.0.0/8`, `::1`) are rejected.
 
-`trustForwardedFor` defaults to `false` and isn't shown in the panel. A Tailscale address doesn't need it; see [Device addresses behind Tailscale](#device-addresses-behind-tailscale). `externalUrl` holds the Tailscale address, `https://<name>.ts.net` with an optional port; see [docs/remote-access.md](remote-access.md). `tailscaleEnabled` turns its use on or off: `false` keeps the address but serves this computer or the network only, and changing what is served renews the sign-in epoch. Without `tailscaleEnabled`, the address is used whenever it is set. Tailscale and Public Network are exclusive in every settings write: Public Network is any `host` other than this computer (`127.x.x.x`, `::1` or `localhost`), so `0.0.0.0`, `::` and a LAN address all count. Turning one on with its switch turns the other off in the same write; for example, Public Network off saves `127.0.0.1`. A write that would leave Tailscale on with such a `host` is refused, from the plugin, the standalone panel or its full settings form. A file edited by hand to both still loads and takes writes that leave both as they are or turn one off, and its start is refused with `remote_and_lan`, also before an address is saved. With the switch on and this computer's bind, a first run starts without an address.
+`trustForwardedFor` defaults to `false` and isn't shown in the panel. A Tailscale URL doesn't need it; see [Device addresses behind Tailscale](#device-addresses-behind-tailscale). `externalUrl` holds the Tailscale URL, `https://<name>.ts.net` with an optional port; see [docs/remote-access.md](remote-access.md). `tailscaleEnabled` turns its use on or off: `false` keeps the address but serves this computer or the network only, and changing what is served renews the sign-in epoch. Without `tailscaleEnabled`, the address is used whenever it is set. Tailscale and Public Network are exclusive in every settings write: Public Network is any `host` other than this computer (`127.x.x.x`, `::1` or `localhost`), so `0.0.0.0`, `::` and a LAN address all count. Turning one on with its switch turns the other off in the same write; for example, Public Network off saves `127.0.0.1`. A write that would leave Tailscale on with such a `host` is refused, from the plugin, the standalone panel or its full settings form. A file edited by hand to both still loads and takes writes that leave both as they are or turn one off, and its start is refused with `remote_and_lan`, also before an address is saved. With the switch on and this computer's bind, a first run starts without an address.
 
 `uploadMaxSizeMB` (a whole number, default `2048`, which is 2 GB) and `uploadTimeoutMinutes` (default `60`, up to 1440) are not shown in the panel either. A value that can't be read falls back to its default, and a timeout above its maximum is lowered to the maximum. `uploadTimeoutMinutes` is the time allowed to receive any whole request, so raise it along with a larger size limit: the default covers 2 GB at about 0.6 MB/s.
 
@@ -547,7 +547,7 @@ Main status fields:
 2. Assign Viewer, Editor, or Admin roles
 3. Enable Password protection
 4. To protect credentials and sessions on the wire from other devices, use Tailscale (see [docs/remote-access.md](remote-access.md))
-5. If the server is already running, settings changes that affect binding, the Tailscale address, or auth restart it automatically
+5. If the server is already running, settings changes that affect binding, the Tailscale URL, or auth restart it automatically
 6. External browser access requires authentication
 
 ## Build and Verification

@@ -193,7 +193,7 @@ async function isLibraryFolder(path: string) {
 // Paths in the home folder are shown the way the design's messages show them: "~/…".
 /** Per server with a Tailscale address: the command and the keep-open rule. */
 function tailscaleCommandLines(index: number, command: string | null): string[] {
-  if (!command) return [`  Server ${index + 1}: the Tailscale address can't be read, so no command is shown.`];
+  if (!command) return [`  Server ${index + 1}: the Tailscale URL can't be read, so no command is shown.`];
   return [
     `  Server ${index + 1} through Tailscale: run this in a Terminal window and keep the window open while devices connect.`,
     `    ${command}`,

@@ -38,9 +38,9 @@ interface StartBlock {
 }
 
 const FIXES: Record<StartBlockCode, string> = {
-  remote_requires_password: "Turn on password protection, or clear the Tailscale address.",
-  remote_url_invalid: "Correct the Tailscale address (https://<name>.ts.net), or clear it.",
-  remote_requires_loopback_bind: "With a Tailscale address, the server must listen on 127.0.0.1 only.",
+  remote_requires_password: "Turn on password protection, or clear the Tailscale URL.",
+  remote_url_invalid: "Correct the Tailscale URL (https://<name>.ts.net), or clear it.",
+  remote_requires_loopback_bind: "With a Tailscale URL, the server must listen on 127.0.0.1 only.",
   remote_and_lan: "Use either Tailscale or Public Network, not both. Turn one of them off.",
   legacy_https_unresolved: "Built-in HTTPS was removed. Set up Tailscale, or use this server without encryption.",
   legacy_https_invalid: "\"httpsEnabled\" is neither true nor false, and built-in HTTPS was removed. Set up Tailscale, or use this server without encryption.",

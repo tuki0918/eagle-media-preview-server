@@ -944,14 +944,14 @@ test("standalone externalUrl: per server, not inherited, one port per host name,
   await assert.rejects(resolve([
     { libraries: [photos], port: 41600, externalUrl: "https://work.tail1234.ts.net" },
     { libraries: [photos], port: 41601, externalUrl: "HTTPS://WORK.tail1234.ts.net:443/" },
-  ]), /Servers 1 and 2 both use the Tailscale address https:\/\/work\.tail1234\.ts\.net/);
+  ]), /Servers 1 and 2 both use the Tailscale URL https:\/\/work\.tail1234\.ts\.net/);
   await assert.rejects(resolve([
     { libraries: [photos], port: 41600, externalUrl: "https://work.tail1234.ts.net" },
     { libraries: [photos], port: 41601, externalUrl: "https://work.tail1234.ts.net:8443" },
-  ]), /one host name can have only one Tailscale address/);
+  ]), /one host name can have only one Tailscale URL/);
   // The same host as the plugin's, on another port.
   await assert.rejects(resolve([{ libraries: [photos], port: 41600, externalUrl: `${REMOTE_URL}:8443` }]), /server 1 uses https:\/\/mac\.tail1234\.ts\.net:8443, but .*\(the plugin\) uses https:\/\/mac\.tail1234\.ts\.net/);
-  await assert.rejects(resolveStandaloneConfig({ settingsPath, libraries: [photos], externalUrl: `${REMOTE_URL}:8443` }), /one host name can have only one Tailscale address/);
+  await assert.rejects(resolveStandaloneConfig({ settingsPath, libraries: [photos], externalUrl: `${REMOTE_URL}:8443` }), /one host name can have only one Tailscale URL/);
   await assert.rejects(resolve([{ libraries: [photos], port: 0, externalUrl: "https://work.tail1234.ts.net" }]), /needs a fixed port, not port 0/);
   await assert.rejects(resolveStandaloneConfig({ settingsPath, libraries: [photos], port: "0", externalUrl: "https://work.tail1234.ts.net" }), /needs a fixed port/);
   // An invalid address isn't a configuration error: the start check refuses that server alone.

@@ -618,7 +618,7 @@ test("the banner's Set up Tailscale without a saved address turns Tailscale on a
   try {
     q.button("Set up Tailscale")!.click();
     await waitFor(() => q.names().includes("resolve"));
-    assert.equal(q.dialogs[0].message, "Use the saved Tailscale address?");
+    assert.equal(q.dialogs[0].message, "Use the saved Tailscale URL?");
     assert.deepEqual(q.dialogs[0].buttons, ["Cancel", "Change address", "Use this address"]);
     assert.doesNotMatch(q.dialogs[0].detail, /reads this Mac's Tailscale name/);
     assert.deepEqual(JSON.parse(JSON.stringify(q.calls.find(([name]) => name === "resolve")![1])), { to: "tailscale", externalUrl: ORIGIN, revision: "r1" });
@@ -633,7 +633,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
   const { tmpdir } = await import("node:os");
   const replacement = "https://studio-mac.tail9999.ts.net";
   type Opened = { p: Awaited<ReturnType<typeof panel>>; filePath: string; stored: () => Promise<Json>; edit: (change: Json) => Promise<void> };
-  const QUESTION = "Use the saved Tailscale address?";
+  const QUESTION = "Use the saved Tailscale URL?";
   // [label, settings, answers, run, expected]: expected is the marker afterwards and, for a refusal,
   // the error the panel shows.
   const rows: Array<[string, Json, string[], (o: Opened) => Promise<void>, { marker: unknown; error?: RegExp; externalUrl?: string }]> = [
@@ -672,7 +672,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes("refused"), { timeoutMs: 5000 });
       await waitFor(() => p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
-    }, { marker: true, error: /Nothing was changed\. Correct the Tailscale address/ }],
+    }, { marker: true, error: /Nothing was changed\. Correct the Tailscale URL/ }],
     ["Use this address", {}, ["Use this address"], async ({ p }) => {
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes("resolve"), { timeoutMs: 5000 });
@@ -682,7 +682,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
       const asked = withoutMessageBox(p, true);
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes("resolve"), { timeoutMs: 5000 });
-      assert.match(asked[0], /^Use the saved Tailscale address\?\n/);
+      assert.match(asked[0], /^Use the saved Tailscale URL\?\n/);
     }, { marker: false }],
     ["the confirm fallback, Cancel", {}, [], async ({ p }) => {
       const asked = withoutMessageBox(p, false);

@@ -73,7 +73,7 @@ test("the dialogs say what they do, with the buttons in order", () => {
   expect(dialogs.d4(), "D4", "warning", "Devices on this Wi-Fi connect without encryption.", ["Cancel", "Turn on"]);
   expect(dialogs.d6(), "D6", "warning", "Use this server without encryption?", ["Cancel", "Use without encryption"]);
   expect(dialogs.d11(41532), "D11", "warning", "Port 41532 is used by another app.", ["Open General settings", "Close"]);
-  expect(dialogs.useSavedAddress(`https://${DNS}`, "Settings, Tailscale"), "UseSavedAddress", "question", "Use the saved Tailscale address?", ["Cancel", "Change address", "Use this address"]);
+  expect(dialogs.useSavedAddress(`https://${DNS}`, "Settings, Tailscale"), "UseSavedAddress", "question", "Use the saved Tailscale URL?", ["Cancel", "Change address", "Use this address"]);
   assert.equal(DIALOG_TITLE, "Media Preview Server");
 });
 

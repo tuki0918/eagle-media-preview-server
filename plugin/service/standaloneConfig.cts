@@ -128,7 +128,7 @@ function serverFrom(base: Record<string, unknown>, override: Record<string, unkn
   if (anyPort) merged.port = base.port;
   // normalizeSettings checks the port and hostname the same way the plugin does.
   const checked = normalizeSettings(withLoadableCustomDomain(merged));
-  if (externalUrlIsSet(externalUrl) && anyPort) throw new Error(`${where}: a Tailscale address (externalUrl) needs a fixed port, not port 0`);
+  if (externalUrlIsSet(externalUrl) && anyPort) throw new Error(`${where}: a Tailscale URL (externalUrl) needs a fixed port, not port 0`);
   return {
     customDomain: checked.customDomain,
     externalUrl,
@@ -274,9 +274,9 @@ function checkExternalUrls(servers: ServerPlan[], settingsExternalUrl: string, s
       // The plugin and a standalone server may answer the same address on purpose: they share
       // sign-ins, and only one of them can hold the port at a time.
       if (other.authority === parsed.origin && other.where.endsWith("(the plugin)")) continue;
-      if (other.authority === parsed.origin) throw new Error(`Servers ${other.where.replace("server ", "")} and ${index + 1} both use the Tailscale address ${parsed.origin}`);
+      if (other.authority === parsed.origin) throw new Error(`Servers ${other.where.replace("server ", "")} and ${index + 1} both use the Tailscale URL ${parsed.origin}`);
       if (other.host === parsed.authority.host) {
-        throw new Error(`${where} uses ${parsed.origin}, but ${other.where} uses ${other.authority}: one host name can have only one Tailscale address (port) in one configuration`);
+        throw new Error(`${where} uses ${parsed.origin}, but ${other.where} uses ${other.authority}: one host name can have only one Tailscale URL (port) in one configuration`);
       }
     }
     seen.push({ authority: parsed.origin, host: parsed.authority.host, where });

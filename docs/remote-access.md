@@ -11,7 +11,7 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
 
 ## 1. Before you start
 
-1. **Check this computer's name.** Tailscale's HTTPS addresses use the device name, such as `https://studio-mac.tail1234.ts.net`. The certificate for that name is published in public certificate logs, so anyone can see the name. If the name includes something private, such as your full name, rename the computer in Tailscale first.
+1. **Check this computer's name.** Your Tailscale URL uses this computer's device name, such as `https://studio-mac.tail1234.ts.net`. The certificate for that name is published in public certificate logs, so anyone can see the name. If the name includes something private, such as your full name, rename the computer in Tailscale first.
 2. **Install Tailscale** on this computer and on each phone or tablet you want to use, and sign in to the same Tailscale account on all of them.
 3. **Turn on MagicDNS and HTTPS Certificates** on the DNS page of the [Tailscale admin console](https://login.tailscale.com/admin/dns). Without them, Tailscale can't give this computer an `https://` address.
 4. **Make the `tailscale` command available:**
@@ -20,7 +20,7 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
    - Windows: the installer adds `tailscale` to the command prompt. Tailscale's own Serve examples run it in an Administrator terminal: right-click **Start** and choose **Terminal (Admin)**. If the command reports that it isn't allowed, run it again there.
 
    See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos) and its [Serve examples](https://tailscale.com/docs/reference/examples/serve).
-5. **Add a user** with a password in **Settings → Access**, and turn on **Password protection**. The plugin asks for a user name and password for every Tailscale connection, and the server doesn't start with a Tailscale address without both.
+5. **Add a user** with a password in **Settings → Access**, and turn on **Password protection**. The plugin asks for a user name and password for every Tailscale connection, and the server doesn't start with a Tailscale URL without both.
 
 The plugin doesn't install, run, read or change Tailscale. You run one Tailscale command yourself, and the plugin only shows it.
 
@@ -137,7 +137,7 @@ Built-in HTTPS (your own certificate files, for example made with mkcert) was re
 
 **In the plugin and the standalone panel**, Server Status shows "This server used built-in HTTPS, which was removed. It won't start until you choose how devices connect." with **Set up Tailscale**, **Use without encryption…** and **Close**:
 
-- **Set up Tailscale** turns built-in HTTPS off only after you confirm the Tailscale address saved in the settings. It asks "Use the saved Tailscale address?"; **Use this address** turns built-in HTTPS off and saves that address. The server stays stopped, and the panel says "Built-in HTTPS is off. Start the server to connect."; start it as usual. If the address can't be used (for example it isn't a valid `https://<name>.ts.net` address, or there is no user with a password), nothing changes and the panel says why.
+- **Set up Tailscale** turns built-in HTTPS off only after you confirm the Tailscale URL saved in the settings. It asks "Use the saved Tailscale URL?"; **Use this address** turns built-in HTTPS off and saves that address. The server stays stopped, and the panel says "Built-in HTTPS is off. Start the server to connect."; start it as usual. If the address can't be used (for example it isn't a valid `https://<name>.ts.net` address, or there is no user with a password), nothing changes and the panel says why.
   - Without a saved address, it opens the settings where you save one first: **Settings → Tailscale** in the plugin, which it turns on, **Settings → General** in the standalone panel. Enter the address and save it, then choose **Set up Tailscale** again.
   - To use another address, save it there first, then choose **Set up Tailscale** again. In the plugin, **Change address** in the question opens **Settings → Tailscale**.
   - Confirming saves the address shown in the question and turns **Tailscale** on.
@@ -149,7 +149,7 @@ Built-in HTTPS (your own certificate files, for example made with mkcert) was re
 
 - **A server in `standalone.json`**: change that server's entry. For Tailscale, set `"httpsEnabled": false` and `"host": "127.0.0.1"`, add `"externalUrl": "https://<name>.ts.net"`, and turn on password protection. For unencrypted access on this network, set `"httpsEnabled": false` and remove `"externalUrl"`. An entry's own `"httpsEnabled": false` overrides a `true` in `settings.json` for that server only, so you can move one server at a time; the others stay held.
 - **`--library` on the command line**: set `"httpsEnabled": false` in the settings file. For Tailscale, also turn on password protection and add `--host 127.0.0.1 --external-url https://<name>.ts.net` to the command. For unencrypted access, leave out `--external-url`.
-- **The plugin's shared libraries** (no `standalone.json` and no `--library`): set `"httpsEnabled": false` in the settings file. This way of serving takes no Tailscale address, even one saved in the plugin; for Tailscale, run with `--library` as above, or list the server in `standalone.json`.
+- **The plugin's shared libraries** (no `standalone.json` and no `--library`): set `"httpsEnabled": false` in the settings file. This way of serving takes no Tailscale URL, even one saved in the plugin; for Tailscale, run with `--library` as above, or list the server in `standalone.json`.
 
 For example, for a server in `standalone.json`:
 
@@ -180,6 +180,6 @@ The panel's own server applies a new password at once. Another server still runn
 
 ## 9. Device addresses
 
-With a Tailscale address (a `*.ts.net` name), Activity shows each device's own Tailscale address. The server takes it from the one `X-Forwarded-For` line that Tailscale Serve sends, and only for requests that come in at that address. So each device has its own row, can be blocked on its own, and has its own sign-in lockout per user name. There is no setting for it.
+With a Tailscale URL (a `*.ts.net` name), Activity shows each device's own Tailscale IP address. The server takes it from the one `X-Forwarded-For` line that Tailscale Serve sends, and only for requests that come in at that address. So each device has its own row, can be blocked on its own, and has its own sign-in lockout per user name. There is no setting for it.
 
 With a saved address that isn't a Tailscale name, such as one for your own reverse proxy, every device appears as this computer (`127.0.0.1`) by default. They share one row, can't be blocked one by one, and share the sign-in lockout per user name. The panel has no switch for this; `trustForwardedFor` in the settings file turns it on (see the [plugin spec](EAGLE_PLUGIN_SPEC.md)). It works only with a front end that replaces the `X-Forwarded-For` header with the one address it saw, as Tailscale Serve does. A front end that adds its address to the header the device sent is not supported: everyone coming through it appears as this computer.

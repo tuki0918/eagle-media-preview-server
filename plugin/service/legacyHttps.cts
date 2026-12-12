@@ -44,7 +44,7 @@ function legacyHttpsStatus(value: LegacyHttpsValue, dismissed: string) {
 function legacyHttpsResolutionChange(resolution: LegacyHttpsResolution) {
   if (resolution.to === "tailscale") {
     const externalUrl = String(resolution.externalUrl ?? "").trim();
-    if (!externalUrl) throw new Error("Enter the Tailscale address (https://<name>.ts.net)");
+    if (!externalUrl) throw new Error("Enter the Tailscale URL (https://<name>.ts.net)");
     return { httpsEnabled: false, externalUrl, tailscaleEnabled: true, host: "127.0.0.1" };
   }
   // This network over plain HTTP. A saved Tailscale address goes too, or the server would still

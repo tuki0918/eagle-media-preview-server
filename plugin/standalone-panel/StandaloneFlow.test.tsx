@@ -253,7 +253,7 @@ test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved addr
   assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [true, TAILSCALE], "an ordinary save keeps the hold");
   const revision = (await (await realFetch(`${p.url.origin}/api/settings`, { headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } })).json()).fileRevision;
   await click(p.container, "Set up Tailscale");
-  assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /Use the saved Tailscale address\?/);
+  assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /Use the saved Tailscale URL\?/);
   await p.waitFor(() => sent !== null, "the resolution");
   assert.deepEqual(sent, { action: "tailscale", externalUrl: TAILSCALE, revision });
   assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [false, TAILSCALE]);
@@ -303,7 +303,7 @@ test("one resolve action: ordinary actions after an unfinished or closed setup k
     }],
     ["an address with a path", { externalUrl: `${TAILSCALE}/path` }, async (p) => {
       await click(p.container, "Set up Tailscale");
-      return "Nothing was changed. Correct the Tailscale address";
+      return "Nothing was changed. Correct the Tailscale URL";
     }],
     ["no password user", { authEnabled: false, externalUrl: TAILSCALE }, async (p) => {
       await click(p.container, "Set up Tailscale");
