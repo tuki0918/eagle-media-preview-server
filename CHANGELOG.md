@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - **Tailscale:** encrypted access to the viewer from your own devices, at home or away. Turn on **Tailscale** in **Settings → Tailscale**, run the `tailscale serve` command it shows in a Terminal window (a command window on Windows) kept open while devices connect, and save the `https://….ts.net` address it prints. The plugin doesn't install, run, read or change Tailscale; the same steps apply on macOS and Windows. Turning **Tailscale** off keeps the address (`tailscaleEnabled: false` in the settings) and signs out devices that came in through it; turning it on again uses the same address. The standalone panel has the same switch, and the standalone CLI prints the command for each server with an `externalUrl`. Password protection is required. See [Opening your library on your other devices](docs/remote-access.md).
-- **Settings → Tailscale:** the Tailscale switch, the HTTPS address and the command.
+- **Settings → Tailscale:** the Tailscale switch, the Tailscale URL and the command.
 - Activity shows each Tailscale device's own address. For a Tailscale name this needs no setting.
 - Uploads through Tailscale show "Large files upload best on Wi-Fi.", and an upload that stops before the file was sent says so.
 

@@ -319,7 +319,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             // Saved first, then chosen here.
             setExpanded(true);
             setTab("general");
-            setNotice({ message: "Enter the HTTPS address in General and save it, then choose Set up Tailscale again.", error: false });
+            setNotice({ message: "Enter the Tailscale URL in General and save it, then choose Set up Tailscale again.", error: false });
             return;
           }
           const use = dialogs.useSavedAddress(saved, "Settings, General");

@@ -74,8 +74,8 @@ test("on is the saved setting; without one, on exactly when an address is saved;
   assert.equal(servedExternalUrl({ externalUrl: ORIGIN, tailscaleEnabled: false }), "");
   assert.equal(servedExternalUrl({ externalUrl: "", tailscaleEnabled: true }), "");
   // The command the guide and the panel show: foreground, Control-C stops it.
-  assert.equal(serveCommandFor(ORIGIN, 41532), "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532");
-  assert.equal(serveCommandFor(`${ORIGIN}:8443`, 41600), "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
+  assert.equal(serveCommandFor(ORIGIN, 41532), "tailscale serve --https=443 41532");
+  assert.equal(serveCommandFor(`${ORIGIN}:8443`, 41600), "tailscale serve --https=8443 41600");
   assert.equal(serveCommandFor("https://studio-mac.tail1234.ts.net:99999", 41532), null);
 });
 
@@ -200,7 +200,7 @@ test("the CLI shows the command for a server with an address, foreground with Co
       if (command) {
         assert.equal(running.servers[0].url, ORIGIN);
         assert.match(output, /Server 1 through Tailscale: run this in a Terminal window and keep the window open while devices connect\./);
-        assert.ok(output.includes(`    tailscale serve --https=443 --set-path=/ http://127.0.0.1:${port}`), output);
+        assert.ok(output.includes(`    tailscale serve --https=443 ${port}`), output);
         assert.match(output, /Press Control-C in that window to stop it\./);
         assert.doesNotMatch(output, /--bg/);
       } else {

@@ -100,7 +100,7 @@ Options:
   --library <path>          Serve this library; repeat for more. Replaces standalone.json's servers
   --port <number>           With --library: the port (default: settings.json's; 0 for any free one)
   --host <address>          With --library: the address to listen on (default: settings.json's)
-  --external-url <url>      With --library: this server's Tailscale HTTPS address (https://<name>.ts.net)
+  --external-url <url>      With --library: this server's Tailscale URL (https://<name>.ts.net)
   --settings <file>         The plugin's settings (default: ~/.eagle-media-preview-server/settings.json)
   --config <file>           The servers (default: ~/.eagle-media-preview-server/standalone.json; CLI only)
   --access-log <file>       Where to write the access log (default: ~/.eagle-media-preview-server/standalone-access-log.jsonl)

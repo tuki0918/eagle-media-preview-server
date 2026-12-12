@@ -39,7 +39,7 @@ function normalizeExternalUrl(value: unknown): ExternalUrl {
   // Controls are refused anywhere, the ends included; only ordinary spaces around it are padding.
   if (/[\x00-\x1f\x7f]/.test(typed)) throw new ExternalUrlError("The address can't contain control characters");
   const raw = withoutPadding(typed);
-  if (!raw) throw new ExternalUrlError("Enter the Tailscale HTTPS address");
+  if (!raw) throw new ExternalUrlError("Enter the Tailscale URL");
   if (/[ \\]/.test(raw)) throw new ExternalUrlError("The address can't contain spaces or \\");
   const match = /^https:\/\/([^/?#]*)\/?$/i.exec(raw);
   if (!match) {
@@ -113,7 +113,7 @@ function servePortOf(externalUrl: unknown): number | null {
  */
 function serveCommandFor(externalUrl: unknown, port: number): string | null {
   const servePort = servePortOf(externalUrl);
-  return servePort === null ? null : `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
+  return servePort === null ? null : `tailscale serve --https=${servePort} ${port}`;
 }
 
 module.exports = { ExternalUrlError, externalUrlIsSet, isTailscaleHost, normalizeExternalUrl, serveCommandFor, servedExternalUrl, servePortOf, tailscaleOn };

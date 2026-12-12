@@ -65,7 +65,7 @@ export const REMOTE_ACCESS_GUIDE_URL = "https://github.com/tuki0918/eagle-media-
  * In the foreground: it runs while its window is open, and Control-C stops it.
  */
 export function serveCommand(servePort: number | null, port: number) {
-  return servePort === null ? null : `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
+  return servePort === null ? null : `tailscale serve --https=${servePort} ${port}`;
 }
 
 const PORT_ERROR = "The port must be a number from 1 to 65535, without leading zeros.";
@@ -118,10 +118,10 @@ export function copyPathHelp(command: string | null, { windows = false, firstRun
   };
 }
 
-/** the HTTPS address field's errors. */
+/** the Tailscale URL field's errors. */
 export function httpsAddressError(value: string, tailscaleOn: boolean): string | null {
   const trimmed = value.trim();
-  if (!trimmed) return tailscaleOn ? "Enter the HTTPS address from Tailscale." : null;
+  if (!trimmed) return tailscaleOn ? "Enter the Tailscale URL." : null;
   if (/^http:\/\//i.test(trimmed)) return "Use the address that starts with https://.";
   const rest = trimmed.replace(/^https:\/\//i, "");
   if (/[/?#]/.test(rest.replace(/\/$/, ""))) return "Enter only the address, ending in .ts.net, with nothing after it.";
@@ -153,7 +153,7 @@ export type StartFix = "access" | "general" | "tailscale" | "loopback" | "same_n
 export function startBlockedMessage(code: string, externalUrl = ""): { message: string; action: { label: string; kind: StartFix } | null } {
   switch (code) {
     case "remote_requires_password": return { message: "Add a user with a password to use Tailscale.", action: { label: "Open Access settings", kind: "access" } };
-    case "remote_url_invalid": return { message: ["The HTTPS address isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
+    case "remote_url_invalid": return { message: ["The Tailscale URL isn't valid.", httpsAddressError(externalUrl, true)].filter(Boolean).join(" "), action: { label: "Open Tailscale settings", kind: "tailscale" } };
     case "remote_requires_loopback_bind": return { message: "Tailscale needs this server to listen only on this computer.", action: { label: "Fix automatically", kind: "loopback" } };
     case "remote_and_lan": return { message: "Tailscale and Public Network can't be on together.", action: { label: "Turn off Public Network", kind: "same_network_off" } };
     // Held for built-in HTTPS: brings the banner's choices back after it was closed.

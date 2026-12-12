@@ -25,12 +25,12 @@ test("the Endpoint and QR, row by row", () => {
   // An invalid address is fixed in the Tailscale tab.
   assert.deepEqual(startBlockedMessage("remote_url_invalid", "").action, { label: "Open Tailscale settings", kind: "tailscale" });
   // An invalid address shows the detail with the refusal.
-  assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The HTTPS address isn't valid. Use the address that starts with https://.");
+  assert.equal(startBlockedMessage("remote_url_invalid", "http://studio-mac.tail1234.ts.net").message, "The Tailscale URL isn't valid. Use the address that starts with https://.");
   assert.equal(startBlockedMessage("remote_requires_loopback_bind").action?.label, "Fix automatically");
   assert.equal(startBlockedMessage("remote_and_lan").message, "Tailscale and Public Network can't be on together.");
 });
 
-test("the command from the real ports: --set-path=/, foreground (no --bg), the keep-open text; the stop-forwarding dialog says Control-C", () => {
+test("the command from the real ports: a bare port target with --https, foreground (no --bg), the keep-open text; the stop-forwarding dialog says Control-C", () => {
   // The panel's command is the CLI's, character for character.
   assert.equal(serveCommand(8443, 41600), serveCommandFor("https://studio-mac.tail1234.ts.net:8443", 41600));
   assert.equal(serveCommand(443, 41532), serveCommandFor(`https://${DNS}`, 41532));
@@ -39,12 +39,12 @@ test("the command from the real ports: --set-path=/, foreground (no --bg), the k
   assert.equal(servePortOf(`https://${DNS}:8443`), 8443);
   assert.equal(servePortOf(`https://${DNS}`), 443);
   const help = copyPathHelp(serveCommand(8443, 41600));
-  assert.equal(help.command, "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
+  assert.equal(help.command, "tailscale serve --https=8443 41600");
   assert.doesNotMatch(help.command!, /--bg/);
   assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
   // The standalone panel: run, paste and save, then start; the command doesn't need the server.
   const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
-  assert.deepEqual([standalone.intro, standalone.command, standalone.paste], ["Run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, save, then start the server."]);
+  assert.deepEqual([standalone.intro, standalone.command, standalone.paste], ["Run this in Terminal and keep the window open:", "tailscale serve --https=443 41532", "Paste the https://….ts.net address it prints above, save, then start the server."]);
   // macOS and Windows: the same command; only the window's name differs.
   const windows = copyPathHelp(serveCommand(443, 41532), { windows: true });
   assert.equal(windows.command, help.command!.replace("8443", "443").replace("41600", "41532"));
@@ -77,8 +77,8 @@ test("the dialogs say what they do, with the buttons in order", () => {
   assert.equal(DIALOG_TITLE, "Media Preview Server");
 });
 
-test("HTTPS address errors", () => {
-  assert.equal(httpsAddressError("", true), "Enter the HTTPS address from Tailscale.");
+test("Tailscale URL errors", () => {
+  assert.equal(httpsAddressError("", true), "Enter the Tailscale URL.");
   assert.equal(httpsAddressError("", false), null);
   assert.equal(httpsAddressError("http://studio-mac.tail1234.ts.net", true), "Use the address that starts with https://.");
   assert.equal(httpsAddressError("https://studio-mac.tail1234.ts.net/viewer", true), "Enter only the address, ending in .ts.net, with nothing after it.");
@@ -96,8 +96,8 @@ test("a port the server refuses (out of range, 0 or a leading zero) is a field e
     assert.equal(serveCommand(servePortOf(`https://${DNS}:${port}`), 41532), null, port);
   }
   assert.equal(httpsAddressError(`https://${DNS}:65535`, true), null);
-  assert.equal(serveCommand(servePortOf(`https://${DNS}:65535`), 41532), "tailscale serve --https=65535 --set-path=/ http://127.0.0.1:41532");
-  assert.equal(serveCommand(servePortOf(`https://${DNS}`), 41532), "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532");
+  assert.equal(serveCommand(servePortOf(`https://${DNS}:65535`), 41532), "tailscale serve --https=65535 41532");
+  assert.equal(serveCommand(servePortOf(`https://${DNS}`), 41532), "tailscale serve --https=443 41532");
 });
 
 test("no keyboard hints and no middle-dot separators in any text the panel shows", () => {

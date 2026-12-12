@@ -894,7 +894,7 @@ function App() {
   }
 
   /**
-   * Save settings and the power button, which save the form with the HTTPS address and the port:
+   * Save settings and the power button, which save the form with the Tailscale URL and the port:
    * a changed address the server's own reading refuses stops the save with its error before
    * anything is written (so neither the file nor the sign-in epoch changes);
    * then the add-a-user dialog for an address served without users, the Public Network one when a
@@ -941,7 +941,7 @@ function App() {
     if (reading.origin) return null;
     if (fieldError) return fieldError;
     const reason = (reading.error || "").trim();
-    return `The HTTPS address isn't valid.${reason ? ` ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : ""}`;
+    return `The Tailscale URL isn't valid.${reason ? ` ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : ""}`;
   }
 
   // Two typed addresses are the same when the manager reads them as one origin (a trailing dot, case,

@@ -51,7 +51,7 @@ Experimental:
 <details>
 <summary><strong>PWA Installation</strong></summary>
 
-Install **Media Library** as a progressive web app (PWA) from a supported browser. On other devices, use the HTTPS address from Tailscale. On the host, `localhost` also works.
+Install **Media Library** as a progressive web app (PWA) from a supported browser. On other devices, use the Tailscale URL. On the host, `localhost` also works.
 
 The PWA caches the app interface. Browsing the library still requires a connection to the server.
 
@@ -113,7 +113,7 @@ Start or stop the server, copy the endpoint URL, or scan the QR code to open the
 
 ![](docs/server_panel.png)
 
-Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch and the HTTPS address can be changed while it runs.
+Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch can be changed while it runs.
 
 #### General
 
@@ -167,11 +167,11 @@ Eagle's API doesn't support sorting items, so when the server starts it scans ev
 
 #### Tailscale
 
-The Tailscale switch, the HTTPS address, and the command that forwards it.
+The Tailscale switch, the Tailscale URL, and the command that forwards it.
 
 ![](docs/server_panel_tailscale.png)
 
-Turn on **Tailscale** here, run the `tailscale serve` command it shows in Terminal (on Windows, Terminal (Admin), as Tailscale's Serve examples do) and keep the window open, then paste the `https://….ts.net` address it prints in **HTTPS address** and save. The plugin doesn't install, run, read or change Tailscale; it only shows the command. Turning **Tailscale** off keeps the address for next time. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
+Turn on **Tailscale** here, run the `tailscale serve` command it shows in Terminal (on Windows, Terminal (Admin), as Tailscale's Serve examples do) and keep the window open, then paste the `https://….ts.net` address it prints in **Tailscale URL** and save. The plugin doesn't install, run, read or change Tailscale; it only shows the command. Turning **Tailscale** off keeps the address for next time. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
 Built-in HTTPS (your own certificate files) was removed. A server whose settings still use it doesn't start until you choose Tailscale or plain HTTP; see [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 

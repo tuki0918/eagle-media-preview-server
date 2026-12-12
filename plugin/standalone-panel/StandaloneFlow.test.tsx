@@ -98,7 +98,7 @@ async function standalone(settings: Record<string, unknown>, between: (path: str
   };
   await show((await status()).servers[0]);
   const text = () => container.textContent || "";
-  const address = () => container.querySelector<HTMLInputElement>('input[aria-label="HTTPS address"]')!;
+  const address = () => container.querySelector<HTMLInputElement>('input[aria-label="Tailscale URL"]')!;
   const waitFor = async (check: () => boolean, what: string) => {
     for (let tries = 0; tries < 200; tries += 1) {
       if (check()) return;
@@ -245,7 +245,7 @@ test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved addr
   vi.stubGlobal("confirm", confirm);
   // No address yet: General, to save one first; nothing is sent.
   await click(p.container, "Set up Tailscale");
-  assert.match(p.text(), /Enter the HTTPS address in General and save it, then choose Set up Tailscale again\./);
+  assert.match(p.text(), /Enter the Tailscale URL in General and save it, then choose Set up Tailscale again\./);
   assert.equal(confirm.mock.calls.length, 0);
   await p.type(p.address(), TAILSCALE);
   await p.save();

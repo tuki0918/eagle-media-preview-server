@@ -56,7 +56,7 @@ Defaults and how to change them:
 | Viewer server port | `41532` | **Settings → General → Port** (1–65535) |
 | Eagle API URL | `http://localhost:41595` | Not a user setting; the `EAGLE_BASE_URL` environment variable of the Eagle process overrides it for development |
 | Password protection | disabled | **Password** toggle, with users under **Settings → Access** |
-| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **HTTPS address** field, the address `tailscale serve` printed (see [docs/remote-access.md](remote-access.md)) |
+| Tailscale address (`externalUrl`) | empty | **Settings → Tailscale**: the **Tailscale URL** field, the address `tailscale serve` printed (see [docs/remote-access.md](remote-access.md)) |
 | Tailscale on or off (`tailscaleEnabled`) | absent | **Settings → Tailscale**: the **Tailscale** toggle. Off keeps `externalUrl` but doesn't serve it. Absent (a file saved before this setting): on exactly when `externalUrl` is set |
 | Public Network | disabled | **Public Network** toggle |
 | Auto start | disabled | **Auto start** toggle |
@@ -65,7 +65,7 @@ Defaults and how to change them:
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, or Public Network restarts the running server. The HTTPS address is a field like the others, saved with **Save settings**.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, or Public Network restarts the running server. The Tailscale URL is a field like the others, saved with **Save settings**.
 
 ### Device addresses behind Tailscale
 
@@ -177,13 +177,13 @@ Build output is created under `dist`:
 - `Options`
   - Auto start
   - Password protection
-  - Tailscale: the switch, the HTTPS address and the command to run
+  - Tailscale: the switch, the Tailscale URL and the command to run
   - Public Network
 - `Settings`
   - Collapsible settings panel
   - Hostname (optional, for the endpoint URL, QR, and trusted same-origin writes)
   - Port
-  - Tailscale HTTPS address
+  - Tailscale URL
   - Users
   - Per-user role and password
   - Session duration

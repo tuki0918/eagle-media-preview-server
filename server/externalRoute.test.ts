@@ -1062,7 +1062,7 @@ tlsTest("standalone.json: an address round trip by hand reuses the old sessions 
   assert.equal(await readFile(`${settingsPath}.epoch`, "utf8"), epoch);
 });
 
-test("CLI: a server with a Tailscale address prints its command with --set-path=/, no --bg, and the keep-open text", async () => {
+test("CLI: a server with a Tailscale address prints its command with a bare port target, no --bg, and the keep-open text", async () => {
   const dir = await settingsDir();
   const settingsPath = join(dir, "settings.json");
   const configPath = join(dir, "standalone.json");
@@ -1077,7 +1077,7 @@ test("CLI: a server with a Tailscale address prints its command with --set-path=
   const running = await runStandalone(["--settings", settingsPath, "--config", configPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] });
   cleanups.push(() => running.stop());
   const text = lines.join("\n");
-  assert.ok(text.includes(`    tailscale serve --https=8443 --set-path=/ http://127.0.0.1:${port}\n`), text);
+  assert.ok(text.includes(`    tailscale serve --https=8443 ${port}\n`), text);
   assert.match(text, /keep the window open while devices connect/);
   assert.match(text, /Control-C/);
   assert.doesNotMatch(text, /--bg/);

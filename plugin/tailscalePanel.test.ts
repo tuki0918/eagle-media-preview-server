@@ -5,7 +5,7 @@ import path from "node:path";
 import { build as esbuild } from "esbuild";
 import { JSDOM } from "jsdom";
 
-// The plugin window with the Tailscale tab (the switch, the HTTPS address and the command the user
+// The plugin window with the Tailscale tab (the switch, the Tailscale URL and the command the user
 // runs), its dialogs and the built-in HTTPS banner, driven through the built app with a fake
 // manager, or the real one on a settings file. The plugin never reads or changes Tailscale.
 
@@ -165,7 +165,7 @@ async function powerFrom(p: Awaited<ReturnType<typeof panel>>, from: "running" |
 }
 const statusSection = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector("section")!;
 const statusLineText = (p: Awaited<ReturnType<typeof panel>>) => statusSection(p).querySelector('[data-testid="statusForwarding"]')?.textContent || "";
-const address = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector<HTMLInputElement>('[aria-label="HTTPS address"]');
+const address = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector<HTMLInputElement>('[aria-label="Tailscale URL"]');
 const copyButton = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector<HTMLButtonElement>('#tailscaleSettingsPanel button[aria-label="Copy"]');
 const saveButton = (p: Awaited<ReturnType<typeof panel>>) => p.button("Save settings")!;
 const saveMessage = (p: Awaited<ReturnType<typeof panel>>) => p.doc.querySelector<HTMLElement>('form [aria-live="polite"]')!;
@@ -189,7 +189,7 @@ test("Server Status rows and the Settings tabs; the tab holds the switch, the co
     // One sentence, the command with its copy icon, then the address; nothing about what Tailscale
     // reports, and no action button but copy.
     const commands = tab.querySelector('[data-testid="copyCommands"]')!;
-    assert.equal(commands.textContent, `${COMMAND_HELP}tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532`);
+    assert.equal(commands.textContent, `${COMMAND_HELP}tailscale serve --https=443 41532`);
     assert.ok(commands.compareDocumentPosition(tab.querySelector('[data-testid="httpsAddressSection"]')!) & p.dom.window.Node.DOCUMENT_POSITION_FOLLOWING, "the command comes before the field");
     assert.equal(address(p)?.value, ORIGIN);
     assert.deepEqual(Array.from(tab.querySelectorAll("button")).map((element) => element.getAttribute("aria-label") || element.textContent), ["Guide", "Copy"]);
@@ -199,7 +199,7 @@ test("Server Status rows and the Settings tabs; the tab holds the switch, the co
     assert.deepEqual([copy.textContent, copy.title, copy.querySelectorAll("svg").length], ["", "Copy", 1]);
     copy.click();
     await waitFor(() => p.calls.some(([name]) => name === "copy"));
-    assert.deepEqual(p.calls.find(([name]) => name === "copy"), ["copy", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532"]);
+    assert.deepEqual(p.calls.find(([name]) => name === "copy"), ["copy", "tailscale serve --https=443 41532"]);
     await waitFor(() => copyButton(p)!.title === "Copied");
     assert.equal(copyButton(p)!.getAttribute("aria-label"), "Copy");
     assert.equal(copyButton(p)!.dataset.copied, "true");
@@ -250,11 +250,11 @@ test("turning Tailscale on: the add-a-user dialog without users opens Access; th
     assert.equal(p.names().includes("start"), false);
     await waitFor(() => Boolean(p.doc.querySelector('[data-testid="setupCommand"]')));
     const tab = p.doc.querySelector("#tailscaleSettingsPanel")!.textContent || "";
-    assert.equal(p.doc.querySelector('[data-testid="copyCommands"]')!.textContent, `${COMMAND_HELP}tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532`);
+    assert.equal(p.doc.querySelector('[data-testid="copyCommands"]')!.textContent, `${COMMAND_HELP}tailscale serve --https=443 41532`);
     // The empty field shows only the paste instruction: no error before a save is tried.
-    assert.equal(p.doc.querySelector('[data-testid="httpsAddressSection"]')!.textContent, `HTTPS address${PASTE_HELP}`);
+    assert.equal(p.doc.querySelector('[data-testid="httpsAddressSection"]')!.textContent, `Tailscale URL${PASTE_HELP}`);
     assert.equal(p.doc.querySelector('[data-testid="httpsAddressSection"] [role="status"]'), null);
-    assert.ok(tab.indexOf("serve --https") < tab.indexOf("HTTPS address") && tab.indexOf("HTTPS address") < tab.indexOf("Paste the"));
+    assert.ok(tab.indexOf("serve --https") < tab.indexOf("Tailscale URL") && tab.indexOf("Tailscale URL") < tab.indexOf("Paste the"));
     assert.doesNotMatch(tab, /--bg|Start the server|Save address/);
   } finally {
     p.close();
@@ -265,7 +265,7 @@ test("first run: the command from the real port before any address; the address 
   const p = await panel({ status: stoppedLocal({ port: 41600, tailscaleEnabled: true }) });
   try {
     await waitFor(() => Boolean(p.doc.querySelector('[data-testid="setupCommand"]')));
-    assert.equal(p.doc.querySelector('[data-testid="setupCommand"]')?.textContent, "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41600");
+    assert.equal(p.doc.querySelector('[data-testid="setupCommand"]')?.textContent, "tailscale serve --https=443 41600");
     power(p);
     await waitFor(() => p.names().includes("start"));
     await waitFor(() => saveButton(p).disabled && address(p)?.disabled === true);
@@ -274,7 +274,7 @@ test("first run: the command from the real port before any address; the address 
     assert.equal(copyButton(p)!.disabled, false);
     await powerFrom(p, "running");
     await waitFor(() => p.names().includes("stop") && !powerSwitch(p).checked && address(p)?.disabled === false && !saveButton(p).disabled);
-    setInput(p, '[aria-label="HTTPS address"]', `${ORIGIN}:8443`);
+    setInput(p, '[aria-label="Tailscale URL"]', `${ORIGIN}:8443`);
     assert.equal(p.doc.querySelectorAll("#tailscaleSettingsPanel button").length, 2, "no button of its own for the address");
     submitForm(p);
     await waitFor(() => p.saves().some((payload) => payload.externalUrl === `${ORIGIN}:8443`));
@@ -282,7 +282,7 @@ test("first run: the command from the real port before any address; the address 
     assert.equal(p.saves()[1].port, 41600);
     await waitFor(() => saveMessage(p).textContent === "Saved");
     // The saved address's port is in the command now, shown as it is; no paste line once saved.
-    await waitFor(() => p.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41600");
+    await waitFor(() => p.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=8443 41600");
     assert.doesNotMatch(p.doc.querySelector("#tailscaleSettingsPanel")!.textContent || "", /Paste the/);
     await powerFrom(p, "stopped");
     await waitFor(() => p.names().filter((name) => name === "start").length === 2);
@@ -303,7 +303,7 @@ test("Save settings with an address the server refuses: its error in the save li
     try {
       // Typed in the Tailscale tab, saved from General with another field.
       p.doc.querySelector<HTMLButtonElement>("#tailscaleSettingsTab")!.click();
-      setInput(p, '[aria-label="HTTPS address"]', value);
+      setInput(p, '[aria-label="Tailscale URL"]', value);
       p.doc.querySelector<HTMLButtonElement>("#generalSettingsTab")!.click();
       await waitFor(() => p.doc.querySelector("#generalSettingsTab")?.getAttribute("aria-selected") === "true");
       setInput(p, '[aria-label="Port"]', "41600");
@@ -318,7 +318,7 @@ test("Save settings with an address the server refuses: its error in the save li
       assert.deepEqual(p.names(), [], value);
       assert.equal(saveMessage(p).textContent, error);
       // Fixed, the next Save settings saves the address with the other fields.
-      setInput(p, '[aria-label="HTTPS address"]', ORIGIN);
+      setInput(p, '[aria-label="Tailscale URL"]', ORIGIN);
       submitForm(p);
       await waitFor(() => p.saves().length === 1);
       assert.deepEqual([p.saves()[0].externalUrl, Number(p.saves()[0].port)], [ORIGIN, 41600]);
@@ -330,7 +330,7 @@ test("Save settings with an address the server refuses: its error in the save li
   // Tailscale off with an address saved: a bad edit is refused the same way.
   const off = await panel({ status: { ...stoppedTailscale({ tailscaleEnabled: false }), url: "http://localhost:41532" } });
   try {
-    setInput(off, '[aria-label="HTTPS address"]', `http://${DNS}`);
+    setInput(off, '[aria-label="Tailscale URL"]', `http://${DNS}`);
     submitForm(off);
     await waitFor(() => saveMessage(off).textContent === "Use the address that starts with https://.");
     assert.equal(off.saves().length, 0);
@@ -345,7 +345,7 @@ test("Save settings with an address the server refuses: its error in the save li
     submitForm(edited);
     await waitFor(() => edited.saves().length === 1);
     assert.deepEqual([edited.saves()[0].externalUrl, Number(edited.saves()[0].port)], [`http://${DNS}`, 41600]);
-    setInput(edited, '[aria-label="HTTPS address"]', "");
+    setInput(edited, '[aria-label="Tailscale URL"]', "");
     submitForm(edited);
     await waitFor(() => edited.saves().length === 2);
     assert.equal(edited.saves()[1].externalUrl, "");
@@ -400,7 +400,7 @@ test("a saved address with Tailscale off reads as off: this computer's Endpoint,
     assert.equal(address(p)?.value, ORIGIN);
     assert.equal(p.doc.querySelector<HTMLInputElement>("#accessUrl")!.value, "");
     assert.equal(p.doc.querySelector('[data-testid="copyCommands"]'), null, "no command while off");
-    setInput(p, '[aria-label="HTTPS address"]', "https://studio-mac-2.tail1234.ts.net");
+    setInput(p, '[aria-label="Tailscale URL"]', "https://studio-mac-2.tail1234.ts.net");
     submitForm(p);
     await waitFor(() => p.saves().length === 1);
     assert.equal(p.saves()[0].externalUrl, "https://studio-mac-2.tail1234.ts.net");
@@ -473,7 +473,7 @@ test("a status toggle saves only itself; the address and port drafts are neither
   const p = await panel({ status: stoppedTailscale({ autoStart: false }) });
   try {
     setInput(p, '[aria-label="Port"]', "41600");
-    setInput(p, '[aria-label="HTTPS address"]', `${ORIGIN}:8443`);
+    setInput(p, '[aria-label="Tailscale URL"]', `${ORIGIN}:8443`);
     p.toggle("Auto start").click();
     await waitFor(() => p.saves().length === 1);
     assert.deepEqual([p.saves()[0].autoStart, Number(p.saves()[0].port), p.saves()[0].externalUrl], [true, 41532, ORIGIN]);
@@ -646,7 +646,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
     ["Change address, then Save settings with a replacement", {}, ["Change address"], async ({ p }) => {
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
-      setInput(p, '[aria-label="HTTPS address"]', replacement);
+      setInput(p, '[aria-label="Tailscale URL"]', replacement);
       submitForm(p);
       await waitFor(() => p.names().includes("save"), { timeoutMs: 5000 });
     }, { marker: true, externalUrl: replacement }],
@@ -812,7 +812,7 @@ test("an address with a port the server refuses: the field says so and the tab o
   }
   const q = await panel({ status: stoppedTailscale({ externalUrl: `${ORIGIN}:8443`, tailscaleEnabled: true }) });
   try {
-    await waitFor(() => q.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41532");
+    await waitFor(() => q.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=8443 41532");
     assert.doesNotMatch(q.text(), /The port must be/);
   } finally {
     q.close();
@@ -880,14 +880,14 @@ test("the real settings manager: Save settings saves the address with the other 
     await waitFor(() => p.toggle("Tailscale").checked && Boolean(address(p)) && !saveButton(p).disabled);
     const fileBefore = await readFile(filePath, "utf8");
     const epochBefore = await epoch();
-    setInput(p, '[aria-label="HTTPS address"]', `http://${DNS}`);
+    setInput(p, '[aria-label="Tailscale URL"]', `http://${DNS}`);
     submitForm(p);
     await waitFor(() => saveMessage(p).textContent === "Use the address that starts with https://.");
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(await readFile(filePath, "utf8"), fileBefore, "nothing written");
     assert.equal(await epoch(), epochBefore);
     assert.deepEqual(p.saves(), []);
-    setInput(p, '[aria-label="HTTPS address"]', ORIGIN);
+    setInput(p, '[aria-label="Tailscale URL"]', ORIGIN);
     setInput(p, '[aria-label="Port"]', "41600");
     submitForm(p);
     await waitFor(() => p.saves().length === 1 && saveMessage(p).textContent === "Saved");
@@ -895,7 +895,7 @@ test("the real settings manager: Save settings saves the address with the other 
     assert.deepEqual([first.externalUrl, first.tailscaleEnabled, first.port, first.host], [ORIGIN, true, 41600, "127.0.0.1"]);
     const epochFirst = await epoch();
     assert.notEqual(epochFirst, epochBefore, "a new served address renews the epoch");
-    await waitFor(() => p.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41600");
+    await waitFor(() => p.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=443 41600");
     await powerFrom(p, "stopped");
     await waitFor(() => served.length === 1 && viewerState === "running");
     assert.deepEqual(served, [ORIGIN]);
@@ -904,7 +904,7 @@ test("the real settings manager: Save settings saves the address with the other 
     // disabled, and a click then is ignored.
     await powerFrom(p, "running");
     await waitFor(() => viewerState === "stopped" && !powerSwitch(p).checked && address(p)?.disabled === false && !saveButton(p).disabled, { timeoutMs: 5000 });
-    setInput(p, '[aria-label="HTTPS address"]', other);
+    setInput(p, '[aria-label="Tailscale URL"]', other);
     submitForm(p);
     await waitFor(() => p.saves().length === 2);
     assert.equal((await stored()).externalUrl, other);
@@ -956,13 +956,13 @@ test("the real settings manager: Save settings and the save before Start check a
     const fileBefore = await readFile(filePath, "utf8");
     const epochBefore = await epoch();
     const refused: Array<[string, string]> = [
-      [DNS, "The HTTPS address isn't valid. The address must start with https://."],
-      ["https://", "The HTTPS address isn't valid. The address needs a host name."],
-      [`https://admin@${DNS}`, "The HTTPS address isn't valid. The address can't contain a user name or password."],
-      ["https://studio mac.tail1234.ts.net", "The HTTPS address isn't valid. The address can't contain spaces or \\."],
+      [DNS, "The Tailscale URL isn't valid. The address must start with https://."],
+      ["https://", "The Tailscale URL isn't valid. The address needs a host name."],
+      [`https://admin@${DNS}`, "The Tailscale URL isn't valid. The address can't contain a user name or password."],
+      ["https://studio mac.tail1234.ts.net", "The Tailscale URL isn't valid. The address can't contain spaces or \\."],
     ];
     for (const [value, error] of refused) {
-      setInput(p, '[aria-label="HTTPS address"]', value);
+      setInput(p, '[aria-label="Tailscale URL"]', value);
       setInput(p, '[aria-label="Port"]', "41600");
       submitForm(p);
       await waitFor(() => saveMessage(p).textContent === error);
@@ -992,7 +992,7 @@ test("the real settings manager: Save settings and the save before Start check a
     await waitFor(() => q.saves().length === 1 && saveMessage(q).textContent === "Saved");
     assert.deepEqual([(await stored()).externalUrl, (await stored()).port], [DNS, 41600]);
     await waitFor(() => !saveButton(q).disabled);
-    setInput(q, '[aria-label="HTTPS address"]', "");
+    setInput(q, '[aria-label="Tailscale URL"]', "");
     submitForm(q);
     await waitFor(() => q.saves().length === 2);
     assert.deepEqual([(await stored()).externalUrl, (await stored()).tailscaleEnabled], ["", true]);

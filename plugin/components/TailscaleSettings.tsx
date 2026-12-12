@@ -22,7 +22,7 @@ type CopyAction = (command: string) => unknown;
 
 /**
  * Settings → Tailscale: one header row with the switch and the Guide link, then the command the user
- * runs and the HTTPS address it prints. The plugin never reads or changes Tailscale. The address is
+ * runs and the Tailscale URL it prints. The plugin never reads or changes Tailscale. The address is
  * saved with Save settings, like the other fields. Turned off, a saved address stays in the field
  * and is used again when Tailscale is turned on.
  */
@@ -72,19 +72,19 @@ export function TailscaleTab({ port, servePort, firstRun, tailscaleOn, windows =
   );
 }
 
-/** Settings → Tailscale → HTTPS address. Saved with Save settings, while the server is stopped. */
+/** Settings → Tailscale → Tailscale URL. Saved with Save settings, while the server is stopped. */
 function AddressInput({ address, tailscaleOn }: { address: AddressField; tailscaleOn: boolean }) {
   const { value, saved, disabled, onChange } = address;
   // An empty field shows only the paste instruction; Save settings says what is wrong with the rest.
   const error = httpsAddressError(value, false);
   return (
     <div className={sectionClassName} data-testid="httpsAddressSection">
-      <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>
+      <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">Tailscale URL</label>
       <input
         id="externalUrlInput"
         className="h-8 min-w-0 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[12px] text-[#171717] outline-0 disabled:cursor-not-allowed disabled:bg-[#f4f5f7] disabled:text-[#8a8f99]"
         type="text"
-        aria-label="HTTPS address"
+        aria-label="Tailscale URL"
         autoCapitalize="none"
         autoComplete="off"
         spellCheck={false}

@@ -5,7 +5,7 @@ import { httpsAddressError, REMOTE_ACCESS_GUIDE_URL, serveCommand, servePortOf }
 export { servePortOf };
 
 /**
- * General → Tailscale in the standalone panel: the switch, the HTTPS address and the command the user
+ * General → Tailscale in the standalone panel: the switch, the Tailscale URL and the command the user
  * runs, from the real ports. Off keeps a saved address in the field, and on uses it again. The
  * panel never runs the command.
  */
@@ -30,7 +30,7 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, switc
         id="externalUrlInput"
         className="h-8 min-w-0 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[12px] text-[#171717] outline-0 disabled:cursor-not-allowed disabled:bg-[#f4f5f7] disabled:text-[#8a8f99]"
         type="text"
-        aria-label="HTTPS address"
+        aria-label="Tailscale URL"
         autoCapitalize="none"
         autoComplete="off"
         spellCheck={false}
@@ -47,7 +47,7 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, switc
   return (
     <div className="grid gap-1.5 border-b border-[#efeff1] py-2.5" data-testid="httpsAddressSection">
       <div className="flex items-center justify-between gap-3">
-        <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>
+        <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">Tailscale URL</label>
         {onEnabledChange ? <ToggleSwitch checked={enabled} disabled={switchDisabled} label="Tailscale" onChange={onEnabledChange} /> : null}
       </div>
       {enabled ? (

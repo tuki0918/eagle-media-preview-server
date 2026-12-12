@@ -16,7 +16,7 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
 3. **Turn on MagicDNS and HTTPS Certificates** on the DNS page of the [Tailscale admin console](https://login.tailscale.com/admin/dns). Without them, Tailscale can't give this computer an `https://` address.
 4. **Make the `tailscale` command available:**
    - macOS, Tailscale app from Tailscale's website: turn on **CLI integration** in the app's settings.
-   - macOS, App Store app: it has no `tailscale` command. Use the app's own executable in its place, for example `"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=443 --set-path=/ http://127.0.0.1:41532`.
+   - macOS, App Store app: it has no `tailscale` command. Use the app's own executable in its place, for example `"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=443 41532`.
    - Windows: the installer adds `tailscale` to the command prompt. Tailscale's own Serve examples run it in an Administrator terminal: right-click **Start** and choose **Terminal (Admin)**. If the command reports that it isn't allowed, run it again there.
 
    See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos) and its [Serve examples](https://tailscale.com/docs/reference/examples/serve).
@@ -45,18 +45,20 @@ The steps are the same on macOS and Windows. Where this guide says Terminal, on 
 2. The tab shows the command with the server's own port, for example with the default port 41532:
 
    ```bash
-   tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
+   tailscale serve --https=443 41532
    ```
 
+   It forwards `https://` on port 443 to `http://127.0.0.1:41532` on this computer.
+
    Copy it with the copy icon and run it in Terminal. **Keep the Terminal window open while your devices connect.** Control-C stops access. The command doesn't need the server running.
-3. Paste the `https://….ts.net` address the command printed in the **HTTPS address** field, and click **Save settings**. Like the other settings, the address is saved while the server is stopped.
+3. Paste the `https://….ts.net` address the command printed in the **Tailscale URL** field, and click **Save settings**. Like the other settings, the address is saved while the server is stopped.
 4. Start the server. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
 Each time you want your devices to connect, start the server and run the command again. **Auto start** brings the server back when Eagle starts, but not the command. To have it always on, run the command under your own service manager, as in [Servers without a screen](#servers-without-a-screen).
 
 To stop forwarding, press Control-C in that Terminal window. Closing the window, logging out or restarting also stops it.
 
-### The address
+### The Tailscale URL
 
 The address is checked only for its form: `https://`, a host name (not an IP address), no path, and a port from 1 to 65535 if it has one. An address in another form is refused when you click **Save settings**, with the reason, and nothing is saved. The plugin doesn't try to reach it. With an address ending in a port, such as `https://studio-mac.tail1234.ts.net:8443`, the command uses that port: `--https=8443`.
 
@@ -75,7 +77,7 @@ Turning **Tailscale** on again uses the saved address, without pasting it again.
 In the standalone server's management panel, the same switch and field are in **Settings → General**. The **Tailscale** switch saves at once, like **Public Network**, also while the server runs. The address is saved with the other settings while the server is stopped, as in the plugin:
 
 1. Turn on **Tailscale**, run the command and keep its window open. With **Public Network** on, the panel first asks to turn it off; the switch then saves Tailscale on and this computer only together.
-2. Paste the `https://` address it printed in **HTTPS address**, and save.
+2. Paste the `https://` address it printed in **Tailscale URL**, and save.
 3. Start the server.
 
 The standalone CLI prints the command for each server that has an address.
