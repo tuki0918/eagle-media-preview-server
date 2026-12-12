@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { connectionModeChange, serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
+import { connectionModeChange, publicNetworkOn, serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
 
 const baseSettings = {
   authEnabled: false,
@@ -108,26 +108,33 @@ test("a save writes the stored address and switch even when the address they ser
 test("every mode change from every stored state saves both modes and the bind, never both on, and never the address", () => {
   const address = "https://studio-mac.tail1234.ts.net";
   for (const tailscaleEnabled of [true, false, undefined]) {
-    for (const host of ["127.0.0.1", "0.0.0.0"]) {
+    for (const host of ["127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "192.168.1.20", "[fe80::1]"]) {
       for (const externalUrl of [address, ""]) {
         const current = { host, externalUrl, ...(tailscaleEnabled === undefined ? {} : { tailscaleEnabled }) };
         const tailscale = tailscaleEnabled ?? externalUrl !== "";
-        const publicNetwork = host === "0.0.0.0";
+        const publicNetwork = publicNetworkOn(host);
         for (const mode of ["tailscale", "publicNetwork"] as const) {
           for (const checked of [true, false]) {
             const name = JSON.stringify({ current, mode, checked });
             const change = connectionModeChange(current, mode, checked);
             expect(Object.keys(change.patch).sort(), name).toEqual(["host", "tailscaleEnabled"]);
-            expect(change.patch.tailscaleEnabled && change.patch.host === "0.0.0.0", name).toBe(false);
-            expect(mode === "tailscale" ? change.patch.tailscaleEnabled : change.patch.host === "0.0.0.0", name).toBe(checked);
+            expect(change.patch.tailscaleEnabled && publicNetworkOn(change.patch.host), name).toBe(false);
+            expect(mode === "tailscale" ? change.patch.tailscaleEnabled : publicNetworkOn(change.patch.host), name).toBe(checked);
+            // Off from Public Network is this computer, whichever bind it had.
+            if (mode === "publicNetwork" && !checked && publicNetwork) expect(change.patch.host, name).toBe("127.0.0.1");
             // The other mode is turned off only by turning this one on, and asked about first.
             const otherWasOn = mode === "tailscale" ? publicNetwork : tailscale;
             expect(change.turnsOff, name).toBe(checked && otherWasOn ? (mode === "tailscale" ? "publicNetwork" : "tailscale") : null);
-            if (!checked) expect(mode === "tailscale" ? change.patch.host === "0.0.0.0" : change.patch.tailscaleEnabled, name).toBe(otherWasOn);
+            if (!checked) expect(mode === "tailscale" ? publicNetworkOn(change.patch.host) : change.patch.tailscaleEnabled, name).toBe(otherWasOn);
             expect(change.stopForwarding, name).toBe(tailscale && !change.patch.tailscaleEnabled);
           }
         }
       }
     }
   }
+});
+
+test("Public Network is any bind but this computer, as the status switch shows it", () => {
+  for (const host of [undefined, "", " ", "127.0.0.1", "127.1.2.3", "localhost", "LOCALHOST", "::1", "[::1]"]) expect(publicNetworkOn(host), String(host)).toBe(false);
+  for (const host of ["0.0.0.0", "::", "[::]", "192.168.1.20", "10.0.0.5", "fe80::1", "studio-mac.local", "127.0.0.256", "127.1"]) expect(publicNetworkOn(host), host).toBe(true);
 });

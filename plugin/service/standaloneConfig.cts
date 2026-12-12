@@ -12,12 +12,12 @@ import type { LegacyHttpsValue } from "./legacyHttps.cjs";
 const { readFile } = require("fs").promises;
 const { homedir } = require("os");
 const { isAbsolute, join, resolve } = require("path");
-const { isIP } = require("net");
 const { randomBytes } = require("crypto");
 const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
 const { externalUrlIsSet, normalizeExternalUrl, servedExternalUrl } = require("./externalUrl.cjs");
+const { publicNetworkOn } = require("./settingsChange.cjs");
 const { legacyHttpsValue } = require("./legacyHttps.cjs");
 
 interface ServedLibrary {
@@ -81,9 +81,9 @@ function expandPath(path: string, base = process.cwd()) {
   return isAbsolute(trimmed) ? trimmed : resolve(base, trimmed);
 }
 
+// This computer only: the opposite of Public Network, as the panel's switch and the mode change read it.
 function isLoopback(host: string) {
-  const normalized = host.replace(/^\[|\]$/g, "").toLowerCase();
-  return normalized === "localhost" || normalized === "::1" || (isIP(normalized) === 4 && normalized.startsWith("127."));
+  return !publicNetworkOn(host);
 }
 
 async function readJsonFile(path: string, { optional }: { optional: boolean }) {

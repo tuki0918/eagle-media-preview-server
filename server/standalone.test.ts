@@ -1086,6 +1086,67 @@ test("Public Network on over a running Tailscale server turns Tailscale off in t
   }
 });
 
+test("the panel's full settings save refuses Tailscale on with a Public Network bind, with an empty or a saved address, and writes nothing; a repair of a file edited by hand to both is saved", async () => {
+  const MESSAGE = /Tailscale and Public Network can't be on together\. Turn one of them off with its switch: Public Network in Server Status, or Tailscale in Settings\./;
+  for (const externalUrl of ["", REMOTE_URL]) {
+    for (const host of ["0.0.0.0", "::", "192.168.1.20"]) {
+      const panel = await startPanel({ ...PANEL_VALID, externalUrl, tailscaleEnabled: false });
+      try {
+        const before = await readFile(panel.settingsPath, "utf8");
+        const { revision } = await panel.get("/api/settings");
+        const response = await panel.post("/api/settings", { revision, allowAnonymousLan: true, settings: { host, tailscaleEnabled: true } });
+        assert.equal(response.status, 400, `${externalUrl || "no address"} ${host}`);
+        assert.match((await response.json()).error, MESSAGE);
+        assert.equal(await readFile(panel.settingsPath, "utf8"), before);
+        // Either one alone is saved.
+        const lan = await panel.post("/api/settings", { revision, allowAnonymousLan: true, settings: { host, tailscaleEnabled: false } });
+        assert.equal(lan.status, 200, await lan.clone().text());
+      } finally {
+        await panel.running.stop();
+      }
+    }
+  }
+  // A file edited by hand to both: an unrelated save keeps it as it is, a repair is saved, and Start
+  // still refuses it until then.
+  const panel = await startPanel({ ...PANEL_VALID, tailscaleEnabled: true, host: "0.0.0.0" });
+  try {
+    assert.equal((await panel.power(true)).servers[0].error, "blocked: remote_and_lan");
+    let { revision } = await panel.get("/api/settings");
+    const unrelated = await panel.post("/api/settings", { revision, settings: { sessionDurationDays: 3 } });
+    assert.equal(unrelated.status, 200, await unrelated.clone().text());
+    const kept = JSON.parse(await readFile(panel.settingsPath, "utf8"));
+    assert.deepEqual([kept.tailscaleEnabled, kept.host, kept.sessionDurationDays], [true, "0.0.0.0", 3]);
+    ({ revision } = await panel.get("/api/settings"));
+    const other = await panel.post("/api/settings", { revision, settings: { host: "::" } });
+    assert.equal(other.status, 400);
+    const repaired = await panel.post("/api/settings", { revision, settings: { host: "127.0.0.1" } });
+    assert.equal(repaired.status, 200, await repaired.clone().text());
+    assert.equal((await panel.power(true)).servers[0].state, "running");
+  } finally {
+    await panel.running.stop();
+  }
+});
+
+test("Public Network is any bind but this computer: with :: or a LAN address the switch shows on, off saves 127.0.0.1, and Tailscale on turns it off in the same save", async () => {
+  for (const host of ["::", "192.168.1.20"]) {
+    const panel = await startPanel({ ...PANEL_VALID, externalUrl: "", tailscaleEnabled: false, host });
+    try {
+      assert.equal((await panel.get("/api/status")).servers[0].publicNetwork, true, host);
+      const off = await panel.toggle("host", false);
+      assert.equal(off.status, 200);
+      assert.equal((await off.json()).snapshot.servers[0].publicNetwork, false, host);
+      assert.equal(JSON.parse(await readFile(panel.settingsPath, "utf8")).host, "127.0.0.1");
+      await panel.edit({ host });
+      const on = await panel.toggle("tailscaleEnabled", true);
+      assert.equal(on.status, 200);
+      const stored = JSON.parse(await readFile(panel.settingsPath, "utf8"));
+      assert.deepEqual([stored.tailscaleEnabled, stored.host], [true, "127.0.0.1"], host);
+    } finally {
+      await panel.running.stop();
+    }
+  }
+});
+
 test("panel power starts from settings.json as it is now, edited while the panel is open, in both directions", async () => {
   const panel = await startPanel({ authEnabled: false, host: "127.0.0.1" });
   try {

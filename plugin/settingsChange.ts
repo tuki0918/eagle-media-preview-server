@@ -117,7 +117,7 @@ export interface ConnectionModeChange {
 export function connectionModeChange(current: { host?: unknown; tailscaleEnabled?: unknown; externalUrl?: unknown }, mode: ConnectionMode, checked: boolean): ConnectionModeChange {
   const tailscale = switchOn(current);
   const host = String(current.host || "127.0.0.1").trim() || "127.0.0.1";
-  const publicNetwork = host === "0.0.0.0";
+  const publicNetwork = publicNetworkOn(host);
   let patch: ConnectionModeChange["patch"];
   let turnsOff: ConnectionMode | null = null;
   if (mode === "tailscale") {
@@ -129,6 +129,26 @@ export function connectionModeChange(current: { host?: unknown; tailscaleEnabled
   }
   return { patch, turnsOff, stopForwarding: tailscale && !patch.tailscaleEnabled };
 }
+
+const OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const LOOPBACK_IPV4 = new RegExp(`^127\\.${OCTET}\\.${OCTET}\\.${OCTET}$`);
+
+/**
+ * Public Network on: the server listens on anything but this computer (0.0.0.0, ::, a LAN address).
+ * The one reading for the status switches, the mode change, the settings write check and the
+ * standalone loopback checks. A missing host is this computer (127.0.0.1).
+ */
+export function publicNetworkOn(host: unknown) {
+  const value = String(host ?? "").trim().replace(/^\[|\]$/g, "").toLowerCase() || "127.0.0.1";
+  return !(value === "localhost" || value === "::1" || LOOPBACK_IPV4.test(value));
+}
+
+/** Tailscale on with a Public Network bind: no mode change makes this; only a file edited by hand. */
+export function modesConflict(settings: { host?: unknown; tailscaleEnabled?: unknown; externalUrl?: unknown }) {
+  return switchOn(settings) && publicNetworkOn(settings.host);
+}
+
+export const MODES_CONFLICT_MESSAGE = "Tailscale and Public Network can't be on together. Turn one of them off with its switch: Public Network in Server Status, or Tailscale in Settings.";
 
 /** Tailscale on as saved: the switch, or for a file saved before it existed, a saved address. */
 export function tailscaleSwitchOn(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {

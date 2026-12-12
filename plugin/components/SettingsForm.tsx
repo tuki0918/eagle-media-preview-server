@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuthUser, LibraryCandidate, LibraryList, PluginSettings, SettingsTab, SharedLibrary, UserRole } from "../types";
+import { publicNetworkOn } from "../settingsChange";
 import { AlertIcon, ChevronIcon, EyeIcon, EyeOffIcon, FolderOpenIcon, MinusIcon, PlusIcon, RefreshIcon, SettingsIcon, UsersIcon } from "./Icons";
 
 interface SettingsFormProps {
@@ -113,7 +114,7 @@ export function SettingsForm({
   onUpdateAuthUser,
   onUserPasswordDraftChange,
 }: SettingsFormProps) {
-  const networkNameDisabled = settingsInputDisabled || (!standalone && (settings.host || "127.0.0.1") !== "0.0.0.0");
+  const networkNameDisabled = settingsInputDisabled || (!standalone && !publicNetworkOn(settings.host));
   const libraryProtectionEnabled = Boolean(settings.libraryProtectionEnabled);
   // Checkboxes reflect the unsaved draft; the running server keeps the list it started with.
   const sharedLibraryPaths = new Set((settings.sharedLibraries || []).map((library) => library.path));

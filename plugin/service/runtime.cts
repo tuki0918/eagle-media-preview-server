@@ -7,7 +7,7 @@ const { BYTES_PER_MB } = require("./upload.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { FORWARDED_FOR_IGNORED, accessLogCsv, createAccessLog } = require("./accessLog.cjs");
 const { normalizeBlockedAddress, normalizeBlockedAddresses } = require("./addressBlockList.cjs");
-const { serverRestartSettingsChanged } = require("./settingsChange.cjs");
+const { MODES_CONFLICT_MESSAGE, modesConflict, serverRestartSettingsChanged, tailscaleSwitchOn } = require("./settingsChange.cjs");
 const { normalizeCustomDomain } = require("./customDomain.cjs");
 const { libraryIdFor, libraryNameFromPath, libraryPathKey, normalizeSharedLibraries } = require("./libraryAccess.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
@@ -443,6 +443,12 @@ async function prepareSettings(current: PluginSettings, change: SettingsInput, {
   // A resolution always replaces it, also a stored null, 0 or "" that already reads as off.
   if (resolveLegacyHttps) next.legacyHttps = "off";
   else if (next.httpsEnabled === current.httpsEnabled) next.legacyHttps = current.legacyHttps;
+  // Tailscale and Public Network are exclusive in every write, whichever path makes it (the plugin,
+  // the standalone panel's switches or its full form): a write that would leave both on is refused.
+  // A file already like that (edited by hand) still loads and takes writes that leave both modes as
+  // they are, or that repair it; its start is refused with remote_and_lan.
+  const modesChanged = tailscaleSwitchOn(next) !== tailscaleSwitchOn(current) || next.host !== current.host;
+  if (modesConflict(next) && (!modesConflict(current) || modesChanged)) throw new SettingsValidationError(MODES_CONFLICT_MESSAGE);
   const userPasswords = normalizeUserPasswords(input.userPasswords);
 
   if (userPasswords.size) {

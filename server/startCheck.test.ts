@@ -165,6 +165,15 @@ for (const code of CODES) {
     // A settings save that restarts the running server.
     const save = await pluginHarness(VALID_REMOTE);
     assert.equal((await save.manager.start()).state, "running");
+    if (code === "remote_and_lan") {
+      // A save never makes both modes on: it is refused, nothing is written and the viewer keeps running.
+      const before = await readFile(save.filePath, "utf8");
+      await assert.rejects(save.manager.saveSettings(blocking), /Tailscale and Public Network can't be on together\. Turn one of them off with its switch/);
+      assert.equal(await readFile(save.filePath, "utf8"), before);
+      assert.equal((await save.manager.status()).state, "running");
+      assert.equal(save.created.length, 1);
+      return;
+    }
     assertBlocked(await save.manager.saveSettings(blocking), code);
     assert.equal(save.created.length, 1);
     // The refused settings are saved as they were entered (an invalid address is kept).

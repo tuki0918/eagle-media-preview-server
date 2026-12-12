@@ -373,14 +373,20 @@ test("after Close, a start refused by the hold offers Show options, which brings
 const MODE_STARTS = {
   tailscale: { tailscaleEnabled: true, host: "127.0.0.1" },
   publicNetwork: { tailscaleEnabled: false, host: "0.0.0.0" },
+  // Public Network is any bind but this computer: the IPv6 wildcard and one LAN address.
+  publicNetworkIPv6: { tailscaleEnabled: false, host: "::" },
+  publicNetworkLan: { tailscaleEnabled: false, host: "192.168.1.20" },
   local: { tailscaleEnabled: false, host: "127.0.0.1" },
 } as const;
 for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
   for (const address of [TAILSCALE, ""]) {
-    for (const running of [false, true]) {
+    // A LAN address that isn't this machine's can't be listened on, so that start is only stopped.
+    for (const running of start === "publicNetworkLan" ? [false] : [false, true]) {
       for (const flip of ["Tailscale", "Public Network"] as const) {
         test(`mode table, standalone: from ${start}, ${address ? "an address saved" : "no address"}, ${running ? "running" : "stopped"}: ${flip} switched, then Auto start${running ? "" : " and Save settings"}`, async () => {
           const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: address, ...startSettings });
+          const confirm = vi.fn((_message?: string) => true);
+          vi.stubGlobal("confirm", confirm);
           const post = (path: string) => realFetch(`${p.url.origin}${path}`, { method: "POST", headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } });
           const both = (stored: Record<string, unknown>) => stored.tailscaleEnabled === true && stored.host === "0.0.0.0";
           if (running) {
@@ -399,6 +405,10 @@ for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
           assert.equal(both(switched), false, JSON.stringify(switched));
           assert.equal(flip === "Tailscale" ? switched.tailscaleEnabled : switched.host === "0.0.0.0", !wasOn);
           assert.equal(switched.externalUrl, address, "the address stays");
+          // Asked first exactly when this turns the other mode off; Public Network off is this computer.
+          const otherWasOn = flip === "Tailscale" ? start.startsWith("publicNetwork") : start === "tailscale";
+          assert.deepEqual(confirm.mock.calls.map(([message]) => String(message).split("\n")[0]), !wasOn && otherWasOn ? [flip === "Tailscale" ? "Turn off Public Network?" : "Turn off Tailscale?"] : []);
+          if (flip === "Public Network" && wasOn) assert.equal(switched.host, "127.0.0.1");
           await p.waitFor(() => !p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Auto start"]')!.disabled, "Auto start is enabled");
           await toggle(p.container, "Auto start");
           for (let tries = 0; tries < 100 && (await p.stored()).autoStart !== true; tries += 1) await new Promise((done) => setTimeout(done, 20));

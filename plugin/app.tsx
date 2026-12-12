@@ -9,7 +9,7 @@ import { TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
 import { DIALOG_TITLE, dialogs, endpointState, LEGACY_RESOLVED, RESTART_FOR_ADDRESS, servePortOf, startBlockedMessage, type DialogSpec, type Route, type StartFix } from "./remoteAccess";
 import { authUserKey, SettingsForm } from "./components/SettingsForm";
-import { connectionModeChange, serverRestartSettingsChanged, settingsPayloadChanged, tailscaleSwitchOn, type ConnectionMode } from "./settingsChange";
+import { connectionModeChange, publicNetworkOn, serverRestartSettingsChanged, settingsPayloadChanged, tailscaleSwitchOn, type ConnectionMode } from "./settingsChange";
 import type { AccessLogEventFilter, AccessLogFilter, AccessLogRange, AccessLogSearchKeys, AccessLogSummary, AuthUser, LibraryCandidate, LibraryList, PluginSettings, PluginStatus, ServerState, SettingsTab, SharedLibrary, UserRole } from "./types";
 
 interface ServerManager {
@@ -172,7 +172,7 @@ function App() {
   const authUsers = normalizedAuthUsers(settings);
   // The removed built-in HTTPS, as stored: on means the server is held until resolved.
   const httpsEnabled = Boolean(settings.httpsEnabled);
-  const publicNetwork = (settings.host || "127.0.0.1") === "0.0.0.0";
+  const publicNetwork = publicNetworkOn(settings.host);
   // Tailscale on or off as saved, not as the form being edited: the switch, or for an older file a
   // saved address. Off keeps the address, which the next turn on uses again.
   const savedSettings = formBaseRef.current ?? settings;
@@ -910,7 +910,7 @@ function App() {
       if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
       return false;
     }
-    if (newUrl && !oldUrl && (draft.host || "127.0.0.1") === "0.0.0.0") {
+    if (newUrl && !oldUrl && publicNetworkOn(draft.host)) {
       if (await ask(dialogs.d2("same_network")) !== "continue") return false;
       nextPatch.host = "127.0.0.1";
     }

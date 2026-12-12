@@ -779,6 +779,9 @@ test("the real settings manager on an empty localhost file: Tailscale on writes 
 const MODE_STARTS = {
   tailscale: { tailscaleEnabled: true, host: "127.0.0.1" },
   publicNetwork: { tailscaleEnabled: false, host: "0.0.0.0" },
+  // Public Network is any bind but this computer: the IPv6 wildcard and one LAN address.
+  publicNetworkIPv6: { tailscaleEnabled: false, host: "::" },
+  publicNetworkLan: { tailscaleEnabled: false, host: "192.168.1.20" },
   local: { tailscaleEnabled: false, host: "127.0.0.1" },
 } as const;
 for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
@@ -795,7 +798,7 @@ for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
           const viewerServerFactory = (options: Json) => ({ start: async () => { viewerState = "running"; }, stop: async () => { viewerState = "stopped"; }, status: () => ({ state: viewerState, host: options.host, port: options.port }) });
           const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [] });
           const tailscaleWasOn = start === "tailscale";
-          const publicWasOn = start === "publicNetwork";
+          const publicWasOn = start.startsWith("publicNetwork");
           const answers = flip === "Tailscale"
             ? (tailscaleWasOn ? ["Done"] : publicWasOn ? ["Turn off and continue"] : [])
             : (publicWasOn ? [] : tailscaleWasOn ? ["Turn off and continue", "Turn on", "Done"] : ["Turn on"]);

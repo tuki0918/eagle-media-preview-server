@@ -152,6 +152,38 @@ test("the address check refuses the ports the command can't use: out of range or
   assert.equal(servePortOf(`${ORIGIN}:65535`), 65535);
 });
 
+test("the settings store refuses a write that leaves Tailscale on with a Public Network bind, from any path; a file edited by hand to both loads, takes unrelated saves and repairs", async () => {
+  const MESSAGE = /Tailscale and Public Network can't be on together\. Turn one of them off with its switch/;
+  for (const host of ["0.0.0.0", "::", "192.168.1.20"]) {
+    for (const externalUrl of ["", ORIGIN]) {
+      const m = await manager({ externalUrl, tailscaleEnabled: false });
+      await m.real.init();
+      const before = await m.stored();
+      await assert.rejects(m.real.saveSettings({ host, tailscaleEnabled: true }), MESSAGE, `${host} ${externalUrl}`);
+      const on = await manager({ externalUrl, tailscaleEnabled: true });
+      await on.real.init();
+      await assert.rejects(on.real.saveSettings({ host }), MESSAGE, `${host} ${externalUrl}`);
+      assert.deepEqual(await m.stored(), before);
+    }
+  }
+  // A file saved before the switch existed, on a Public Network bind: saving an address would turn
+  // Tailscale on with it, so it is refused; the same address saved with the switch off is not.
+  const old = await manager({ externalUrl: "", host: "0.0.0.0" });
+  await old.real.init();
+  await assert.rejects(old.real.saveSettings({ externalUrl: ORIGIN }), MESSAGE);
+  await old.real.saveSettings({ externalUrl: ORIGIN, tailscaleEnabled: false });
+  assert.deepEqual([(await old.stored()).externalUrl, (await old.stored()).host], [ORIGIN, "0.0.0.0"]);
+  // Edited by hand to both.
+  const both = await manager({ externalUrl: ORIGIN, tailscaleEnabled: true, host: "0.0.0.0" });
+  assert.equal((await both.real.init()).settings.host, "0.0.0.0");
+  await both.real.saveSettings({ autoStart: true });
+  assert.deepEqual([(await both.stored()).tailscaleEnabled, (await both.stored()).host, (await both.stored()).autoStart], [true, "0.0.0.0", true]);
+  assert.equal((await both.real.start()).startBlock?.code, "remote_and_lan");
+  await assert.rejects(both.real.saveSettings({ host: "::" }), MESSAGE);
+  await both.real.saveSettings({ tailscaleEnabled: false });
+  assert.deepEqual([(await both.stored()).tailscaleEnabled, (await both.stored()).host], [false, "0.0.0.0"]);
+});
+
 test("the CLI shows the command for a server with an address, foreground with Control-C to stop it, and runs nothing; without one it shows none", async () => {
   for (const [label, external, command] of [["no address", [], false], ["--external-url", ["--external-url", ORIGIN], true]] as const) {
     const dir = await workspace();
