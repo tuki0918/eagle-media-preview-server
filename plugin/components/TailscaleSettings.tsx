@@ -10,19 +10,18 @@ const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-
 const sectionClassName = "grid min-w-0 gap-1.5 border-t border-[#efeff1] py-2.5";
 const smallTextClassName = "text-[11px] leading-snug text-[#5f6670]";
 
-// Forwarding the user must act on (S6d 1): another app on the port, another port.
+// Forwarding the user must act on: another app on the port, another port.
 const MUST_ACT = new Set(["on_listener", "other_port"]);
-// This server's forwarding, on while Tailscale mode is off: left on (S6e). With the mode on it is
-// the ordinary state, also while the server is stopped, and only the tab says so (review s6e-1 finding 4).
+// This server's forwarding, on while Tailscale mode is off: left on. With the mode on it is
+// the ordinary state, also while the server is stopped, and only the tab says so.
 const LEFT_ON = new Set(["on", "on_stopped"]);
 // Settings the plugin can't turn off or confirm off: a warning once the server is stopped.
 const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foreground", "other_settings"]);
-// Of those, the known conflicts with this server's address: a warning while it runs too (review s6d-1
-// finding 6). A Terminal forwarding or other settings may be what serves it while it runs.
+// Of those, the known conflicts with this server's address: a warning while it runs too. A Terminal forwarding or other settings may be what serves it while it runs.
 const CONFLICTS = new Set(["funnel", "services", "unknown_keys"]);
 
 /**
- * Server Status's one warning line (S6d 1), or null in every normal state, also after an ordinary
+ * Server Status's one warning line, or null in every normal state, also after an ordinary
  * stop: the tab's lines the user must act on (another app on the forwarded port, a forwarding to
  * another port, Funnel, Services or Serve settings the plugin can't read, other settings it can't
  * confirm off while stopped, a forwarding left on with Tailscale off, an also forwarded address),
@@ -50,10 +49,10 @@ export interface AddressField {
 }
 
 /**
- * Settings → Tailscale (S6e): one header row with the switch and the Guide link, the status line,
+ * Settings → Tailscale: one header row with the switch and the Guide link, the status line,
  * one line for the last failure, the HTTPS address where it can't be read from Tailscale, the HTTPS
  * Certificates step, one line per forwarding state the switch doesn't show, and the copy path's
- * command. On the verified path the switch creates and removes the forwarding (decision 19.3);
+ * command. On the verified path the switch creates and removes the forwarding;
  * nothing else here writes Tailscale settings except a line's own link.
  */
 export function TailscaleTab({ view, port, servePort, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, showAddress, problem = null, note = null, address, onLink, onCopyCommand, onOpenLink }: {
@@ -62,20 +61,20 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
   servePort: number;
   /** Disables the links (a command or a click in flight), not the settings lock. */
   busy: boolean;
-  /** The copy path: no switch on this computer (§6 "copy"). */
+  /** The copy path: no switch on this computer. */
   copyPath: boolean;
-  /** The Setup command (copy path, Tailscale on or being set up; §6 step 3). */
+  /** The Setup command (copy path, Tailscale on or being set up). */
   showCommands: boolean;
   /** No address saved yet: start, run, then paste the address it prints. */
   firstRun: boolean;
   tailscaleOn: boolean;
   windows?: boolean;
   mode: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
-  /** The HTTPS address field: only where the name can't be read from Tailscale, or a manual address (S6d 3). */
+  /** The HTTPS address field: only where the name can't be read from Tailscale, or a manual address. */
   showAddress: boolean;
-  /** Why Tailscale's name isn't used, with the next step (S6d 3). */
+  /** Why Tailscale's name isn't used, with the next step. */
   problem?: string | null;
-  /** Why the last switch or link click didn't do what it asked, or the connection check's failure (S6e). */
+  /** Why the last switch or link click didn't do what it asked, or the connection check's failure. */
   note?: string | null;
   address: AddressField;
   onLink: (button: ForwardingButton) => void;
@@ -85,21 +84,21 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
   const status = statusLine(view);
   const notConnected = Boolean(view && !view.available && view.reason === "not_connected");
   const lines = copyPath ? [] : forwardingLines(view, { port, tailscaleOn });
-  // From the service when it loaded; otherwise built here from the same ports (§7.4).
+  // From the service when it loaded; otherwise built here from the same ports.
   const appStoreCli = view && !view.available && view.reason === "app_store" ? view.commands.appStoreCli : null;
   const serve = view ? view.commands.serve : serveCommand(servePort, port);
   const command = serve ? withCli(serve, appStoreCli) : null;
   // The first run on the copy path: the command, then the field, then what to do with it (as the
-  // standalone panel, Jelly S6b-3 1).
+  // standalone panel).
   const fieldInBlock = copyPath && showCommands && firstRun;
   const field = showAddress ? <AddressInput address={address} copyPath={copyPath} tailscaleOn={tailscaleOn} help={!fieldInBlock && !notConnected} /> : null;
   return (
     <div className="grid min-w-0" data-testid="tailscaleTab">
       <div className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5">
         <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#f4f4f6] text-[#565c66] [&_svg]:h-3.5 [&_svg]:w-3.5" aria-hidden="true"><LockIcon /></span>
-        {/* One line: a subtitle that doesn't fit is dropped, not wrapped (decision 19.1). It is the
+        {/* One line: a subtitle that doesn't fit is dropped, not wrapped. It is the
             second item of a one-line wrapping box after an empty one, so it wraps out of view. It
-            gives way first; only then the title ends in an ellipsis, so Guide stays (S6f). */}
+            gives way first; only then the title ends in an ellipsis, so Guide stays. */}
         <span className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           <strong className="min-w-0 truncate text-[12.5px] font-semibold leading-4 text-[#171717]">HTTPS over Tailscale</strong>
           <span className="flex h-4 min-w-0 shrink-[1000] flex-wrap overflow-hidden" data-testid="tailscaleSubtitle">
@@ -143,7 +142,7 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
   );
 }
 
-/** Settings → Tailscale → HTTPS address (§7.2, §7.3). */
+/** Settings → Tailscale → HTTPS address. */
 function AddressInput({ address, copyPath, tailscaleOn, help }: { address: AddressField; copyPath: boolean; tailscaleOn: boolean; help: boolean }) {
   const { value, saved, disabled, running, suggestion, onChange, onSave, onUseSuggestion } = address;
   const error = httpsAddressError(value, tailscaleOn);
@@ -180,11 +179,11 @@ function AddressInput({ address, copyPath, tailscaleOn, help }: { address: Addre
   );
 }
 
-/** §7.4: the setup command from the real ports, with the short help; the rest is in the guide. */
+/** The setup command from the real ports, with the short help; the rest is in the guide. */
 export function CopyCommandsBlock({ command, firstRun, collapsed = false, standalone = false, windows = false, guide = true, afterCommand = null, onCopy, onOpenGuide }: {
   command: string | null;
   firstRun: boolean;
-  /** After setup the command is behind Show command (Jelly S6b-2 N5). */
+  /** After setup the command is behind Show command. */
   collapsed?: boolean;
   /** The standalone panel saves only while stopped: run, paste and save, then start. */
   standalone?: boolean;

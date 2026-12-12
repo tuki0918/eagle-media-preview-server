@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
 
-// S6d (owner decision 18): on the verified path the external origin is this Mac's Tailscale name,
-// read at each server start with GETs only; https://<name> on 443. Design note: .orca-team/impl-s6d.md.
+// On the verified path the external origin is this Mac's Tailscale name,
+// read at each server start with GETs only; https://<name> on 443.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
@@ -56,7 +56,7 @@ async function manager(readName: (() => Promise<unknown>) | undefined, settings:
   return { manager: created, port, saved, epoch, filePath, writer: createSettingsStore({ filePath }) };
 }
 
-test("S6d 3: the name reader answers from GETs only (the identity read twice): a name in CertDomains, not connected, certificates off, more than one account, an unlisted app", async () => {
+test("the name reader answers from GETs only (the identity read twice): a name in CertDomains, not connected, certificates off, more than one account, an unlisted app", async () => {
   const ok = await fakeTailscale();
   assert.deepEqual(await ok.readName(), { kind: "name", dnsName: DNS, origin: `https://${DNS}` });
   assert.deepEqual(ok.api.requests.map((request: { method: string }) => request.method), ["GET", "GET", "GET", "GET", "GET", "GET"]);
@@ -77,7 +77,7 @@ test("S6d 3: the name reader answers from GETs only (the identity read twice): a
   assert.deepEqual(await createTailscaleNameReader({ platform: "win32" })(), { kind: "copy", reason: "not_macos" });
 });
 
-test("S6d 3, 4: each start reads the name; a new name is saved (a URL change: new session epoch) and served on 443; the same name changes nothing", async () => {
+test("each start reads the name; a new name is saved (a URL change: new session epoch) and served on 443; the same name changes nothing", async () => {
   const { api, readName } = await fakeTailscale();
   const old = `https://${DNS}:8443`;
   const m = await manager(readName, { externalUrl: old });
@@ -97,7 +97,7 @@ test("S6d 3, 4: each start reads the name; a new name is saved (a URL change: ne
   assert.equal(api.posts().length, 0, "deriving the origin never writes to Tailscale");
 });
 
-test("S6d 3, 4: Tailscale not connected at start: the viewer starts without the external route, says why, and nothing is saved; the origin is fixed while it runs", async () => {
+test("Tailscale not connected at start: the viewer starts without the external route, says why, and nothing is saved; the origin is fixed while it runs", async () => {
   const { api, readName } = await fakeTailscale();
   api.status.BackendState = "Stopped";
   const m = await manager(readName);
@@ -124,7 +124,7 @@ test("S6d 3, 4: Tailscale not connected at start: the viewer starts without the 
   assert.equal(api.posts().length, 0);
 });
 
-test("S6d 3: a read that throws starts without the route; paths that can't read the name, a manual non-Tailscale address and the standalone manager keep the saved address", async () => {
+test("a read that throws starts without the route; paths that can't read the name, a manual non-Tailscale address and the standalone manager keep the saved address", async () => {
   const thrown = await manager(async () => { throw new Error("socket closed"); });
   const status = await thrown.manager.start();
   assert.equal(status.state, "running");
@@ -160,7 +160,7 @@ function pausedReader(answer: () => unknown) {
 
 const OTHER = "studio-mac-2.tail1234.ts.net";
 
-test("S6d fix 1 (finding 1): another writer saves a manual address during the name read: it is kept, never overwritten, and the start uses it", async () => {
+test("another writer saves a manual address during the name read: it is kept, never overwritten, and the start uses it", async () => {
   const paused = pausedReader(() => ({ kind: "name", dnsName: OTHER, origin: `https://${OTHER}` }));
   const m = await manager(paused.readName);
   await m.manager.stop();
@@ -177,7 +177,7 @@ test("S6d fix 1 (finding 1): another writer saves a manual address during the na
   assert.equal(paused.reads(), 1, "a manual address for another name isn't read for");
 });
 
-test("S6d fix 1 (finding 1): an address cleared during the read stays cleared; a host changed during the read is checked like any start; two changes refuse the start", async () => {
+test("an address cleared during the read stays cleared; a host changed during the read is checked like any start; two changes refuse the start", async () => {
   const cleared = pausedReader(() => ({ kind: "unusable", reason: "not_connected" }));
   const a = await manager(cleared.readName);
   await a.manager.stop();
@@ -217,7 +217,7 @@ test("S6d fix 1 (finding 1): an address cleared during the read stays cleared; a
   assert.equal((await twice.saved()).externalUrl, `https://${DNS}:8002`, "the other writer's last address is kept");
 });
 
-test("S6d fix 1 (finding 2): a failed name read never starts settings the start rules refuse; the valid local and LAN starts", async () => {
+test("a failed name read never starts settings the start rules refuse; the valid local and LAN starts", async () => {
   let reads = 0;
   const notConnected = async () => { reads += 1; return { kind: "unusable", reason: "not_connected" }; };
   const lan = await manager(notConnected, { host: "0.0.0.0" });
@@ -243,7 +243,7 @@ test("S6d fix 1 (finding 2): a failed name read never starts settings the start 
   assert.equal(reads, 1);
 });
 
-test("S6d fix 1 (finding 3): an unlisted daemon is the copy path in the start and the panel read; a missing credential at start is a failed read, not the copy path", async () => {
+test("an unlisted daemon is the copy path in the start and the panel read; a missing credential at start is a failed read, not the copy path", async () => {
   const unlisted = await fakeTailscale();
   unlisted.api.version = "1.200.0-tdifferent-gfffffffff";
   assert.deepEqual(await unlisted.readName(), { kind: "copy", reason: "not_allowlisted" });
@@ -270,7 +270,7 @@ test("S6d fix 1 (finding 3): an unlisted daemon is the copy path in the start an
   assert.equal(twoView.verified, false);
 });
 
-test("S6d fix 1 (finding 4): an account switch during the start's read is account_changed, never the new account's name", async () => {
+test("an account switch during the start's read is account_changed, never the new account's name", async () => {
   const added = await fakeTailscale();
   added.api.profiles.push(profile("b", {}, { dnsName: OTHER, nodeId: "n-b" }));
   added.api.listCurrentOnly = true;
@@ -292,7 +292,7 @@ test("S6d fix 1 (finding 4): an account switch during the start's read is accoun
   assert.equal(added.api.posts().length + replaced.api.posts().length, 0);
 });
 
-test("S6d fix 1 (finding 5): started without the name, then Tailscale connects: no Turn on, Move or Check for the running viewer until a restart; Turn off is kept", async () => {
+test("started without the name, then Tailscale connects: no Turn on, Move or Check for the running viewer until a restart; Turn off is kept", async () => {
   const t = await fakeTailscale();
   t.api.status.BackendState = "Stopped";
   const m = await manager(t.readName);
@@ -318,7 +318,7 @@ test("S6d fix 1 (finding 5): started without the name, then Tailscale connects: 
   assert.equal(t.api.posts().length, 0);
 });
 
-test("S6d fix 2 (finding 1): Host changed to 0.0.0.0 during a read that found a new name: the start is refused and neither the address nor the epoch changes", async () => {
+test("Host changed to 0.0.0.0 during a read that found a new name: the start is refused and neither the address nor the epoch changes", async () => {
   const paused = pausedReader(() => ({ kind: "name", dnsName: OTHER, origin: `https://${OTHER}` }));
   const m = await manager(paused.readName);
   await m.manager.stop();
@@ -334,7 +334,7 @@ test("S6d fix 2 (finding 1): Host changed to 0.0.0.0 during a read that found a 
   assert.equal(await m.epoch(), epoch, "no URL change");
 });
 
-test("S6d fix 2 (finding 3): a bundle whose identifier can't be read is a failed read at start (no route, the warning); only an absent bundle is the copy path", async () => {
+test("a bundle whose identifier can't be read is a failed read at start (no route, the warning); only an absent bundle is the copy path", async () => {
   const unreadable = await fakeTailscale([profile("a", {})], [BUNDLE], fakeCommands({ identifierUnreadable: true }));
   assert.deepEqual(await unreadable.readName(), { kind: "unusable", reason: "unconfirmed" });
   const view = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: unreadable.access }).read();
@@ -362,9 +362,8 @@ test("S6d fix 2 (finding 3): a bundle whose identifier can't be read is a failed
   assert.deepEqual(await presentApp(), { kind: "unusable", reason: "unconfirmed" });
 });
 
-// ---- S6d fix round 3 (code-review-s6d-3.md) ----
 
-test("S6d fix 3 (findings 1, 2): the manager reads addresses in one canonical form: a trailing dot, case and :443 are the same origin; invalid and unset are empty", () => {
+test("the manager reads addresses in one canonical form: a trailing dot, case and :443 are the same origin; invalid and unset are empty", () => {
   assert.deepEqual(describeExternalUrl(`https://${DNS}.`), { origin: `https://${DNS}`, tailscaleName: true, servePort: 443 });
   assert.deepEqual(describeExternalUrl(`https://STUDIO-MAC.tail1234.ts.net:443/`), { origin: `https://${DNS}`, tailscaleName: true, servePort: 443 });
   assert.deepEqual(describeExternalUrl(`https://${DNS}:8443`), { origin: `https://${DNS}:8443`, tailscaleName: true, servePort: 8443 });
@@ -373,7 +372,7 @@ test("S6d fix 3 (findings 1, 2): the manager reads addresses in one canonical fo
   assert.deepEqual(describeExternalUrl(""), { origin: "", tailscaleName: false, servePort: null });
 });
 
-test("S6d fix 3 (finding 1): a saved address with a trailing dot: the configured and active origins are the same canonical origin, so no restart is due", async () => {
+test("a saved address with a trailing dot: the configured and active origins are the same canonical origin, so no restart is due", async () => {
   const { readName } = await fakeTailscale();
   const m = await manager(readName, { externalUrl: `https://${DNS}.` });
   await m.manager.stop();
@@ -389,7 +388,7 @@ test("S6d fix 3 (finding 1): a saved address with a trailing dot: the configured
   assert.equal((await m.saved()).externalUrl, `https://${DNS}.`, "the same origin: the spelling as saved is kept");
 });
 
-test("S6d fix 3 (finding 2): an address cleared, or newly saved, by another writer while the server runs: the configured and active origins differ until a restart", async () => {
+test("an address cleared, or newly saved, by another writer while the server runs: the configured and active origins differ until a restart", async () => {
   const { readName } = await fakeTailscale();
   const a = await manager(readName);
   assert.equal((await a.manager.start()).activeOrigin, `https://${DNS}`);
@@ -404,7 +403,7 @@ test("S6d fix 3 (finding 2): an address cleared, or newly saved, by another writ
   assert.equal((await b.manager.status()).tailscaleName, null, "not a failed name read: the restart notice, not the failed-name warning");
 });
 
-test("S6d fix 3 (finding 3): a name from Tailscale outside the host name grammar, or not a Tailscale name, is a failed read: no patch, address and epoch unchanged, the local fallback with the warning", async () => {
+test("a name from Tailscale outside the host name grammar, or not a Tailscale name, is a failed read: no patch, address and epoch unchanged, the local fallback with the warning", async () => {
   const t = await fakeTailscale([profile("a", {}, { dnsName: "bad_name.tail1234.ts.net" })]);
   assert.deepEqual(await t.readName(), { kind: "unusable", reason: "unconfirmed" });
   const view = await createTailscaleForwarding({ platform: "darwin", serverState: async () => ({ port: 41532, listeningPort: null, externalUrl: `https://${DNS}` }), access: t.access }).read();
@@ -433,7 +432,7 @@ test("S6d fix 3 (finding 3): a name from Tailscale outside the host name grammar
   assert.deepEqual(await other.readName(), { kind: "unusable", reason: "unconfirmed" }, "not a Tailscale name");
 });
 
-test("S6d fix 3 (sweep): the manager checks a reader's name again before any save: a non-canonical, non-Tailscale or ported origin changes nothing", async () => {
+test("the manager checks a reader's name again before any save: a non-canonical, non-Tailscale or ported origin changes nothing", async () => {
   for (const origin of ["https://bad_name.tail1234.ts.net", `https://${DNS}.`, `https://${DNS}:8443`, "https://viewer.home.example", `https://${DNS}/x`, 42]) {
     const m = await manager(async () => ({ kind: "name", dnsName: DNS, origin }), { externalUrl: `https://studio-mac-2.tail1234.ts.net` });
     await m.manager.stop();

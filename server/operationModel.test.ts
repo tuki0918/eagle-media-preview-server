@@ -6,7 +6,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-// A model-based test of the plugin manager's operations (design §4.4, §4.6): random interleavings
+// A model-based test of the plugin manager's operations: random interleavings
 // of every entry point that starts, stops or changes the listener, or writes the settings, with
 // pauses at the await points inside them. The invariants are checked after every step:
 // - once a Stop returns, no listener is open;
@@ -159,7 +159,7 @@ async function runSeed(seed: number) {
       call = manager.libraries({ current: null, userDataPath: dir });
     } else {
       // Another window changes a setting the plugin applies only on its next start. Where stores have
-      // no lock between them (Linux, owner decision 15; Eagle doesn't run there), two writers at once
+      // no lock between them (Linux, by choice: Node has no flock, and Eagle doesn't run there), two writers at once
       // can lose a write by design, so there this write runs alone, with everything else settled.
       if (!settingsLockSupported) await Promise.all(pending);
       call = other.update(() => ({ trustForwardedFor: next() < 0.5 }), async () => null);

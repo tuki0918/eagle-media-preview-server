@@ -8,22 +8,22 @@ import type { AccessOptions, AccessRefusal, AllowedBuild, LocalApi } from "./tai
 import type { JsonObject, ParsedServeConfig, PortState, ServeConfig } from "./tailscaleServe.cjs";
 import type { TLSSocket, ConnectionOptions } from "tls";
 
-// The Tailscale forwarding line, the Serve switch and the connection check (design §8.1–§8.3).
+// The Tailscale forwarding line, the Serve switch and the connection check.
 //
 // - Reading never writes. read() makes one consistent read and returns a View: the forwarding line
 //   for port P, "Also forwarded" ports, and the actions the user may take from it.
-// - Each action is an Offer bound to the read it came from (§8.3 "Bound target"): identity, F, P,
+// - Each action is an Offer bound to the read it came from: identity, F, P,
 //   the classification with its root target n, the viewer port and E0. act(offer) is the only
 //   thing that sends POST serve-config, and only for an offer this read issued. It re-reads,
 //   compares every part, and sends at most one POST with If-Match: E0.
-// - Nothing here is called by the server's start, stop, quit or crash (owner decision 9).
+// - Nothing here is called by the server's start, stop, quit or crash.
 // - One queue: reads, actions and checks run one at a time, in the order called.
 
-/** Why the line can't read Tailscale and the panel shows the copy commands (§8.0 "Scope"). */
+/** Why the line can't read Tailscale and the panel shows the copy commands. */
 type CopyReason = AccessRefusal | "multiple_accounts" | "not_connected" | "account_changed";
 
 /**
- * Reasons that put this Mac on the copy path (the HTTPS address field, review s6d-1 finding 3): the
+ * Reasons that put this Mac on the copy path (the HTTPS address field): the
  * plugin can't use LocalAPI here by design, so they last. Anything else, `unconfirmed` (signature,
  * credential, refused credential, an unexpected answer, no answer), `not_connected` and
  * `account_changed`, is a failed read on the verified path: a start goes without the external route
@@ -43,7 +43,7 @@ interface ServerState {
   externalUrl: string;
   /**
    * The viewer runs without the saved address as its route (it started while Tailscale's name
-   * couldn't be used, review s6d-1 finding 5): nothing creates or moves a mapping to it, and Check
+   * couldn't be used): nothing creates or moves a mapping to it, and Check
    * isn't offered, until a restart. Turning a mapping off is still offered.
    */
   withoutRoute?: boolean;
@@ -57,20 +57,20 @@ interface SavedSettings {
 
 /**
  * Runs `task` with the saved settings read under the shared settings lock, held until `task`
- * returns: no settings store in any process saves meanwhile (design §4.4).
+ * returns: no settings store in any process saves meanwhile.
  */
 type Locked = <T>(task: (saved: SavedSettings) => Promise<T>) => Promise<T>;
 
 /**
  * Runs the final decision and the POST while this server's listener can't change (the plugin's
- * manager queue, S2). `current()` reads the settings and the listener at that moment; `locked`
+ * manager queue). `current()` reads the settings and the listener at that moment; `locked`
  * binds the saved settings to the POST's dispatch.
  */
 type Settled = <T>(task: (current: () => Promise<ServerState>, locked: Locked) => Promise<T>) => Promise<T>;
 
 type ProbeResult = "accepted" | "refused" | "unknown";
 
-/** The §7.1 table, one code per row. */
+/** The forwarding line's table, one code per row. */
 type LineCode =
   | "off"
   | "on"
@@ -104,11 +104,11 @@ interface BoundTarget {
 
 interface Offer {
   readonly action: ActionKind;
-  /** The dialog the button opens before act() (§7.5): D14 for null, D8 for another port. D7 is S6b's first-use dialog. */
+  /** The dialog the button opens before act(): `dialogs.d14` for null, `dialogs.d8` for another port. The switch's first use asks `dialogs.d7`. */
   readonly confirm: "D14" | "D8" | null;
   /**
    * "configured": from the line for the configured address (or, with no address, this Mac's name on
-   * 443). "old_address": from read({ externalUrl }) for an address being given up (D12, D15); only
+   * 443). "old_address": from read({ externalUrl }) for an address being given up; only
    * Turn off is offered there.
    */
   readonly scope: "configured" | "old_address";
@@ -132,7 +132,7 @@ interface ForwardingLine {
 
 type View =
   /**
-   * `verified`: the plugin's verified access opened (S6d): this Mac reads its name from Tailscale,
+   * `verified`: the plugin's verified access opened: this Mac reads its name from Tailscale,
    * so the HTTPS address field is not shown and the reason is a next step, not the copy path.
    */
   | { available: false; reason: CopyReason; commands: CopyCommands; verified?: boolean }
@@ -140,13 +140,13 @@ type View =
     available: true;
     /** `origin`: this Mac's address on 443, canonical, from a validated name (what the switch saves). */
     identity: { profileId: string; nodeId: string; dnsName: string; origin: string };
-    /** The matched allowlist pair, for diagnostics (G1 item 12). */
+    /** The matched allowlist pair, for diagnostics. */
     build: AllowedBuild | null;
     /** The address the line is for: the configured HTTPS address, else this Mac's name on 443. */
     address: { host: string; servePort: number; origin: string };
     /** The address names this Mac. Turn on, Move and the check need it saved and matching. */
     addressMatches: boolean;
-    /** HTTPS Certificates are on for this Mac (§6 step 4'). Turn on and Move need it. */
+    /** HTTPS Certificates are on for this Mac. Turn on and Move need it. */
     httpsReady: boolean;
     addressSet: boolean;
     forwarding: ForwardingLine;
@@ -156,7 +156,7 @@ type View =
   };
 
 /**
- * What one click did (D10 rows, §7.5), by the stage it reached:
+ * What one click did, by the stage it reached:
  * - before any POST: `stale`, `refused`;
  * - the POST answered: `not_changed` (412), `failed` (refused or another error status), then the
  *   after-check: `done`, `account_changed`, `unexpected_after`, or `applied_unverified` when
@@ -186,11 +186,11 @@ interface CheckHandle {
 }
 
 interface CopyCommands {
-  /** The copy-path command (owner decision 7: no --bg; keep the window open). Null when the saved address can't be read. */
+  /** The copy-path command (no --bg; keep the window open). Null when the saved address can't be read. */
   serve: string | null;
   /** Always there. */
   status: string;
-  /** Only for a `--bg` mapping made by hand (§7.4). Null when the saved address can't be read. */
+  /** Only for a `--bg` mapping made by hand. Null when the saved address can't be read. */
   handMadeOff: string | null;
   appStoreCli: string;
 }
@@ -249,14 +249,14 @@ function savedServePort(externalUrl: string): number | null {
   }
 }
 
-/** The one source of the copy-path commands (§7.4): from the settings when they can be read. */
+/** The one source of the copy-path commands: from the settings when they can be read. */
 function commandsFor(server: ServerState | null): CopyCommands {
   if (!server) return copyCommands(null, null);
   return copyCommands(savedServePort(server.externalUrl), server.port);
 }
 
 /**
- * One connect to 127.0.0.1:<port> that sends nothing (§8.3 step 3): refused, accepted, or unknown
+ * One connect to 127.0.0.1:<port> that sends nothing: refused, accepted, or unknown
  * (no result within the deadline, or any other error).
  */
 function probePort(port: number, deadlineMs = PROBE_DEADLINE_MS): Promise<ProbeResult> {
@@ -279,7 +279,7 @@ function probePort(port: number, deadlineMs = PROBE_DEADLINE_MS): Promise<ProbeR
   });
 }
 
-/** The Mac's own Tailscale IP for the check: CGNAT IPv4 first, then the Tailscale ULA IPv6 (§8.2). */
+/** The Mac's own Tailscale IP for the check: CGNAT IPv4 first, then the Tailscale ULA IPv6. */
 function chooseCheckAddress(ips: unknown): string | null {
   if (!Array.isArray(ips)) return null;
   const strings = ips.filter((ip): ip is string => typeof ip === "string");
@@ -298,7 +298,7 @@ const CERTIFICATE_ERRORS = new Set([
 ]);
 
 /**
- * §8.2: the request is written by hand on the verified TLS socket, only after secureConnect with
+ * The request is written by hand on the verified TLS socket, only after secureConnect with
  * `authorized === true`. On any error or deadline before that, the socket is destroyed and nothing
  * is written, so the challenge is never sent. At most 1 KiB is read; only the status line counts.
  */
@@ -343,9 +343,9 @@ function sendCheckRequest({ address, servePort, host, challenge, connect = tls.c
 }
 
 /**
- * `httpsReady`: this Mac's name is in the status's CertDomains (HTTPS Certificates on, §6 step 4').
+ * `httpsReady`: this Mac's name is in the status's CertDomains (HTTPS Certificates on).
  * `origin`: https://<dnsName> on 443 in the address grammar's canonical form; the name passed
- * tailscaleNameOrigin, so it is a valid Tailscale host name (review s6d-3 finding 3).
+ * tailscaleNameOrigin, so it is a valid Tailscale host name.
  */
 interface Identity { profileId: string; nodeId: string; dnsName: string; origin: string; ips: unknown; httpsReady: boolean }
 
@@ -354,9 +354,9 @@ type ConsistentRead =
   | { ok: false; reason: CopyReason; display?: CopyReason };
 
 /**
- * A refusal: `reason` decides what a write's after-check reports (D10, decision 13), in the order
- * approved in S6a. `display` is what the panel's status line says instead, when it differs: a Mac
- * whose Tailscale isn't Running is "not connected" whatever its account list says (S6c 5).
+ * A refusal: `reason` decides what a write's after-check reports, in a fixed
+ * order. `display` is what the panel's status line says instead, when it differs: a Mac
+ * whose Tailscale isn't Running is "not connected" whatever its account list says.
  */
 type Refusal = { reason: CopyReason; display?: CopyReason };
 
@@ -373,7 +373,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Identity: `profiles/`, `profiles/current`, `status` (§8.3 "Consistent read" steps 1 and 3). */
+/** Identity: `profiles/`, `profiles/current`, `status`. */
 async function readIdentity(api: LocalApi): Promise<Identity | Refusal> {
   const profiles = jsonBody(await api.request("profiles"));
   const current = jsonBody(await api.request("currentProfile"));
@@ -381,7 +381,7 @@ async function readIdentity(api: LocalApi): Promise<Identity | Refusal> {
   if (!Array.isArray(profiles) || !isRecord(current) || !isRecord(status)) return { reason: "unconfirmed" };
   const self = status.Self;
   const connected = status.BackendState === "Running" && isRecord(self);
-  // A signed-out Mac has no profile: shown as not connected, still refused as before (Hammer S6c 4).
+  // A signed-out Mac has no profile: shown as not connected, still refused as before.
   const accounts: Refusal = connected ? { reason: "multiple_accounts" } : { reason: "multiple_accounts", display: "not_connected" };
   if (profiles.length !== 1) return accounts;
   const only = profiles[0];
@@ -428,7 +428,7 @@ function originOf(host: string, servePort: number) {
   return `https://${host}${servePort === 443 ? "" : `:${servePort}`}`;
 }
 
-/** This Mac's Tailscale name as a server start uses it (S6d, design note in impl-s6d.md). */
+/** This Mac's Tailscale name as a server start uses it. */
 type NameRead =
   | { kind: "name"; dnsName: string; origin: string }
   | { kind: "unusable"; reason: "not_connected" | "https_off" | "unconfirmed" | "account_changed" }
@@ -438,10 +438,10 @@ type NameRead =
  * Reads this Mac's DNS name with the plugin's verified access: `profiles/`, `profiles/current` and
  * `status`, twice, GETs only. A name is used only when it is the one account, Running, and in
  * CertDomains in both reads, with the same account, device and name: a switch during the read is
- * `account_changed` (review s6d-1 finding 4). The origin is then https://<name> on 443. Only a
+ * `account_changed`. The origin is then https://<name> on 443. Only a
  * copy-path reason (COPY_PATH_REASONS: App Store, an unlisted app or daemon, Windows, not an admin,
  * more than one account) answers "copy", where the saved address is used as it is; every other
- * failure is "unusable" (finding 3).
+ * failure is "unusable".
  */
 function createTailscaleNameReader({ access = {}, openAccess, platform = process.platform }: { access?: AccessOptions; openAccess?: () => Promise<LocalApi>; platform?: string } = {}) {
   const open = openAccess ?? (() => openLocalApi({ platform, ...access }));
@@ -510,10 +510,10 @@ function createTailscaleForwarding({
   }
 
   /**
-   * Which buttons a line may have (§8.1, §8.3; review round 1 finding 6):
+   * Which buttons a line may have:
    * - creating a mapping to this server (Turn on, Move) needs the configured address, naming this Mac;
    * - Turn off, the cleanup, needs only this Mac's verified name F and the P shown: also with
-   *   Tailscale mode off (no address), and for an old address being given up (D12, D15). An address
+   *   Tailscale mode off (no address), and for an old address being given up. An address
    *   that names another host has no buttons: its mapping can't be matched to this Mac.
    */
   function permissions(address: ReturnType<typeof addressFor>, scope: Offer["scope"]) {
@@ -550,7 +550,7 @@ function createTailscaleForwarding({
       if (allowed.canCreate && classification.state === "null_config") offer("turn_on", "D14", server.port);
       if (allowed.canCleanup && classification.state === "on") offer("turn_off", null, null);
       if (classification.state === "other_port") {
-        // Change… (D8): Turn off always where cleanup is allowed; Move only where a mapping to this
+        // Change…: Turn off always where cleanup is allowed; Move only where a mapping to this
         // server may be created (mode on, the address naming this Mac).
         if (allowed.canCleanup) offer("turn_off", "D8", null);
         if (allowed.canCreate) offer("move", "D8", server.port);
@@ -567,8 +567,8 @@ function createTailscaleForwarding({
     const scope: Offer["scope"] = override ? "old_address" : "configured";
     const address = addressFor(server, read.identity, override);
     const permitted = permissions(address, scope);
-    // Nothing that creates a mapping is offered until HTTPS Certificates are on (§6 step 4').
-    // Nor while the running viewer doesn't answer on the address (finding 5).
+    // Nothing that creates a mapping is offered until HTTPS Certificates are on.
+    // Nor while the running viewer doesn't answer on the address.
     const allowed = { ...permitted, canCreate: permitted.canCreate && read.identity.httpsReady && !server.withoutRoute };
     const forwarding = await lineFor(read, address.servePort, server, allowed, scope);
     const alsoForwarded: Extract<View, { available: true }>["alsoForwarded"] = [];
@@ -639,7 +639,7 @@ function createTailscaleForwarding({
     return withoutMapping(config as JsonObject, bound.servePort, bound.host);
   }
 
-  /** The same choice in a fresh view, when it still applies (D14 or D8 shown again with new values). */
+  /** The same choice in a fresh view, when it still applies (`dialogs.d14` or `dialogs.d8` shown again with new values). */
   function reofferFrom(view: View, offer: Offer): Offer | null {
     if (!view.available) return null;
     const lines = offer.action === "turn_off"
@@ -698,7 +698,7 @@ function createTailscaleForwarding({
           // Turn on and Move: to this server's port at the configured address, both as confirmed.
           && (!creates || (server.port === bound.viewerPort && configured.addressSet && configured.addressMatches && configured.servePort === bound.servePort && !server.withoutRoute));
         if (!matches) return { stage: "preflight", result: "stale", server };
-        // §6 step 4': no certificate for this Mac's name, nothing is written.
+        // No certificate for this Mac's name, nothing is written.
         if (creates && !fresh.identity.httpsReady) return { stage: "preflight", result: "refused", reason: "https_off", server };
         // Turn on step 3, Move step 1: the port must be free when this server doesn't hold it now.
         if (creates && server.listeningPort !== bound.viewerPort) {
@@ -807,15 +807,15 @@ function createTailscaleForwarding({
   return {
     /**
      * The forwarding line and its offers for the configured address. `override.externalUrl` reads it
-     * for an address being given up (D12, D15): only Turn off is offered there.
+     * for an address being given up: only Turn off is offered there.
      */
     read: (override?: { externalUrl?: string }) => queued(() => readNow(override)),
     /** The only write: one click on Turn on, Turn off or Move, for an offer from read(). */
     act: (offer: Offer) => queued(() => actNow(offer)),
-    /** Check connection (§8.2), for view.check. */
+    /** Check connection, for view.check. */
     checkConnection: (offer: CheckOffer) => queued(() => checkNow(offer)),
     /**
-     * The display probe again on the line's port n, without any Tailscale request (§7.1: every 10 s
+     * The display probe again on the line's port n, without any Tailscale request (every 10 s
      * while the panel is open). Returns the line with the new listener result.
      */
     refreshProbe: (view: View) => queued(async (): Promise<View> => {

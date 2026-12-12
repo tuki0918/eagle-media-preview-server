@@ -8,8 +8,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, TOKEN, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi, type FakeLocalApi } from "./fixtures/fakeTailscale";
 import { access, createTailscaleForwarding, forwardingServerFromManager, harness, offerFor, serve } from "./fixtures/tailscaleHarness";
 
-// S6a code review round 1 (`code-review-s6a-1.md`): the reviewer's repros, findings 1–7, and the
-// allowlist entry G1 adds (deviation 1 ruling).
+// Forwarding edge cases: writes against a changing manager and Serve state, and the allowlist entry.
 
 const require = createRequire(import.meta.url);
 const GENERATED = resolve("dist/.generated/plugin-service");
@@ -44,7 +43,7 @@ async function occupy(port: number) {
 
 // Requests in act(): 0–2 identity, 3 serve-config, 4–6 identity, 7 POST, 8– the after-check.
 
-test("finding 1: the viewer's port changes during act's read → no POST, for Turn on and Move", async () => {
+test("the viewer's port changes during act's read → no POST, for Turn on and Move", async () => {
   for (const [action, start] of [["turn_on", () => ({})], ["move", () => mapping(443, 41530)]] as const) {
     const h = await harness(cleanups, { profiles: [profile("a", start())], listening: true, probe: async () => "refused" });
     const offer = offerFor(await h.forwarding.read(), action);
@@ -61,7 +60,7 @@ test("finding 1: the viewer's port changes during act's read → no POST, for Tu
   }
 });
 
-test("finding 1: the configured address changes during act's read → no POST", async () => {
+test("the configured address changes during act's read → no POST", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   during(h.api, { 3: () => { h.server.externalUrl = `https://${DNS}:8443`; } });
@@ -71,7 +70,7 @@ test("finding 1: the configured address changes during act's read → no POST", 
   assert.equal(h.api.posts().length, 0);
 });
 
-test("finding 1: the viewer stops during act and another app takes its port → a fresh probe refuses, no POST", async () => {
+test("the viewer stops during act and another app takes its port → a fresh probe refuses, no POST", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})], listening: true });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   let received: Buffer[] = [];
@@ -114,7 +113,7 @@ async function pluginSetup(config: unknown, settings: Record<string, unknown> = 
   return { api, manager, make, port, revision };
 }
 
-test("finding 1, with the plugin's manager: a save during act's read is seen at the decision; a save during the probe waits for the POST (S2 queue)", async () => {
+test("with the plugin's manager: a save during act's read is seen at the decision; a save during the probe waits for the POST (the manager's queue)", async () => {
   // A port saved while act reads: the decision runs after it in the manager queue and refuses.
   const first = await pluginSetup({});
   const forwarding = first.make();
@@ -148,7 +147,7 @@ test("finding 1, with the plugin's manager: a save during act's read is seen at 
   assert.equal(saveDone, true);
 });
 
-test("finding 2: a stale D14 offer after the saved port changed → the view and the new D14 are for the current address", async () => {
+test("a stale no-Serve-settings offer after the saved port changed → the view and the new dialog are for the current address", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", null)] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   assert.equal(offer.bound.servePort, 443);
@@ -161,7 +160,7 @@ test("finding 2: a stale D14 offer after the saved port changed → the view and
   assert.equal(result.reoffer?.bound.servePort, 8443);
 });
 
-test("finding 2: a check offer after the address was cleared → not offered, no challenge asked; the challenge is bound to the viewer serving the address", async () => {
+test("a check offer after the address was cleared → not offered, no challenge asked; the challenge is bound to the viewer serving the address", async () => {
   let asked = 0;
   const h = await harness(cleanups, { profiles: [profile("a", null)], forwardingOptions: { beginCheck: () => { asked += 1; return null; } } });
   h.api.profile().config = mapping(443, h.server.port);
@@ -172,7 +171,7 @@ test("finding 2: a check offer after the address was cleared → not offered, no
   assert.equal(result.outcome, "not_offered");
   assert.equal(result.view.check, null);
   assert.equal(asked, 0);
-  // Old-address reads (D12, D15) never offer a check or a write that creates a mapping.
+  // Old-address reads never offer a check or a write that creates a mapping.
   h.server.externalUrl = `https://${DNS}:8443`;
   const old = await h.forwarding.read({ externalUrl: `https://${DNS}` });
   assert.equal(old.check, null);
@@ -187,7 +186,7 @@ test("finding 2: a check offer after the address was cleared → not offered, no
   assert.equal(plugin.manager.beginConnectionCheck({ origin: `https://${DNS}`, port: status.port + 1 }), null);
 });
 
-test("finding 3: a POST with no answer, then a read that isn't trustworthy → unknown_applied with the copy commands; never a second POST", async () => {
+test("a POST with no answer, then a read that isn't trustworthy → unknown_applied with the copy commands; never a second POST", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", mapping(443, 3000)), profile("b", {}, { nodeId: "n-b" })], listening: false, probe: async () => "refused", requestDeadlineMs: 300 });
   h.api.listCurrentOnly = true;
   const offer = offerFor(await h.forwarding.read(), "move");
@@ -200,7 +199,7 @@ test("finding 3: a POST with no answer, then a read that isn't trustworthy → u
   assert.equal(h.api.posts().length, 1);
 });
 
-test("finding 3: an acknowledged POST whose after-check can't be read → applied_unverified, not refused", async () => {
+test("an acknowledged POST whose after-check can't be read → applied_unverified, not refused", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {})] });
   const offer = offerFor(await h.forwarding.read(), "turn_on");
   during(h.api, { 8: () => { h.api.refuseWith = 500; } });
@@ -210,7 +209,7 @@ test("finding 3: an acknowledged POST whose after-check can't be read → applie
   assert.equal(h.api.posts().length, 1);
 });
 
-test("finding 3: 401/403 or an unlisted daemon in the headers of an unfinished answer ends the session at once; a refused POST is failed with no read after it", async () => {
+test("401/403 or an unlisted daemon in the headers of an unfinished answer ends the session at once; a refused POST is failed with no read after it", async () => {
   for (const headers of [{ status: 401 }, { status: 403 }, { status: 200, version: "9.9.9-unlisted" }]) {
     const h = await harness(cleanups, { profiles: [profile("a", {})], requestDeadlineMs: 2000 });
     const api = await access.openLocalApi({ platform: "darwin", stateDir: h.tree.dir, allowlist: [BUNDLE], runCommand: fakeCommands().runCommand, expectedOwnerUid: process.getuid!(), expectedAdminGid: h.tree.gid, requestDeadlineMs: 2000 });
@@ -232,7 +231,7 @@ test("finding 3: 401/403 or an unlisted daemon in the headers of an unfinished a
   }
 });
 
-test("finding 4: every fallback with usable settings has the copy commands; the status command is always there", async () => {
+test("every fallback with usable settings has the copy commands; the status command is always there", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {}), profile("b", {})] });
   const two = await h.forwarding.read();
   assert.equal(two.reason, "multiple_accounts");
@@ -257,7 +256,7 @@ test("finding 4: every fallback with usable settings has the copy commands; the 
   assert.equal(bad.commands.status, "tailscale serve status --json");
 });
 
-test("finding 5: a Web or Funnel key with a numeric port P (leading zeros, as upstream parses it) occupies P, in the background and foreground", () => {
+test("a Web or Funnel key with a numeric port P (leading zeros, as upstream parses it) occupies P, in the background and foreground", () => {
   const classify = (config: unknown) => serve.classifyPort(serve.parseServeConfig(JSON.stringify(config)), 443, DNS, 41532).state;
   const web = (key: string) => ({ Web: { [key]: { Handlers: { "/": { Proxy: "http://127.0.0.1:41532" } } } } });
   assert.equal(classify(web(`${DNS}:0443`)), "other_settings");
@@ -277,14 +276,14 @@ test("finding 5: a Web or Funnel key with a numeric port P (leading zeros, as up
   assert.equal(classify(web("[fd7a::1]:443")), "other_settings");
 });
 
-test("finding 5: no Turn on for a port a numeric-suffix key uses", async () => {
+test("no Turn on for a port a numeric-suffix key uses", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", { Web: { [`${DNS}:0443`]: { Handlers: { "/": { Text: "x" } } } } })] });
   const view = await h.forwarding.read();
   assert.equal(view.forwarding.code, "other_settings");
   assert.deepEqual(view.forwarding.offers, []);
 });
 
-test("finding 6: mode off: Turn off for an exact mapping and for Also forwarded, with this Mac's name and the P shown; Move needs the mode on", async () => {
+test("mode off: Turn off for an exact mapping and for Also forwarded, with this Mac's name and the P shown; Move needs the mode on", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", null)], externalUrl: "", listening: false, probe: async () => "refused" });
   h.api.profile().config = { ...mapping(443, h.server.port), TCP: { "443": { HTTPS: true }, "8443": { HTTPS: true } }, Web: { ...mapping(443, h.server.port).Web, ...mapping(8443, h.server.port).Web } };
   const view = await h.forwarding.read();
@@ -294,12 +293,12 @@ test("finding 6: mode off: Turn off for an exact mapping and for Also forwarded,
   const result = await h.forwarding.act(view.alsoForwarded[0].offer);
   assert.equal(result.kind, "done");
   assert.deepEqual(h.api.profile().config, mapping(443, h.server.port));
-  // An address naming another host: no buttons (D15 for an old name).
+  // An address naming another host: no buttons (the forwarding question for an old name).
   h.server.externalUrl = "https://another-mac.tail1234.ts.net";
   assert.deepEqual((await h.forwarding.read()).forwarding.offers, []);
 });
 
-test("finding 7: a late POST is compared with the config loaded when it is processed: an intervening write wins", async () => {
+test("a late POST is compared with the config loaded when it is processed: an intervening write wins", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", mapping(443, 3000))], listening: false, probe: async () => "refused", requestDeadlineMs: 300 });
   const offer = offerFor(await h.forwarding.read(), "move");
   h.api.holdPosts = true;
@@ -312,7 +311,7 @@ test("finding 7: a late POST is compared with the config loaded when it is proce
   assert.equal((await h.forwarding.read()).forwarding.targetPort, 3001);
 });
 
-test("finding 7, owner decision 14: tailscaled matches E0 against one profile and saves into another; the plugin can't prevent it, the after-check reports it, nothing is undone", async () => {
+test("tailscaled matches E0 against one profile and saves into another; the plugin can't prevent it, the after-check reports it, nothing is undone", async () => {
   const h = await harness(cleanups, { profiles: [profile("a", {}), profile("b", { AllowFunnel: {} }, { nodeId: "n-b" })] });
   h.api.listCurrentOnly = true;
   const offer = offerFor(await h.forwarding.read(), "turn_on");
@@ -324,9 +323,9 @@ test("finding 7, owner decision 14: tailscaled matches E0 against one profile an
   assert.equal(h.api.posts().length, 1);
 });
 
-test("deviation 1: the G1 pair is the one allowlist line; the default allowlist takes exactly that bundle and daemon pair", async () => {
+test("the verified pair is the one allowlist line; the default allowlist takes exactly that bundle and daemon pair", async () => {
   const G1 = { bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" };
-  // The compiled module still has the allowlist on one line, now holding the G1 pair.
+  // The compiled module still has the allowlist on one line, now holding the verified pair.
   const source = await readFile(`${GENERATED}/tailscaleAccess.cjs`, "utf8");
   const lines = source.split("\n").filter((entry) => entry.includes("const TAILSCALE_ALLOWLIST ="));
   assert.deepEqual(lines, [`const TAILSCALE_ALLOWLIST = Object.freeze([{ bundleShortVersion: "1.106.4", bundleVersion: "101.106.4", daemonVersion: "1.106.4-t88274021a-g0d21e28df" }]);`]);

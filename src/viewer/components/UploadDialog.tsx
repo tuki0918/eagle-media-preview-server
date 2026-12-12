@@ -12,7 +12,7 @@ import { FolderOptionItems } from "./FolderOptions";
 import { settingsDialogClassName, settingsDialogCloseClassName, settingsDialogFieldClassName, settingsDialogFooterClassName, settingsDialogHeaderClassName, settingsDialogPanelClassName, settingsDialogPrimaryButtonClassName, settingsDialogSelectClassName, settingsDialogTitleClassName } from "./settingsDialogStyles";
 
 const RESULT_UNKNOWN_MESSAGE = "Eagle may have added this file. Check the library before choosing it again.";
-// Before the whole file was sent (design §4.11); after it, the result is unknown instead.
+// Before the whole file was sent; after it, the result is unknown instead.
 const INTERRUPTED_MESSAGE = "The upload was interrupted before the file was sent. Try again, on Wi-Fi if you can.";
 const LENGTH_REQUIRED_MESSAGE = "This upload couldn't start over this connection.";
 const WIFI_LINE = "Large files upload best on Wi-Fi.";

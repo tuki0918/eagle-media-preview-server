@@ -23,8 +23,6 @@ const libraries: LibraryList = {
   ],
 };
 const settings: PluginSettings = {
-  httpsCertPath: "/Users/xxx/127.0.0.1+2.pem",
-  httpsKeyPath: "/Users/xxx/127.0.0.1+2-key.pem",
   libraryProtectionEnabled: true,
   // Advanced Sort is shown off, its default.
   experimentalSort: false,
@@ -52,7 +50,7 @@ const tailscaleView = {
 const root = document.getElementById("root")!;
 const tab = (new URLSearchParams(location.search).get("tab") || "general") as SettingsTab;
 // A library only shows Online while the server runs, and a running server locks the settings. The
-// Tailscale tab shows the running state with the switch on and its forwarding created (S6e).
+// Tailscale tab shows the running state with the switch on and its forwarding created.
 const serverRunning = tab === "libraries" || tab === "tailscale";
 
 createRoot(root).render(
@@ -60,7 +58,6 @@ createRoot(root).render(
     authEnabled
     authUsers={authUsers}
     busy={false}
-    httpsEnabled
     libraries={libraries}
     message=""
     messageIsError={false}
@@ -91,10 +88,7 @@ createRoot(root).render(
     )}
     userPasswords={{}}
     onAddAuthUser={noop}
-    onChooseHttpsFile={noop}
     onCustomDomainChange={noop}
-    onHttpsCertPathChange={noop}
-    onHttpsKeyPathChange={noop}
     onLibraryProtectionChange={noop}
     onLibrarySharedChange={noop}
     onLibraryUsersChange={noop}

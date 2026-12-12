@@ -1,15 +1,15 @@
 import { CopyCommandsBlock } from "../components/TailscaleSettings";
 import { httpsAddressError, REMOTE_ACCESS_GUIDE_URL, serveCommand } from "../remoteAccess";
 
-/** P of an address: 443 without a port (§7.4). */
+/** P of an address: 443 without a port. */
 export function servePortOf(externalUrl: unknown) {
   const match = /^https:\/\/[^/:?#]+:(\d+)\/?$/i.exec(String(externalUrl || "").trim());
   return match ? Number(match[1]) : 443;
 }
 
 /**
- * General → Tailscale in the standalone panel (design §4.9, §7.4; owner decision 6: no Serve
- * switch here): the HTTPS address and the copy-path command from the real ports.
+ * General → Tailscale in the standalone panel (no Serve switch
+ * here): the HTTPS address and the copy-path command from the real ports.
  */
 export function StandaloneTailscaleSection({ value, saved, port, disabled, onChange, onCopy }: {
   value: string;
@@ -20,7 +20,7 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, onCha
   onCopy: (command: string) => void;
 }) {
   const error = value.trim() ? httpsAddressError(value, true) : null;
-  // The command first, then the field, then what to do with it: run, paste, save (Jelly S6b-3 1).
+  // The command first, then the field, then what to do with it: run, paste, save.
   // The block's own lines say where the address comes from, so the field has no help of its own.
   return (
     <div className="grid gap-1.5 border-b border-[#efeff1] py-2.5" data-testid="httpsAddressSection">

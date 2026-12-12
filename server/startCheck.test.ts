@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -7,7 +6,7 @@ import { createServer } from "node:net";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-// Design §4.1 (externalUrl), §4.6 (start plan and start check) for the plugin, step S2.
+// The Tailscale address (externalUrl), and the start plan and start check for the plugin.
 
 const require = createRequire(import.meta.url);
 const { ExternalUrlError, normalizeExternalUrl } = require("../dist/.generated/plugin-service/externalUrl.cjs");
@@ -17,21 +16,8 @@ const { createViewerServer } = require("../dist/.generated/plugin-service/viewer
 
 const URL_OK = "https://mac.tail1234.ts.net";
 const USERS = [{ username: "alice", passwordHash: hashPassword("password"), role: "viewer" }];
-const CODES = ["remote_requires_password", "remote_url_invalid", "remote_requires_loopback_bind", "remote_with_builtin_https", "remote_and_lan"] as const;
+const CODES = ["remote_requires_password", "remote_url_invalid", "remote_requires_loopback_bind", "remote_and_lan"] as const;
 type Code = typeof CODES[number];
-
-// A certificate valid now, for the paths that check HTTPS files before saving. Skipped without openssl.
-async function freshCertificate() {
-  const dir = await mkdtemp(join(tmpdir(), "emps-cert-"));
-  const certPath = join(dir, "cert.pem");
-  const keyPath = join(dir, "key.pem");
-  try {
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-keyout", keyPath, "-out", certPath], { stdio: "ignore" });
-  } catch {
-    return null;
-  }
-  return { httpsCertPath: certPath, httpsKeyPath: keyPath };
-}
 
 test("externalUrl normalization contract", () => {
   const ok = (input: string) => normalizeExternalUrl(input);
@@ -64,7 +50,7 @@ function codeFor(plan: { externalUrl?: unknown; host?: string; httpsEnabled?: bo
 test("start check: each code, the bind cases, and the precedence between codes", () => {
   assert.equal(codeFor({}), null);
   assert.equal(codeFor({ externalUrl: "" }), null);
-  assert.equal(codeFor({ externalUrl: "", host: "0.0.0.0", httpsEnabled: true, hasUsers: false }), null);
+  assert.equal(codeFor({ externalUrl: "", host: "0.0.0.0", hasUsers: false }), null);
   assert.equal(codeFor({ hasUsers: false }), "remote_requires_password");
   // Valid or not, an address without sign-in is refused for the password first.
   assert.equal(codeFor({ externalUrl: "http://x", hasUsers: false }), "remote_requires_password");
@@ -73,7 +59,9 @@ test("start check: each code, the bind cases, and the precedence between codes",
   for (const host of ["::", "localhost", "::1", "192.168.1.20", "127.0.0.2"]) assert.equal(codeFor({ host }), "remote_requires_loopback_bind", host);
   // Same network is the cause: named so the fix points at it.
   assert.equal(codeFor({ host: "0.0.0.0" }), "remote_and_lan");
-  assert.equal(codeFor({ httpsEnabled: true }), "remote_with_builtin_https");
+  // The removed built-in HTTPS holds the server before any other check.
+  assert.equal(codeFor({ httpsEnabled: true }), "legacy_https_unresolved");
+  assert.equal(codeFor({ externalUrl: "", httpsEnabled: true, hasUsers: false }), "legacy_https_unresolved");
   const plan = planServer({ externalUrl: URL_OK, host: "127.0.0.1", httpsEnabled: false, hasUsers: true });
   assert.ok(Object.isFrozen(plan));
   for (const code of CODES) assert.ok(startBlock(planServer(blockingPlan(code)))?.fix);
@@ -84,24 +72,23 @@ function blockingPlan(code: Code) {
   if (code === "remote_requires_password") return { ...plan, hasUsers: false };
   if (code === "remote_url_invalid") return { ...plan, externalUrl: "http://mac.tail1234.ts.net" };
   if (code === "remote_requires_loopback_bind") return { ...plan, host: "::1" };
-  if (code === "remote_with_builtin_https") return { ...plan, httpsEnabled: true };
   return { ...plan, host: "0.0.0.0" };
 }
 
-test("createViewerServer refuses a blocked plan before reading certificate files, and reads them only on start", async () => {
-  const missing = { httpsEnabled: true, httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" };
+test("createViewerServer refuses a blocked plan before it is built", () => {
   assert.throws(
-    () => createViewerServer({ host: "127.0.0.1", port: 0, externalUrl: URL_OK, ...missing }),
+    () => createViewerServer({ host: "127.0.0.1", port: 0, externalUrl: URL_OK }),
     (error: unknown) => error instanceof StartBlockedError && (error as { code: string }).code === "remote_requires_password",
   );
   assert.throws(
     () => createViewerServer({ host: "0.0.0.0", port: 0, externalUrl: URL_OK, viewerPassword: "secret" }),
     (error: unknown) => (error as { code?: string }).code === "remote_and_lan",
   );
-  // Not blocked: building the viewer no longer reads the files; starting it does.
-  const viewer = createViewerServer({ host: "127.0.0.1", port: 0, ...missing });
-  await assert.rejects(() => viewer.start(), /ENOENT|no such file/);
-  assert.equal(viewer.status().state, "error");
+  // The removed built-in HTTPS is held: no viewer, so nothing listens and no certificate is read.
+  assert.throws(
+    () => createViewerServer({ host: "127.0.0.1", port: 0, httpsEnabled: true }),
+    (error: unknown) => (error as { code?: string }).code === "legacy_https_unresolved",
+  );
 });
 
 // The plugin's start paths, on a real settings file, with a viewer factory that records what it builds.
@@ -133,11 +120,10 @@ async function pluginHarness(settings: Record<string, unknown>) {
 
 const VALID_REMOTE = { externalUrl: URL_OK, authEnabled: true, authUsers: USERS, host: "127.0.0.1", httpsEnabled: false };
 
-function blockingSettings(code: Code, certificate: Record<string, string> | null): Record<string, unknown> {
+function blockingSettings(code: Code): Record<string, unknown> {
   if (code === "remote_requires_password") return { authEnabled: false };
   if (code === "remote_url_invalid") return { externalUrl: "http://mac.tail1234.ts.net" };
   if (code === "remote_requires_loopback_bind") return { host: "::1" };
-  if (code === "remote_with_builtin_https") return { httpsEnabled: true, ...certificate };
   return { host: "0.0.0.0" };
 }
 
@@ -148,8 +134,7 @@ function assertBlocked(snapshot: { state: string; startBlock: { code: string } |
 
 for (const code of CODES) {
   test(`plugin start paths refuse ${code} from the settings file, and a fixed file starts a new viewer`, async () => {
-    const certificate = code === "remote_with_builtin_https" ? await freshCertificate() : null;
-    const blocking = blockingSettings(code, certificate ?? { httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" });
+    const blocking = blockingSettings(code);
 
     // Manual Start.
     const manual = await pluginHarness({ ...VALID_REMOTE, ...blocking });
@@ -178,7 +163,6 @@ for (const code of CODES) {
     assert.equal(restart.created.length, 1);
 
     // A settings save that restarts the running server.
-    if (code === "remote_with_builtin_https" && !certificate) return;
     const save = await pluginHarness(VALID_REMOTE);
     assert.equal((await save.manager.start()).state, "running");
     assertBlocked(await save.manager.saveSettings(blocking), code);
@@ -229,21 +213,6 @@ test("a start after a failed listen builds a new viewer from the settings checke
     await manager.stop();
     blocker.close();
   }
-});
-
-test("with a Tailscale address, built-in HTTPS is refused by its code before certificate files are read", async () => {
-  const missing = { httpsCertPath: "/nonexistent/cert.pem", httpsKeyPath: "/nonexistent/key.pem" };
-  // A save that restarts the running server.
-  const running = await pluginHarness({ ...VALID_REMOTE, ...missing });
-  assert.equal((await running.manager.start()).state, "running");
-  assertBlocked(await running.manager.saveSettings({ httpsEnabled: true }), "remote_with_builtin_https");
-  // A save while stopped keeps the setting; the next start reports the code.
-  const stopped = await pluginHarness({ ...VALID_REMOTE, ...missing });
-  assert.equal((await stopped.manager.saveSettings({ httpsEnabled: true })).settings.httpsEnabled, true);
-  assertBlocked(await stopped.manager.start(), "remote_with_builtin_https");
-  // Without a Tailscale address the certificate files are still checked when saving.
-  const local = await pluginHarness({ authEnabled: true, authUsers: USERS, ...missing });
-  await assert.rejects(local.manager.saveSettings({ httpsEnabled: true }), /HTTPS certificate file is not readable/);
 });
 
 test("a user row without a password hash doesn't count as password protection in the plugin's start check", async () => {

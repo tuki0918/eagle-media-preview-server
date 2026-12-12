@@ -32,8 +32,8 @@ export interface PanelServer {
   authEnabled: boolean;
   httpsEnabled: boolean;
   publicNetwork: boolean;
-  /** B2 before S7, B1 and the hold from S7 (design §5, §7.5). */
-  legacyHttps?: { value: unknown; held: boolean; notice: "removal_warning" | "removed" | null };
+  /** The built-in HTTPS banner and the hold. */
+  legacyHttps?: { value: unknown; held: boolean; notice: "removed" | null };
   libraries: Array<{ name: string; status: string }>;
   /** Advanced Sort progress by library; omitted while sort is off or the viewer is stopped. */
   sortIndexes?: PanelLibrarySortIndex[];
@@ -61,7 +61,7 @@ interface PanelControls {
   clearLog(): Promise<void>;
   exportLog(): unknown[];
   getSettings(): Promise<PanelSettings>;
-  /** The legacy banner's actions (design §5): `{ action: "tailscale", externalUrl }`, `{ action: "http" }` or `{ action: "dismiss" }`. */
+  /** The legacy banner's actions: `{ action: "tailscale", externalUrl }`, `{ action: "http" }` or `{ action: "dismiss" }`. */
   legacyHttpsAction(payload: Record<string, unknown>): Promise<PanelSnapshot>;
   saveSettings(payload: Record<string, unknown>, switchOnly: boolean): Promise<PanelSettings>;
   setBlockedAddress(address: unknown, blocked: boolean): Promise<void>;
@@ -144,7 +144,7 @@ export async function startStandalonePanel(controls: PanelControls, {
       json(res, 431, { error: "Too many request headers" });
       return false;
     }
-    // The panel is never put behind a proxy: only the viewer port is (design §4.10). A request a
+    // The panel is never put behind a proxy: only the viewer port is. A request a
     // proxy relayed is refused even with the right Host, Origin and token.
     if (hasProxyHeaders(req)) {
       json(res, 403, { error: "The management panel can't be opened through a proxy. Open the 127.0.0.1 URL printed by the CLI on this computer." });

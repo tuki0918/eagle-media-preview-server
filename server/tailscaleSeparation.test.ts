@@ -8,7 +8,7 @@ import { afterEach, test } from "vitest";
 import { BUNDLE, DNS, fakeCommands, freePort, makeStateTree, mapping, profile, startFakeLocalApi } from "./fixtures/fakeTailscale";
 import { createTailscaleForwarding, offerFor, forwardingServerFromManager } from "./fixtures/tailscaleHarness";
 
-// Step S6a, owner decision 9 and the §9 S6 "Separation" row, plus the "write rule" of §8.3: the
+// The server and Tailscale kept apart, and the rule that only a click writes to Tailscale: the
 // plugin's server manager on a real settings file and the real viewer, next to the forwarding line
 // on the fake LocalAPI. Nothing in the server's lifecycle talks to Tailscale.
 
@@ -87,7 +87,7 @@ test("write rule and separation: Auto start, start, stop, restart, a failed star
   assert.equal(api.posts().length, 0);
 });
 
-test("forwarding on and the server stopped: warning; a listener on the port: error; Turn off offered (D11); no serve-config request from the probe", async () => {
+test("forwarding on and the server stopped: warning; a listener on the port: error; Turn off offered; no serve-config request from the probe", async () => {
   const { api, manager, port, forwarding } = await setup(null);
   api.profile().config = mapping(443, port);
   assert.equal((await manager.start()).state, "running");
@@ -100,7 +100,7 @@ test("forwarding on and the server stopped: warning; a listener on the port: err
   assert.equal(stopped.forwarding.style, "normal"); // Jelly S6b 10: a normal stop is not a warning
   assert.equal(stopped.check, null);
   const requests = api.requests.length;
-  // Another app takes the port; the server's start fails (D11) and the line shows the error.
+  // Another app takes the port; the server's start fails and the line shows the error.
   const app = createNetServer((socket) => socket.destroy());
   await new Promise<void>((resolveListen) => app.listen(port, "127.0.0.1", resolveListen));
   cleanups.push(() => new Promise((resolveClose) => app.close(resolveClose)));
@@ -114,11 +114,11 @@ test("forwarding on and the server stopped: warning; a listener on the port: err
   assert.equal(api.posts().length, 0);
 });
 
-test("D12 on turning Tailscale mode off; Keep and a reopened panel still show the mapping; a port change with Keep (D15) leaves the D8 warning", async () => {
+test("the Turn off dialog on turning Tailscale mode off; Keep and a reopened panel still show the mapping; a port change with Keep leaves the change-port warning", async () => {
   const { api, manager, port, forwarding, openPanel, revision } = await setup(null);
   api.profile().config = mapping(443, port);
   await manager.start();
-  // D12 is read for the address being turned off, before the save.
+  // the Turn off dialog is read for the address being turned off, before the save.
   const d12 = await forwarding.read({ externalUrl: `https://${DNS}` });
   assert.ok(offerFor(d12, "turn_off"));
   await manager.saveSettings({ externalUrl: "", host: "127.0.0.1", revision: await revision() });
@@ -129,7 +129,7 @@ test("D12 on turning Tailscale mode off; Keep and a reopened panel still show th
   assert.equal(kept.addressSet, false);
   assert.deepEqual(kept.forwarding.offers.map((offer: any) => [offer.action, offer.bound.host, offer.bound.servePort]), [["turn_off", DNS, 443]]);
   assert.equal(kept.check, null, "no check without the address");
-  // Tailscale mode back on, then a new port saved with Keep in D15.
+  // Tailscale mode back on, then a new port saved with Keep in the forwarding question.
   await manager.saveSettings({ externalUrl: `https://${DNS}`, revision: await revision() });
   await manager.saveSettings({ port: await freePort(), revision: await revision() });
   const afterPort = await forwarding.read();

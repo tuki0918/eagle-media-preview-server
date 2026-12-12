@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import type { ServerState, SortIndexStatus } from "../types";
-import { CheckIcon, CopyIcon, EmptyQrIcon, GlobeIcon, KeyIcon, LockIcon, PowerIcon, ServerIcon, ShieldIcon } from "./Icons";
+import { CheckIcon, CopyIcon, EmptyQrIcon, GlobeIcon, KeyIcon, LockIcon, PowerIcon, ServerIcon } from "./Icons";
 
-/** The Endpoint field, its route line and the QR caption for one state (design §7.6). */
+/** The Endpoint field, its route line and the QR caption for one state. */
 export interface EndpointView {
   value: string;
   /** The saved address shown grey while the server is stopped. */
@@ -15,7 +15,6 @@ export interface EndpointView {
 interface ServerStatusPanelProps {
   authEnabled: boolean;
   formDisabled: boolean;
-  httpsEnabled: boolean;
   publicNetwork: boolean;
   powerDisabled?: boolean;
   qrSrc: string;
@@ -35,25 +34,21 @@ interface ServerStatusPanelProps {
   onAutoStartChange?: (checked: boolean) => void;
   autoStartDescription?: string;
   onCopyAccessUrl: () => void;
-  onHttpsDocsOpen?: () => void;
-  onHttpsEnabledChange?: (checked: boolean) => void;
   onOpenEndpointUrl: () => void;
   onPasswordProtectionChange?: (checked: boolean) => void;
   onPublicNetworkChange?: (checked: boolean) => void;
   onServerPowerChange: (checked: boolean) => void;
-  /** Design §7.6. Without it, the Endpoint shows `url` as before (the standalone panel). */
+  /** Without it, the Endpoint shows `url` as before (the standalone panel). */
   endpoint?: EndpointView;
-  /** The fix for a blocked start (§7.5), beside its message on the route line. */
+  /** The fix for a blocked start, beside its message on the route line. */
   endpointAction?: { label: string; disabled?: boolean; onClick: () => void } | null;
   /**
-   * The one warning line (S6d 1): shown only when the user must act; null in normal states. Its
+   * The one warning line: shown only when the user must act; null in normal states. Its
    * buttons are in Settings, Tailscale; `button` is for callers that keep one here.
    */
   forwarding?: { text: string; style: "normal" | "warning" | "error"; button: { label: string; disabled: boolean; onClick: () => void } | null } | null;
-  /** B1 or B2 (§7.5), above everything else. */
+  /** The built-in HTTPS banner, above everything else. */
   banner?: ReactNode;
-  /** The Built-in HTTPS row, only while it is on, has saved paths or is held (Jelly S6b 5). */
-  showBuiltInHttps?: boolean;
   /** The QR is shown faded: the address doesn't open yet (forwarding isn't on). */
   qrMuted?: boolean;
 }
@@ -61,7 +56,6 @@ interface ServerStatusPanelProps {
 export function ServerStatusPanel({
   authEnabled,
   formDisabled,
-  httpsEnabled,
   publicNetwork,
   powerDisabled = false,
   qrSrc,
@@ -77,8 +71,6 @@ export function ServerStatusPanel({
   onAutoStartChange,
   autoStartDescription = "Start server automatically when app launches.",
   onCopyAccessUrl,
-  onHttpsDocsOpen,
-  onHttpsEnabledChange,
   onOpenEndpointUrl,
   onPasswordProtectionChange,
   onPublicNetworkChange,
@@ -87,7 +79,6 @@ export function ServerStatusPanel({
   endpointAction,
   forwarding = null,
   banner,
-  showBuiltInHttps = true,
   qrMuted = false,
 }: ServerStatusPanelProps) {
   const running = serverState === "running";
@@ -160,16 +151,6 @@ export function ServerStatusPanel({
               description="Allow access from other devices on the network."
               onChange={onPublicNetworkChange}
             />
-            {showBuiltInHttps ? <OptionRow
-              checked={httpsEnabled}
-              disabled={formDisabled}
-              icon={<ShieldIcon />}
-              title="Built-in HTTPS (being removed)"
-              description="Use TLS when certificate paths are set."
-              actionLabel="Read docs"
-              onAction={onHttpsDocsOpen}
-              onChange={onHttpsEnabledChange}
-            /> : null}
           </div>
         </div>
 
@@ -277,14 +258,12 @@ export function ToggleSwitch({ checked, disabled, label, onChange }: { checked: 
   );
 }
 
-function OptionRow({ actionLabel, checked, children, description, disabled, icon, onAction, onChange, title }: {
-  actionLabel?: string;
+function OptionRow({ checked, children, description, disabled, icon, onChange, title }: {
   children?: ReactNode;
   checked: boolean;
   description: string;
   disabled: boolean;
   icon: ReactNode;
-  onAction?: () => void;
   onChange?: (checked: boolean) => void;
   title: string;
 }) {
@@ -295,14 +274,6 @@ function OptionRow({ actionLabel, checked, children, description, disabled, icon
         <strong className="block text-[12.5px] font-semibold text-[#171717]">{title}</strong>
         <small className="mt-0.5 block text-[11px] leading-tight text-[#7a808a]">
           {description}
-          {actionLabel && onAction ? (
-            <>
-              {" "}
-              <button className="border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2 disabled:cursor-not-allowed disabled:text-[#8a8f99]" type="button" disabled={disabled} onClick={onAction}>
-                {actionLabel}
-              </button>
-            </>
-          ) : null}
         </small>
       </span>
       {onChange ? <ToggleSwitch checked={checked} disabled={disabled} label={title} onChange={onChange} /> : (

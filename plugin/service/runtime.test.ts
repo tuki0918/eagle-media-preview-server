@@ -48,14 +48,6 @@ test("generated settings reject invalid session duration values", () => {
   assert.throws(() => normalizeSettings({ sessionDurationDays: "366" }), /sessionDurationDays must be an integer/);
 });
 
-test("generated runtime builds HTTPS access URLs when enabled", () => {
-  assert.equal(buildAccessUrl({
-    host: "127.0.0.1",
-    httpsEnabled: true,
-    port: 4443,
-  }), "https://localhost:4443");
-});
-
 test("custom domains are normalized and validated as hostnames", () => {
   assert.equal(normalizeSettings({}).customDomain, "");
   assert.equal(normalizeSettings({ customDomain: " Windows-PC.LOCAL " }).customDomain, "windows-pc.local");
@@ -71,10 +63,10 @@ test("custom domains are normalized and validated as hostnames", () => {
   }
 });
 
-test("custom domain access URLs use the configured protocol and port with automatic fallback", () => {
+test("custom domain access URLs use the configured port with automatic fallback", () => {
   const options = { host: "0.0.0.0", port: 41532, lanAddresses: [{ label: "eth0", address: "192.168.1.20" }] };
   assert.equal(buildAccessUrl({ ...options, customDomain: "DUMMY.local" }), "http://dummy.local:41532");
-  assert.equal(buildAccessUrl({ ...options, customDomain: "media.example.com", httpsEnabled: true, port: 4443 }), "https://media.example.com:4443");
+  assert.equal(buildAccessUrl({ ...options, customDomain: "media.example.com", port: 4443 }), "http://media.example.com:4443");
   assert.equal(buildAccessUrl({ ...options, customDomain: "" }), "http://192.168.1.20:41532");
   assert.equal(buildAccessUrl({ ...options, customDomain: "", host: "127.0.0.1" }), "http://localhost:41532");
 });
@@ -527,35 +519,6 @@ test("generated settings store requires password protection before metadata edit
   );
 });
 
-test("generated settings store requires certificate paths before HTTPS can be enabled", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "eagle-plugin-runtime-"));
-  const store = createSettingsStore({ filePath: join(dir, "settings.json") });
-
-  await assert.rejects(
-    () => store.save({ httpsEnabled: true }),
-    /HTTPS requires certificate and key paths/i,
-  );
-});
-
-test("generated settings store validates HTTPS certificate files before enabling HTTPS", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "eagle-plugin-runtime-"));
-  const store = createSettingsStore({ filePath: join(dir, "settings.json") });
-  const certPath = join(dir, "cert.pem");
-  const keyPath = join(dir, "key.pem");
-
-  await assert.rejects(
-    () => store.save({ httpsCertPath: certPath, httpsEnabled: true, httpsKeyPath: keyPath }),
-    /HTTPS certificate file is not readable/i,
-  );
-
-  await writeFile(certPath, "not a certificate", "utf8");
-  await writeFile(keyPath, "not a private key", "utf8");
-  await assert.rejects(
-    () => store.save({ httpsCertPath: certPath, httpsEnabled: true, httpsKeyPath: keyPath }),
-    /valid TLS certificate/i,
-  );
-});
-
 test("generated settings store clears metadata editing when password protection is disabled", async () => {
   const dir = await mkdtemp(join(tmpdir(), "eagle-plugin-runtime-"));
   const store = createSettingsStore({ filePath: join(dir, "settings.json") });
@@ -722,62 +685,6 @@ test("generated server manager does not trust X-Forwarded-For by default and res
   await manager.start();
   await manager.saveSettings({ trustForwardedFor: true });
   assert.deepEqual(calls, [["create", false], ["stop", false], ["create", true]]);
-});
-
-test("generated server manager passes HTTPS settings and restarts when they change", async () => {
-  const calls: unknown[] = [];
-  let settings = {
-    ...DEFAULT_SETTINGS,
-    host: "127.0.0.1",
-    port: 41532,
-  };
-  const manager = createServerManager({
-    settingsStore: {
-      async load() {
-        return settings;
-      },
-      async save(change: FakeSettingsChange) {
-        const input = changeInput(change, settings);
-        settings = { ...settings, ...input };
-        calls.push(["save", settings.httpsEnabled, settings.httpsCertPath, settings.httpsKeyPath]);
-        return settings;
-      },
-    },
-    viewerServerFactory(options: { httpsCertPath: string; httpsEnabled: boolean; httpsKeyPath: string }) {
-      calls.push(["create", options.httpsEnabled, options.httpsCertPath, options.httpsKeyPath]);
-      return {
-        async start() {
-          calls.push(["start", options.httpsEnabled]);
-        },
-        async stop() {
-          calls.push(["stop", options.httpsEnabled]);
-        },
-        status() {
-          return { state: "running", host: "127.0.0.1", port: 41532 };
-        },
-      };
-    },
-    lanAddressProvider() {
-      return [{ label: "lo0", address: "127.0.0.1" }];
-    },
-  });
-
-  await manager.start();
-  const saved = await manager.saveSettings({
-    httpsCertPath: "/tmp/cert.pem",
-    httpsEnabled: true,
-    httpsKeyPath: "/tmp/key.pem",
-  });
-
-  assert.equal(saved.url, "https://localhost:41532");
-  assert.deepEqual(calls, [
-    ["create", false, "", ""],
-    ["start", false],
-    ["save", true, "/tmp/cert.pem", "/tmp/key.pem"],
-    ["stop", false],
-    ["create", true, "/tmp/cert.pem", "/tmp/key.pem"],
-    ["start", true],
-  ]);
 });
 
 test("generated server manager can start and stop a viewer server", async () => {

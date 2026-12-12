@@ -20,11 +20,11 @@ Start it with one click, then browse your library from any browser on your local
 - One-click server with an endpoint URL and QR code
 - Browse from phones, tablets, and other computers on your LAN
 - Slideshow, background playback, and Picture-in-Picture
-- Installable as a web app (HTTPS required on other devices)
+- Installable as a web app (with Tailscale on other devices)
 - Multiple users with Viewer, Editor, Editor + Upload, and Admin roles
 - Editors can change ratings, tags, and categories
 - Share only selected libraries, with optional per-user limits
-- Optional password protection and HTTPS
+- Optional password protection, and encrypted access from your devices with Tailscale
 - Activity log with address blocking
 
 #### Experimental
@@ -63,4 +63,4 @@ The author is not responsible for unintended access, data exposure, or any damag
 
 ### Documentation
 
-Full settings guide and HTTPS setup: https://github.com/tuki0918/eagle-media-preview-server
+Full settings guide and Tailscale setup: https://github.com/tuki0918/eagle-media-preview-server

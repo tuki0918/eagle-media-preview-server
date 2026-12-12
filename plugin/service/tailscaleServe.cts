@@ -1,5 +1,5 @@
-// The Serve config as the plugin understands it (design §8.0 item 6) and the one classifier of a
-// public port P (§8.1). Display, every write and the connection check use classifyPort, so they
+// The Serve config as the plugin understands it and the one classifier of a
+// public port P. Display, every write and the connection check use classifyPort, so they
 // can't disagree about what is on P.
 //
 // The model is the v1.106.4 types from ipn/serve.go: ServeConfig, TCPPortHandler, WebServerConfig,
@@ -47,7 +47,7 @@ function isPortKey(key: string) {
  * The port of a HostPort key as upstream reads it (`HostPort.Port`: `net.SplitHostPort`, then a
  * decimal uint16, so `host:0443` is port 443). Null when the key has no port that parses: such a
  * key makes the config one the plugin can't represent. Occupancy uses this number; the exact
- * structure still needs the literal `F:P` (§8.1 rule 6).
+ * structure still needs the literal `F:P`.
  */
 function hostPortPort(key: string): number | null {
   let host: string;
@@ -118,7 +118,7 @@ function isServiceConfig(value: Json) {
   return true;
 }
 
-/** Whether the model represents every key and value of `value` (§8.0 item 6). */
+/** Whether the model represents every key and value of `value`. */
 function isRepresentable(value: Json): boolean {
   if (!isObject(value) || !onlyKeys(value, SERVE_CONFIG_KEYS)) return false;
   if ("TCP" in value && !isTcpMap(value.TCP)) return false;
@@ -176,7 +176,7 @@ function proxyTarget(port: number) {
   return `http://127.0.0.1:${port}`;
 }
 
-/** The root target n when P holds exactly the plugin's structure for name F (§8.1 rule 6). */
+/** The root target n when P holds exactly the plugin's structure for name F. */
 function exactTarget(config: JsonObject, port: number, host: string): number | null {
   const tcp = objectAt(config, "TCP")[String(port)];
   if (!isObject(tcp) || Object.keys(tcp).length !== 1 || tcp.HTTPS !== true) return null;
@@ -201,7 +201,7 @@ function normalizeDnsName(name: string) {
 }
 
 /**
- * The §8.1 classifier of port P for this Mac's name F and this server's port. The first rule that
+ * The classifier of port P for this Mac's name F and this server's port. The first rule that
  * matches decides. `config` is what parseServeConfig returned; `representable: false` is rule 1.
  */
 function classifyPort(parsed: ParsedServeConfig, port: number, host: string, serverPort: number): PortClassification {
@@ -239,7 +239,7 @@ function dropIfEmpty(config: JsonObject, key: string) {
   if (isObject(config[key]) && Object.keys(config[key] as JsonObject).length === 0) delete config[key];
 }
 
-/** `tailscale serve --bg --https=P --set-path=/ http://127.0.0.1:<port>` as a config change (§8.3). */
+/** `tailscale serve --bg --https=P --set-path=/ http://127.0.0.1:<port>` as a config change. */
 function withMapping(config: ServeConfig, port: number, host: string, targetPort: number): JsonObject {
   const next: JsonObject = config ? clone(config) : {};
   next.TCP = { ...objectAt(next, "TCP"), [String(port)]: { HTTPS: true } };
@@ -274,7 +274,7 @@ function canonicalJson(value: Json): string {
   return JSON.stringify(value);
 }
 
-/** Deep equality of two configs, key order ignored (the after-check, §8.0 item 6). */
+/** Deep equality of two configs, key order ignored (the after-check). */
 function sameServeConfig(a: ServeConfig, b: ServeConfig) {
   return canonicalJson(a) === canonicalJson(b);
 }

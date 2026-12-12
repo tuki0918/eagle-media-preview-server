@@ -5,20 +5,22 @@ const { libraryPathKey } = require("./libraryAccess.cjs");
 const { expandPath } = require("./standaloneConfig.cjs");
 
 type SettingsFields = Pick<PluginSettings,
-  "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "externalUrl" | "host" | "httpsCertPath" | "httpsEnabled" |
-  "httpsKeyPath" | "libraryProtectionEnabled" | "port" | "sessionDurationDays" | "sharedLibraries">;
+  "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "externalUrl" | "host" |
+  "libraryProtectionEnabled" | "port" | "sessionDurationDays" | "sharedLibraries">;
 
 type PanelUser = Omit<PluginSettings["authUsers"][number], "passwordHash"> & { hasPassword: boolean };
 export interface PanelSettings {
   revision: string;
+  /** The revision a built-in HTTPS resolution sends: it covers the settings file as stored, byte for byte. */
+  fileRevision: string;
   settings: SettingsFields & { authUsers: PanelUser[] };
   libraries: Array<{ id: string; name: string; path: string; current: false; shared: boolean }>;
 }
 
-const booleanFields = ["authEnabled", "autoStart", "experimentalSort", "httpsEnabled", "libraryProtectionEnabled"] as const;
-// externalUrl: the panel writes the Tailscale address to its own settings file (design §4.9), and
-// the store gives that file a new session epoch when it changes (§4.4).
-const stringFields = ["customDomain", "externalUrl", "host", "httpsCertPath", "httpsKeyPath"] as const;
+const booleanFields = ["authEnabled", "autoStart", "experimentalSort", "libraryProtectionEnabled"] as const;
+// externalUrl: the panel writes the Tailscale address to its own settings file, and the store gives
+// that file a new session epoch when it changes.
+const stringFields = ["customDomain", "externalUrl", "host"] as const;
 const numberFields = ["port", "sessionDurationDays"] as const;
 
 const editableFields = [...booleanFields, ...stringFields, ...numberFields, "sharedLibraries"] as const;
@@ -30,9 +32,19 @@ export function panelSettingsRevision(settings: PluginSettings) {
   return createHmac("sha256", revisionKey).update(JSON.stringify(values)).digest("base64url");
 }
 
+/**
+ * The resolution's revision, from the store's revision of the file text (a hash of the stored
+ * bytes): any edit to the file since the panel read it changes it, however its values parse.
+ * Keyed, like the settings revision, so the panel never sees a plain hash of the file.
+ */
+export function panelFileRevision(storeRevision: string) {
+  return createHmac("sha256", revisionKey).update(`file:${storeRevision}`).digest("base64url");
+}
+
 export function panelSettings(
   settings: PluginSettings,
   configuredLibraries: Array<{ name: string; path: string }>,
+  storeRevision: string,
 ): PanelSettings {
   const selected = Object.fromEntries(editableFields.map((field) => [field, settings[field]])) as SettingsFields;
   const shared = new Set(settings.sharedLibraries.map(({ path }) => libraryPathKey(path)));
@@ -45,6 +57,7 @@ export function panelSettings(
   }
   return {
     revision: panelSettingsRevision(settings),
+    fileRevision: panelFileRevision(storeRevision),
     settings: {
       ...selected,
       authUsers: settings.authUsers.map(({ passwordHash, ...user }) => ({ ...user, hasPassword: Boolean(passwordHash) })),
@@ -58,7 +71,7 @@ function object(value: unknown, message: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export type PanelSettingSwitch = "authEnabled" | "autoStart" | "host" | "httpsEnabled";
+export type PanelSettingSwitch = "authEnabled" | "autoStart" | "host";
 
 export function settingsSwitchPatch(field: unknown, checked: unknown): SettingsInput {
   if (typeof checked !== "boolean") throw new SettingsValidationError("Switch needs a boolean value");
@@ -66,7 +79,6 @@ export function settingsSwitchPatch(field: unknown, checked: unknown): SettingsI
     case "host": return { host: checked ? "0.0.0.0" : "127.0.0.1" };
     case "authEnabled": return { authEnabled: checked };
     case "autoStart": return { autoStart: checked };
-    case "httpsEnabled": return { httpsEnabled: checked };
     default: throw new SettingsValidationError("Unknown settings switch");
   }
 }

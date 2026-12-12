@@ -3,7 +3,7 @@ import { authUserKey, SettingsForm } from "../components/SettingsForm";
 import { ServerAlert, ServerStartAlert } from "../components/ServerAlert";
 import { ServerStatusPanel } from "../components/ServerStatusPanel";
 import { LegacyHttpsBanner } from "../components/LegacyHttpsBanner";
-import { dialogs } from "../remoteAccess";
+import { banners, dialogs, LEGACY_RESOLVED } from "../remoteAccess";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 import { createQrDataUrl } from "../qrCode";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
@@ -12,20 +12,22 @@ import type { AuthUser, LibraryCandidate, PluginSettings, SettingsTab, SharedLib
 import { errorMessage, PanelApiError, postJson, request } from "./panelApi";
 import { LibrarySortIndexes } from "./LibrarySortIndexes";
 
-export function StandaloneServerStatus({ server, autoStart, pending, busy, showBuiltInHttps, onPower, onSwitch, onLegacyHttps }: {
+export function StandaloneServerStatus({ server, autoStart, pending, busy, onPower, onSwitch, onLegacyHttps }: {
   server: PanelServer;
-  /** The Settings form's decision, so the row and the form section show or hide together (Hammer S6b-2 7). */
-  showBuiltInHttps?: boolean;
   autoStart?: boolean;
   pending: "Starting" | "Stopping" | "Restarting" | null;
   busy: boolean;
   onPower(checked: boolean): void;
   onSwitch?: (field: PanelSettingSwitch, checked: boolean) => void;
-  /** B1 and B2 (design §5, §7.5): Set up Tailscale opens General; the others act at once. */
+  /** The built-in HTTPS banner's actions; each resolution asks first. */
   onLegacyHttps?: (action: "set_up" | "http" | "dismiss") => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
+  // The banner brought back by Show options after it was closed; Close hides it again.
+  const [optionsShown, setOptionsShown] = useState(false);
+  const held = Boolean(server.legacyHttps?.held);
+  const bannerShown = held && Boolean(server.legacyHttps?.notice || optionsShown);
   const qrSrc = useMemo(() => server.url ? createQrDataUrl(server.url) : "", [server.url]);
 
   useEffect(() => {
@@ -46,23 +48,27 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, showB
 
   return (
     <>
-      {server.state === "error" && !pending && <ServerStartAlert message={server.error} port={server.port} />}
+      {server.state === "error" && !pending && (held && onLegacyHttps
+        // A start refused by the hold: why, and the way back to the banner's choices once closed.
+        ? <ServerAlert title="Could not start the server" message={banners.b1.message}
+          action={bannerShown ? undefined : { label: "Show options", onClick: () => setOptionsShown(true), disabled: busy }} />
+        : <ServerStartAlert message={server.error} port={server.port} />)}
       {copyError && <ServerAlert title="Could not copy the endpoint URL" message={copyError} />}
       <ServerStatusPanel
-        banner={server.legacyHttps?.notice && onLegacyHttps ? (
+        banner={bannerShown && onLegacyHttps ? (
           <LegacyHttpsBanner
-            notice={server.legacyHttps.notice}
             disabled={pending !== null || busy}
             onSetUpTailscale={() => onLegacyHttps("set_up")}
             onUseWithoutEncryption={() => onLegacyHttps("http")}
-            onClose={() => onLegacyHttps("dismiss")}
+            onClose={() => {
+              setOptionsShown(false);
+              onLegacyHttps("dismiss");
+            }}
           />
         ) : null}
-        showBuiltInHttps={showBuiltInHttps ?? (server.httpsEnabled || Boolean(server.legacyHttps?.held || server.legacyHttps?.notice))}
         authEnabled={server.authEnabled}
         formDisabled={pending !== null || busy}
         powerDisabled={!server.libraries.length}
-        httpsEnabled={server.httpsEnabled}
         publicNetwork={server.publicNetwork}
         qrSrc={qrSrc}
         serverState={server.state}
@@ -77,8 +83,6 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, showB
         autoStartDescription="Start the server when the CLI starts. When off, start it here."
         onPasswordProtectionChange={onSwitch && ((checked) => onSwitch("authEnabled", checked))}
         onPublicNetworkChange={onSwitch && ((checked) => onSwitch("host", checked))}
-        onHttpsEnabledChange={onSwitch && ((checked) => onSwitch("httpsEnabled", checked))}
-        onHttpsDocsOpen={() => window.open("https://github.com/tuki0918/eagle-media-preview-server/blob/main/docs/https-mkcert.md", "_blank", "noopener")}
         onCopyAccessUrl={() => void copyUrl()}
         onOpenEndpointUrl={() => server.url && window.open(server.url, "_blank", "noopener")}
         onServerPowerChange={onPower}
@@ -246,14 +250,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             : library),
         },
       };
-      // A first address while built-in HTTPS is on: the address is the explicit resolution of B1 or
-      // B2 (design §5; Hammer S6b 6, 7), saved together with the form's other changes.
-      const newUrl = String(draft.externalUrl || "").trim();
-      const resolving = newUrl !== "" && !String(form.settings.externalUrl || "").trim() && Boolean(form.settings.httpsEnabled);
-      if (resolving) {
-        await resolveWithAddress(payload, newUrl);
-        return;
-      }
       const saved = await submitSettings("/api/settings", payload);
       if (!saved) return;
       applyForm(saved.form);
@@ -264,20 +260,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     } finally {
       setBusy(false);
     }
-  }
-
-  // The form and the address in one request: nothing is saved unless the server can start with the
-  // result, and a refused or stale request changes nothing (Hammer S6b-2 2).
-  async function resolveWithAddress(payload: { revision: string; settings: PluginSettings }, address: string) {
-    const response = await postJson("/api/settings/legacy-https", { action: "tailscale", externalUrl: address, revision: payload.revision, settings: payload.settings });
-    const snapshot: PanelSnapshot = await response.json();
-    onSnapshot(snapshot);
-    await load();
-    // The text follows what the server does now (Hammer S6b-3 4).
-    const result = snapshot.servers.find((entry) => entry.index === server.index) ?? snapshot.servers[0];
-    if (result?.state === "error") showSettingsError(`Built-in HTTPS is off and the address is saved, but the server didn't start. ${result.error}`);
-    else if (result?.state === "running") setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
-    else setNotice({ message: "Settings saved. Built-in HTTPS is off and the Tailscale address is saved for later. No viewer is running: add a library, then start the server.", error: false });
   }
 
   function showSettingsError(message: string) {
@@ -292,17 +274,13 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       showSettingsError("Save a password for each user in Settings → Access before enabling password protection.");
       return;
     }
-    if (checked && field === "httpsEnabled" && (!form.settings.httpsCertPath || !form.settings.httpsKeyPath)) {
-      showSettingsError("Save the certificate and key paths in Settings → General before enabling HTTPS.");
-      return;
-    }
     setSwitching(field);
     try {
       const saved = await submitSettings("/api/settings/switch", { revision: form.revision, field, checked });
       if (!saved) return;
-      const { authEnabled, autoStart, host, httpsEnabled } = saved.form.settings;
+      const { authEnabled, autoStart, host } = saved.form.settings;
       setForm(saved.form);
-      update({ authEnabled, autoStart, host, httpsEnabled });
+      update({ authEnabled, autoStart, host });
       onSnapshot(saved.snapshot);
     } catch (error) {
       showSettingsError(errorMessage(error));
@@ -313,32 +291,49 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
 
   async function legacyHttps(action: "set_up" | "http" | "dismiss") {
     if (!form || busy) return;
-    if (action === "set_up") {
-      setExpanded(true);
-      setTab("general");
-      return;
-    }
-    if (action === "http") {
-      const d6 = dialogs.d6();
-      if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
-    }
     setBusy(true);
     try {
-      const response = await postJson("/api/settings/legacy-https", action === "dismiss" ? { action } : { action, revision: form.revision });
+      // The hold is resolved only by a confirmation here, for the settings file as read now: the
+      // address asked about is the one it saves, and the resolution sends that read's revision, so
+      // any change to the file since then refuses it. Save settings keeps the hold.
+      let body: Record<string, unknown> = { action };
+      if (action !== "dismiss") {
+        const current: PanelSettings = await (await request("/api/settings")).json();
+        const saved = String(current.settings.externalUrl || "").trim();
+        if (action === "set_up") {
+          if (!saved) {
+            // Saved first, then chosen here.
+            setExpanded(true);
+            setTab("general");
+            setNotice({ message: "Enter the HTTPS address in General and save it, then choose Set up Tailscale again.", error: false });
+            return;
+          }
+          const use = dialogs.useSavedAddress(saved, "Settings, General");
+          if (!window.confirm(`${use.message}\n${use.detail}`)) return;
+          body = { action: "tailscale", externalUrl: saved, revision: current.fileRevision };
+        } else {
+          const d6 = dialogs.d6();
+          if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
+          body = { action, revision: current.fileRevision };
+        }
+      }
+      const response = await postJson("/api/settings/legacy-https", body);
       onSnapshot(await response.json());
-      if (action !== "dismiss") await load();
+      if (action !== "dismiss") {
+        await load();
+        setNotice({ message: LEGACY_RESOLVED, error: false });
+      }
     } catch (error) {
+      // Nothing was written. The address is changed in General.
+      if (action === "set_up") setTab("general");
       showSettingsError(errorMessage(error));
     } finally {
       setBusy(false);
     }
   }
 
-  // One decision for the status row and the form section: saved HTTPS, saved paths, or B1/B2.
-  const builtInHttpsShown = Boolean(form?.settings.httpsEnabled || form?.settings.httpsCertPath || form?.settings.httpsKeyPath || server.legacyHttps?.held || server.legacyHttps?.notice);
   const status = (
     <StandaloneServerStatus
-      showBuiltInHttps={form ? builtInHttpsShown : undefined}
       onLegacyHttps={form ? (action) => void legacyHttps(action) : undefined}
       server={server}
       autoStart={form?.settings.autoStart}
@@ -365,8 +360,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       {status}
       <SettingsForm
         standalone
-        showBuiltInHttps={builtInHttpsShown}
-        httpsHeld={Boolean(server.legacyHttps?.held)}
         tailscaleSection={(
           <StandaloneTailscaleSection
             value={String(draft.externalUrl || "")}
@@ -380,7 +373,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
         authEnabled={Boolean(draft.authEnabled)}
         authUsers={users}
         busy={busy || switching !== null}
-        httpsEnabled={Boolean(draft.httpsEnabled)}
         libraries={{ current: null, items: libraries }}
         libraryOptions={
           <div className="flex flex-wrap gap-2">
@@ -407,8 +399,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
         onAddAuthUser={addUser}
         onCustomDomainChange={(customDomain) => update({ customDomain })}
         onExperimentalSortChange={(experimentalSort) => update({ experimentalSort })}
-        onHttpsCertPathChange={(httpsCertPath) => update({ httpsCertPath })}
-        onHttpsKeyPathChange={(httpsKeyPath) => update({ httpsKeyPath })}
         onLibraryProtectionChange={(libraryProtectionEnabled) => update({ libraryProtectionEnabled })}
         onLibrarySharedChange={changeLibraryShared}
         onLibraryUsersChange={changeLibraryUsers}

@@ -1,6 +1,6 @@
 const { randomBytes, timingSafeEqual } = require("crypto");
 
-// The viewer's side of the connection check (design §8.2, review 5 finding 4). One challenge at a
+// The viewer's side of the connection check. One challenge at a
 // time, held in this viewer's memory only. It is accepted once, on the external route, within its
 // lifetime; a new check, a stop, a settings change or a viewer swap discards it. Success needs both
 // the TLS 204 and this record, so another server's 204 never counts.

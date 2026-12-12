@@ -1,7 +1,7 @@
 const { domainToASCII } = require("url");
 const { isIP } = require("net");
 
-// The Tailscale HTTPS address (design §4.1). Settings keep what was typed; this is the only reading
+// The Tailscale HTTPS address. Settings keep what was typed; this is the only reading
 // of it, so every check and the start plan agree on what it means.
 
 interface ExternalAuthority {
@@ -83,7 +83,7 @@ function isTailscaleHost(host: string) {
 
 /**
  * The canonical origin of this Mac's name as Tailscale reported it, or null when the name isn't a
- * valid host name in the address grammar above, or isn't a Tailscale name (review s6d-3 finding 3).
+ * valid host name in the address grammar above, or isn't a Tailscale name.
  * Every name read from Tailscale passes here before it can reach the settings or the panel.
  */
 function tailscaleNameOrigin(name: string): string | null {

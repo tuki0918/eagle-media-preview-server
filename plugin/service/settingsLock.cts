@@ -4,13 +4,13 @@ const { randomBytes } = require("crypto");
 const { basename, dirname, join } = require("path");
 
 // One OS lock per settings file, shared by every process that writes it: the plugin, the standalone
-// panel and the CLI (design §4.4). The OS releases it when the descriptor closes or the process
+// panel and the CLI. The OS releases it when the descriptor closes or the process
 // dies, so a crashed writer never leaves it held, and a paused one keeps it until it continues.
 //
 // - macOS: open(2) with O_EXLOCK (0x20). Node doesn't name the flag but passes it through; a second
 //   holder gets EAGAIN with O_NONBLOCK.
 // - Windows: libuv's UV_FS_O_EXLOCK (0x10000000) opens with share mode 0; a second open gets EBUSY.
-// - Linux (and any other platform): no lock between processes, by owner decision 15. Node has no
+// - Linux (and any other platform): no lock between processes, by choice. Node has no
 //   flock, and adding one needs a native dependency. `acquire` returns no handle, so writes are still
 //   atomic (temp file + rename) and one at a time within a process, but two processes writing one
 //   settings file at once can lose a change, and their epoch and settings writes can interleave.
@@ -61,14 +61,28 @@ async function acquire(lockPath: string, waitMs: number) {
   const flags = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | flag;
   const deadline = Date.now() + waitMs;
   for (;;) {
+    let handle;
     try {
       // Never deleted, so every process locks the same file.
-      return await open(lockPath, flags, 0o600);
+      handle = await open(lockPath, flags, 0o600);
     } catch (error) {
       if (!BUSY_CODES.has((error as NodeJS.ErrnoException)?.code || "")) throw error;
       if (Date.now() >= deadline) throw new SettingsBusyError();
       await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_RETRY_MS));
+      continue;
     }
+    // macOS refuses a folder at open (EISDIR); Windows can open one without an error (libuv opens
+    // with FILE_FLAG_BACKUP_SEMANTICS). The lock must be a regular file, so anything else fails.
+    let stats;
+    try {
+      stats = await handle.stat();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+    if (stats.isFile()) return handle;
+    await handle.close().catch(() => {});
+    throw Object.assign(new Error(`The settings lock ${lockPath} is not a file.`), { code: stats.isDirectory() ? "EISDIR" : "EINVAL" });
   }
 }
 

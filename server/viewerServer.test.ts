@@ -6,7 +6,6 @@ import { once } from "node:events";
 import { constants as fsConstants, createReadStream } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, stat, truncate, writeFile, utimes, rm } from "node:fs/promises";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { createRequire } from "node:module";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,57 +17,6 @@ const { EagleRequestError } = require("../dist/.generated/plugin-service/eagleCl
 
 type ItemListOptions = { folderId?: string; isUntagged?: boolean; keywords?: string; limit?: number | string; offset?: number | string; query?: string; tags?: string[] };
 type TagListOptions = { query?: string; limit?: string };
-
-const TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
-MIIDCTCCAfGgAwIBAgIUUHUI19IWC5rws+d99s190uGba4owDQYJKoZIhvcNAQEL
-BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MDYxNjIyMjcwMVoXDTI2MDYx
-NzIyMjcwMVowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
-AAOCAQ8AMIIBCgKCAQEAziaVUBHqOe5NcmSG4mnsffKo64ODe9ZoB8l96Al/yld0
-tcJoKHTRgwLL67fK+f9LOS3A1Ed7Ur30Jn2j6qdbunvEn33iOD5/ym5Z4m27qTZa
-o7BvwE15zIWG0TrRmyX9VkKCxFI+hNPBDzoxWgXL9W9Wct1J6zj8w66w3kVGCwbb
-BDJCvQhlCHtr37y0tXrmq/BS+zDKjnrYu74EiIdzLS3vSuIsNRIof7lrAQx/ge3E
-QLhNO/uN8rVzQi8kwOqo1IFVr1VaoLEwHBKouWOpSW18p4G6hN5FiReLxefjIQ7E
-WbUhMP8+X1jrhJGOiXJxXlEHwRVojOU67sdGg5ts6wIDAQABo1MwUTAdBgNVHQ4E
-FgQU1B2TXxhFVbcMuptpEIRezDgKTYEwHwYDVR0jBBgwFoAU1B2TXxhFVbcMuptp
-EIRezDgKTYEwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAkcAv
-bGai4a9TUY22UBP2OlGiaxHB2OfwU9JYBpbCDLu4kIfzJo3y/ZQUJG94wOhfmCXm
-v4kL3f+nhUhZSqQQ2pX5hIBQEnX2slldF2SWEZHzV0zAYzXvJQI6ZVDeoshaenKw
-LBo//8P4Ib6P3ZyilhUNGz/z8uP8WtqquSqbybr9qg0zlvhWD08r3LGy6fHXQx16
-KOq1XqeW4djw1ChED9pPvHC6gl62XZdZnGdpDFukl1GatYeVuavj/pfTWbD+gxZt
-BVFj1qe8tN05Zn00p5TLDj6hT10yHkgqpEwE5yX/oAGWgNQYO6S4ztyb+DRygBNX
-YDTPEW/jxGS1PV3FtQ==
------END CERTIFICATE-----
-`;
-
-const TEST_TLS_KEY = `-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDOJpVQEeo57k1y
-ZIbiaex98qjrg4N71mgHyX3oCX/KV3S1wmgodNGDAsvrt8r5/0s5LcDUR3tSvfQm
-faPqp1u6e8SffeI4Pn/KblnibbupNlqjsG/ATXnMhYbROtGbJf1WQoLEUj6E08EP
-OjFaBcv1b1Zy3UnrOPzDrrDeRUYLBtsEMkK9CGUIe2vfvLS1euar8FL7MMqOeti7
-vgSIh3MtLe9K4iw1Eih/uWsBDH+B7cRAuE07+43ytXNCLyTA6qjUgVWvVVqgsTAc
-Eqi5Y6lJbXyngbqE3kWJF4vF5+MhDsRZtSEw/z5fWOuEkY6JcnFeUQfBFWiM5Tru
-x0aDm2zrAgMBAAECggEAHnozzu+nGkNx7byQ+H5CeWhbst3xnWhYXvZaB+kHnImL
-dqe0MG783oqWTVYRyx4EKALspDWhNN1icCJZDoMJm6taqV26CSisSehAn6oreVvQ
-0KxwCRUrMaJ4CQzSGkbmik8w+AdUuNx5iV/IFhAPVEzOkhLHL+Bv9hooiePh9BUe
-YA8u+IFV1wP/l2Amhq+WKerjkiBJR5b/f/kY1FVuozT5XuQZkvOkNAgeGETeihMo
-z5ptBBOvV99BIuQNdar7drx//PB5VBvBf+Mblo/2uUQAFp9MqSgf3nH6prFKCgho
-6GSu2TNBSzmJgqfhZ5Xt9aHsf/kAhmNObeYTATwH4QKBgQDxPl6WXh5WcbSc96Rq
-lfnjLNbvP1T6pKgnAtkh7gkzo4jA4Poms0KMulE1zJ/wM4mPoZwaK23M30RrMhCw
-D+8WSd/PiS6rY7WsMNTE5lLeVJgoCtrPhKR2Ydnf+WazJvJ6g+sFCSym7OzbRkYi
-lVbvZ24V6T+Z8t4+1mfgByvk2wKBgQDawrG/Pnyb75WRi6bxZzxmgwIZYfnKQyyG
-k4tfpWX+au1S4RUO6W5mHgRbWPdbrf4/RpdVsLQiREeMlyfF/5NcmIeckcft3mP4
-gD6C8dvWDCUCUXjUveL12JZkhZBcTdsAfl7v5vsiyEwS4WKyl8f5ZvGvPJgm604Q
-YbS+ufiNMQKBgEJ7qruL0paGHX1IrhIFpOkbeVxTusqcSA8ANPCp1fVaMxzco3O4
-4TVBP5IxAz7CJT3lDs0TfN4CBav5DypGKeCdmUVri+YFw5JhnrFovBuzen9Ghoi8
-CErrqoyUAd6LdDWZV1J69chG8Pt5AWkUePHfMjJtpm55xQ/SLKxLragTAoGANar6
-DF76Fw9p9DD8ndCj4spVI4ED1Pkx3TopQSfEo+v7mQ+bKPNfoDHRA9AJrzY6X6+j
-xOP67UUvAHC80zhmIJtS+bhSAitC/14G9/z538NO+QifyiFjosil7LdPuTVoevCF
-vfk+t0PIVgFxQzs1VhxJQqJs+W9U0XQG8ZuSPKECgYEAn1Tp2jfGYNP3PMIga+x4
-Fs7kGfPpF5Hzr7BSX0JyO+yPBx0fa5Wrsucxp2FkDLJ6LwTRdvkY5bM+VT51nlFo
-bu1QSNvgUss8oktuc64gskM0g+S1jmDwxsuSHLzdNKNilVy3qqUxpDzR7L8xgndH
-j9au/Rn/iKVsbCyRku14oFc=
------END PRIVATE KEY-----
-`;
 
 // Library routes require the id a viewer gets from /api/health or /api/connect. Tests about other
 // behavior use this `fetch`, which attaches the id the way the viewer does; tests about the id
@@ -114,44 +62,6 @@ async function loginCookie(origin: string, username: string, password: string) {
   const cookie = response.headers.get("set-cookie") || "";
   assert.match(cookie, /viewer_session=/);
   return cookie;
-}
-
-async function writeTlsFixture(name: string) {
-  const root = join(tmpdir(), `eagle-media-preview-server-tls-${name}-${Date.now()}`);
-  await mkdir(root, { recursive: true });
-  const certPath = join(root, "cert.pem");
-  const keyPath = join(root, "key.pem");
-  await writeFile(certPath, TEST_TLS_CERT, "utf8");
-  await writeFile(keyPath, TEST_TLS_KEY, "utf8");
-  return { certPath, keyPath };
-}
-
-async function httpsJson(url: string, options: { body?: unknown; headers?: Record<string, string>; method?: string } = {}) {
-  const body = options.body === undefined ? "" : JSON.stringify(options.body);
-  return new Promise<{ body: unknown; headers: Record<string, string | string[] | undefined>; status: number }>((resolve, reject) => {
-    const request = httpsRequest(url, {
-      method: options.method || "GET",
-      rejectUnauthorized: false,
-      headers: {
-        ...(body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {}),
-        ...options.headers,
-      },
-    }, (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-      response.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
-        resolve({
-          body: text ? JSON.parse(text) : null,
-          headers: response.headers,
-          status: response.statusCode || 0,
-        });
-      });
-    });
-    request.on("error", reject);
-    if (body) request.write(body);
-    request.end();
-  });
 }
 
 function assertSecurityHeaders(headers: Headers | Record<string, string | string[] | undefined>) {
@@ -838,7 +748,7 @@ test("createViewerServer refuses requests to a non-localhost hostname even when 
       body: { star: 4 },
     });
 
-    // An address this server doesn't serve is refused before the Origin check (design §4.2).
+    // An address this server doesn't serve is refused before the Origin check.
     assert.equal(response.status, 421);
     assert.deepEqual(response.body, { error: "This address isn't served here." });
     assert.deepEqual(calls, []);
@@ -847,96 +757,90 @@ test("createViewerServer refuses requests to a non-localhost hostname even when 
   }
 });
 
-for (const httpsEnabled of [false, true]) {
-  test(`custom domains allow same-origin login and writes over ${httpsEnabled ? "HTTPS" : "HTTP"} only for the configured hostname`, async () => {
-    const calls: unknown[] = [];
-    const tls = httpsEnabled ? await writeTlsFixture("custom-domain") : null;
-    const viewer = createViewerServer({
-      customDomain: " DUMMY.LOCAL ",
-      host: "127.0.0.1",
-      port: 0,
-      httpsEnabled,
-      httpsCertPath: tls?.certPath,
-      httpsKeyPath: tls?.keyPath,
-      authUsers: [{ username: "editor", role: "editor", passwordHash: sha256("secret") }],
-      eagleClient: {
-        async appInfo() {
-          return { version: "1.0.0" };
-        },
-        async libraryInfo() {
-          return { path: "/tmp/A.library", name: "A" };
-        },
-        async updateItemStar(id: string, star: number) {
-          calls.push({ id, star });
-          return { id, star };
-        },
+test("custom domains allow same-origin login and writes only for the configured hostname", async () => {
+  const calls: unknown[] = [];
+  const viewer = createViewerServer({
+    customDomain: " DUMMY.LOCAL ",
+    host: "127.0.0.1",
+    port: 0,
+    authUsers: [{ username: "editor", role: "editor", passwordHash: sha256("secret") }],
+    eagleClient: {
+      async appInfo() {
+        return { version: "1.0.0" };
       },
-    });
-    await viewer.start();
-    try {
-      const { port } = viewer.status();
-      const protocol = httpsEnabled ? "https" : "http";
-      const endpoint = `${protocol}://127.0.0.1:${port}`;
-      const request = httpsEnabled ? httpsJson : httpJson;
-      const headers = { Host: `dummy.local:${port}`, Origin: `${protocol}://dummy.local:${port}` };
-      const login = await request(`${endpoint}/api/auth/login`, {
-        method: "POST", headers, body: { username: "editor", password: "secret" },
-      });
-      assert.equal(login.status, 200);
-      const cookies = login.headers["set-cookie"];
-      assert.ok(Array.isArray(cookies));
-      const Cookie = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
-      const health = await request(`${endpoint}/api/health`, { headers: { ...headers, Cookie } });
-      const libraryHeader = { "X-Library-Id": (health.body as { library: { id: string } }).library.id };
-      const allowed = await request(`${endpoint}/api/items/ITEM123/star`, {
-        method: "POST", headers: { ...headers, Cookie, ...libraryHeader }, body: { star: 4 },
-      });
-      assert.equal(allowed.status, 200);
-      assert.deepEqual(calls, [{ id: "ITEM123", star: 4 }]);
-
-      for (const misdirectedHeaders of [
-        { Host: `other.local:${port}`, Origin: `${protocol}://other.local:${port}` },
-        { Host: `sub.dummy.local:${port}`, Origin: `${protocol}://sub.dummy.local:${port}` },
-        { Host: `dummy.local.evil.example:${port}`, Origin: `${protocol}://dummy.local.evil.example:${port}` },
-      ]) {
-        for (const route of ["/api/auth/login", "/api/items/ITEM123/star"]) {
-          const misdirected = await request(`${endpoint}${route}`, {
-            method: "POST", headers: { ...misdirectedHeaders, Cookie },
-            body: { username: "editor", password: "secret", star: 1 },
-          });
-          assert.equal(misdirected.status, 421);
-          assert.deepEqual(misdirected.body, { error: "This address isn't served here." });
-        }
-      }
-      for (const deniedHeaders of [
-        { Host: headers.Host, Origin: `${protocol}://other.local:${port}` },
-        { Host: headers.Host, Origin: `${protocol}://dummy.local:${port + 1}` },
-        { Host: headers.Host, Origin: `${httpsEnabled ? "http" : "https"}://dummy.local:${port}` },
-        { Host: headers.Host, Origin: "" },
-        { Host: headers.Host, Origin: "null" },
-      ]) {
-        for (const route of ["/api/auth/login", "/api/items/ITEM123/star"]) {
-          const denied = await request(`${endpoint}${route}`, {
-            method: "POST", headers: { ...deniedHeaders, Cookie },
-            body: { username: "editor", password: "secret", star: 1 },
-          });
-          assert.equal(denied.status, 403);
-          assert.deepEqual(denied.body, { error: "Cross-origin writes are not allowed" });
-        }
-      }
-      assert.equal(calls.length, 1);
-      for (const hostname of ["localhost", "127.0.0.1"]) {
-        const localLogin = await request(`${endpoint}/api/auth/login`, {
-          method: "POST", body: { username: "editor", password: "secret" },
-          headers: { Host: `${hostname}:${port}`, Origin: `${protocol}://${hostname}:${port}` },
-        });
-        assert.equal(localLogin.status, 200);
-      }
-    } finally {
-      await viewer.stop();
-    }
+      async libraryInfo() {
+        return { path: "/tmp/A.library", name: "A" };
+      },
+      async updateItemStar(id: string, star: number) {
+        calls.push({ id, star });
+        return { id, star };
+      },
+    },
   });
-}
+  await viewer.start();
+  try {
+    const { port } = viewer.status();
+    const protocol = "http";
+    const endpoint = `${protocol}://127.0.0.1:${port}`;
+    const request = httpJson;
+    const headers = { Host: `dummy.local:${port}`, Origin: `${protocol}://dummy.local:${port}` };
+    const login = await request(`${endpoint}/api/auth/login`, {
+      method: "POST", headers, body: { username: "editor", password: "secret" },
+    });
+    assert.equal(login.status, 200);
+    const cookies = login.headers["set-cookie"];
+    assert.ok(Array.isArray(cookies));
+    const Cookie = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
+    const health = await request(`${endpoint}/api/health`, { headers: { ...headers, Cookie } });
+    const libraryHeader = { "X-Library-Id": (health.body as { library: { id: string } }).library.id };
+    const allowed = await request(`${endpoint}/api/items/ITEM123/star`, {
+      method: "POST", headers: { ...headers, Cookie, ...libraryHeader }, body: { star: 4 },
+    });
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(calls, [{ id: "ITEM123", star: 4 }]);
+
+    for (const misdirectedHeaders of [
+      { Host: `other.local:${port}`, Origin: `${protocol}://other.local:${port}` },
+      { Host: `sub.dummy.local:${port}`, Origin: `${protocol}://sub.dummy.local:${port}` },
+      { Host: `dummy.local.evil.example:${port}`, Origin: `${protocol}://dummy.local.evil.example:${port}` },
+    ]) {
+      for (const route of ["/api/auth/login", "/api/items/ITEM123/star"]) {
+        const misdirected = await request(`${endpoint}${route}`, {
+          method: "POST", headers: { ...misdirectedHeaders, Cookie },
+          body: { username: "editor", password: "secret", star: 1 },
+        });
+        assert.equal(misdirected.status, 421);
+        assert.deepEqual(misdirected.body, { error: "This address isn't served here." });
+      }
+    }
+    for (const deniedHeaders of [
+      { Host: headers.Host, Origin: `${protocol}://other.local:${port}` },
+      { Host: headers.Host, Origin: `${protocol}://dummy.local:${port + 1}` },
+      { Host: headers.Host, Origin: `https://dummy.local:${port}` },
+      { Host: headers.Host, Origin: "" },
+      { Host: headers.Host, Origin: "null" },
+    ]) {
+      for (const route of ["/api/auth/login", "/api/items/ITEM123/star"]) {
+        const denied = await request(`${endpoint}${route}`, {
+          method: "POST", headers: { ...deniedHeaders, Cookie },
+          body: { username: "editor", password: "secret", star: 1 },
+        });
+        assert.equal(denied.status, 403);
+        assert.deepEqual(denied.body, { error: "Cross-origin writes are not allowed" });
+      }
+    }
+    assert.equal(calls.length, 1);
+    for (const hostname of ["localhost", "127.0.0.1"]) {
+      const localLogin = await request(`${endpoint}/api/auth/login`, {
+        method: "POST", body: { username: "editor", password: "secret" },
+        headers: { Host: `${hostname}:${port}`, Origin: `${protocol}://${hostname}:${port}` },
+      });
+      assert.equal(localLogin.status, 200);
+    }
+  } finally {
+    await viewer.stop();
+  }
+});
 
 test("custom domains require explicit configuration for login", async () => {
   const viewer = createViewerServer({ host: "127.0.0.1", port: 0, viewerPassword: "secret" });
@@ -1230,8 +1134,8 @@ test("a local proxy's logins are refused, so its X-Forwarded-For can't lock anyo
       headers: { "Content-Type": "application/json", Origin: origin, "X-Forwarded-For": forwardedFor },
       body: JSON.stringify({ username: "eagle", password }),
     });
-    // Proxy headers on a loopback request mean it isn't this computer's own browser (design §4.2).
-    // Per-client lockout behind a proxy comes back with the Tailscale route (S3/S4).
+    // Proxy headers on a loopback request mean it isn't this computer's own browser.
+    // Per-client lockout behind a proxy comes back with the Tailscale route.
     for (let attempt = 0; attempt < 5; attempt += 1) assert.equal((await login("203.0.113.5", "wrong")).status, 421);
     assert.equal((await login("203.0.113.5", "secret")).status, 421);
     const direct = await fetch(`${origin}/api/auth/login`, {
@@ -1720,48 +1624,6 @@ test("createViewerServer uses configured session max age for login cookies", asy
 
     assert.equal(login.status, 200);
     assert.match(login.headers.get("set-cookie") || "", /Max-Age=172800/);
-  } finally {
-    await viewer.stop();
-  }
-});
-
-test("createViewerServer serves HTTPS and marks session cookies Secure", async () => {
-  const { certPath, keyPath } = await writeTlsFixture("viewer");
-  const viewer = createViewerServer({
-    host: "127.0.0.1",
-    port: 0,
-    passwordHash: sha256("secret"),
-    basicAuthUsername: "eagle",
-    httpsEnabled: true,
-    httpsCertPath: certPath,
-    httpsKeyPath: keyPath,
-  });
-
-  await viewer.start();
-  try {
-    const status = viewer.status();
-    const origin = `https://127.0.0.1:${status.port}`;
-    const login = await httpsJson(`${origin}/api/auth/login`, {
-      method: "POST",
-      headers: { Origin: origin },
-      body: { username: "eagle", password: "secret" },
-    });
-
-    assert.equal(login.status, 200);
-    const rawSetCookie = login.headers["set-cookie"];
-    const setCookies = Array.isArray(rawSetCookie) ? rawSetCookie.map(String) : [String(rawSetCookie || "")];
-    const setCookie = setCookies.find((cookie) => cookie.startsWith("viewer_session=")) || "";
-    assert.match(setCookie, /viewer_session=/);
-    assert.match(setCookie, /HttpOnly/);
-    assert.match(setCookie, /SameSite=Lax/);
-    assert.match(setCookie, /Secure/);
-    assert.ok(setCookies.some((cookie) => cookie.startsWith("viewer_session_http=") && cookie.includes("Max-Age=0")));
-
-    const authenticated = await httpsJson(`${origin}/api/auth/status`, {
-      headers: { Cookie: setCookie },
-    });
-    assert.equal(authenticated.status, 200);
-    assert.equal((authenticated.body as { authenticated?: boolean }).authenticated, true);
   } finally {
     await viewer.stop();
   }
@@ -4330,7 +4192,7 @@ test("createViewerServer never takes a loopback request's address from X-Forward
     await viewer.start();
     try {
       const origin = `http://127.0.0.1:${viewer.status().port}`;
-      // Until the Tailscale route (S3/S4), a request with proxy headers is refused before sign-in
+      // Until the Tailscale route, a request with proxy headers is refused before sign-in
       // and logged with its socket address, trusted or not.
       for (const header of ["192.168.1.50, 10.0.0.1", "192.168.1.50:51234", "[2001:db8::1]:443", "2001:db8::2"]) {
         const response = await fetch(`${origin}/api/auth/login`, {
@@ -4350,7 +4212,7 @@ test("createViewerServer never takes a loopback request's address from X-Forward
 const lanIpv4 = Object.values(networkInterfaces()).flat().find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address || "";
 
 // A device on the network: this computer's own LAN address, which the server sees as a LAN peer.
-// Before the Tailscale route (S3/S4), proxy headers on a loopback request get 421 instead, so the
+// Before the Tailscale route, proxy headers on a loopback request get 421 instead, so the
 // block list is only reachable this way.
 test.skipIf(!lanIpv4)("createViewerServer refuses blocked addresses and applies changes live", async () => {
   const entries: Array<Record<string, unknown>> = [];

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "vitest";
 import { CookieJar } from "tough-cookie";
 
-// Step S3 (design §4.2 external, §4.3, §4.4, §4.5): the external route behind a TLS frontend that
+// The external route behind a TLS frontend that
 // stands in for Tailscale Serve (TLS ends there; origin-form HTTP to the loopback viewer with Host
 // kept and X-Forwarded-For set), session cookies in a real cookie jar, and the session epoch.
 
@@ -152,21 +152,6 @@ function direct(url: string, { method = "GET", headers = {}, body }: { method?: 
   });
 }
 
-// The built-in HTTPS listener on 127.0.0.1 (the test certificate names no IP, so it isn't checked).
-function directHttps(url: string, { method = "GET", headers = {}, body }: { method?: string; headers?: Record<string, string>; body?: unknown } = {}) {
-  const payload = body === undefined ? undefined : JSON.stringify(body);
-  return new Promise<Reply>((resolveReply, rejectReply) => {
-    const request = httpsRequest(new URL(url), { method, agent: false, rejectUnauthorized: false, headers: { ...(payload ? { "Content-Type": "application/json" } : {}), ...headers } }, async (response) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of response) chunks.push(chunk as Buffer);
-      const data = Buffer.concat(chunks);
-      resolveReply({ status: response.statusCode || 0, headers: response.headers, body: data, json: () => JSON.parse(data.toString("utf8")) });
-    });
-    request.once("error", rejectReply);
-    request.end(payload);
-  });
-}
-
 function cookieValue(setCookie: string[] | undefined, name: string) {
   const line = (setCookie ?? []).find((entry) => entry.startsWith(`${name}=`));
   return line ? line.slice(name.length + 1).split(";")[0] : "";
@@ -271,7 +256,7 @@ async function mediaFixture() {
 tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, library limits, foreign Origin and wrong Host", async () => {
   const { eagleClient, libraryPath, stars } = await mediaFixture();
   let backendPort = 0;
-  // The frontend says which device it saw; with the switch on, that address is used (design §4.7).
+  // The frontend says which device it saw; with the switch on, that address is used.
   const frontendPort = await startFrontend(() => backendPort, { forwardedFor: "203.0.113.7" });
   const externalOrigin = `https://viewer.emps-test.ts.net:${frontendPort}`;
   const entries: Array<Record<string, unknown>> = [];
@@ -336,7 +321,7 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   }
   assert.equal(stars.length, 2);
 
-  // Design §4.11: the upload screen's Wi-Fi line is for pages that came through the Tailscale address only.
+  // The upload screen's Wi-Fi line is for pages that came through the Tailscale address only.
   const connected = await send(`${externalOrigin}/api/connect`, { method: "POST", headers: { Origin: externalOrigin }, body: {} });
   assert.equal(connected.status, 200);
   assert.equal(connected.json().viaTailscale, true);
@@ -356,7 +341,7 @@ tlsTest("through a TLS frontend: sign-in, reads without Origin, writes by role, 
   assert.equal((await direct(`http://127.0.0.1:${backendPort}/api/auth/status`, { headers: { Host: `viewer.emps-test.ts.net:${frontendPort}`, Via: "1.1 lan" } })).status, 200);
 
   // Activity: the device the frontend saw, not the frontend itself. A request refused with 421 has
-  // no route, so it is the frontend's (design §4.7 reads the header on the external route only).
+  // no route, so it is the frontend's.
   const ips = (misdirected: boolean) => new Set(entries.filter((entry) => entry.type === "auth" && (entry.event === "misdirected") === misdirected).map((entry) => entry.ip));
   assert.deepEqual([...ips(false)], ["203.0.113.7"]);
   assert.deepEqual([...ips(true)], ["127.0.0.1"]);
@@ -581,22 +566,6 @@ tlsTest("cookies: each route reads only its own cookie and accepts only its own 
   // A token moved to the other route's cookie name is refused: its audience is the other route.
   assert.equal(await directSignedIn(directOrigin, `viewer_session_http=${externalToken}`), false);
   assert.equal((await external.send(`${externalOrigin}/api/auth/status`, { headers: { Cookie: `${cookieName}=${directToken}` } })).json().authenticated, false);
-  // Built-in HTTPS (until S7) is its own audience as well, on the same secret and epoch.
-  const { cert, key } = await testCertificate();
-  await writeFile(join(dir, "cert.pem"), cert);
-  await writeFile(join(dir, "key.pem"), key);
-  const https = await startViewer({ sessionEpochFile: epochFile, httpsEnabled: true, httpsCertPath: join(dir, "cert.pem"), httpsKeyPath: join(dir, "key.pem") });
-  const httpsOrigin = `https://127.0.0.1:${https.status().port}`;
-  const httpsLogin = await directHttps(`${httpsOrigin}/api/auth/login`, { method: "POST", headers: { Origin: httpsOrigin }, body: { username: "admin", password: PASSWORD } });
-  assert.equal(httpsLogin.status, 200);
-  const httpsToken = cookieValue(httpsLogin.headers["set-cookie"], "viewer_session");
-  assert.equal(tokenPayload(httpsToken).a, "direct-https");
-  const httpsStatus = async (cookie: string) => (await directHttps(`${httpsOrigin}/api/auth/status`, { headers: { Cookie: cookie } })).json().authenticated;
-  assert.equal(await httpsStatus(`viewer_session=${httpsToken}`), true);
-  assert.equal(await httpsStatus(`viewer_session=${directToken}`), false);
-  assert.equal(await httpsStatus(`viewer_session=${externalToken}`), false);
-  assert.equal(await httpsStatus(`viewer_session_http=${directToken}`), false);
-  assert.equal(await directSignedIn(directOrigin, `viewer_session_http=${httpsToken}`), false);
 
   // Restart: a new viewer with the same secret and epoch keeps both sessions.
   await viewer.stop();
@@ -1129,7 +1098,7 @@ test("the panel writes the address to its own settings file and that file's epoc
   const pluginSettings = join(dir, "plugin-settings.json");
   await epochStore(pluginSettings);
   const pluginEpoch = await readFile(`${pluginSettings}.epoch`, "utf8");
-  // The command-line entry: --panel-state-dir names the panel's folder (design §4.4).
+  // The command-line entry: --panel-state-dir names the panel's folder.
   const running = await runStandalone(["--panel", "--panel-port", "0", "--panel-state-dir", stateDir], { log: () => {}, panelAssets: stateDir });
   cleanups.push(() => running.stop());
   const url = new URL(running.panelUrl);

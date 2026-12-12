@@ -6,17 +6,12 @@ interface SettingsFormProps {
   authEnabled: boolean;
   authUsers: AuthUser[];
   busy: boolean;
-  httpsEnabled: boolean;
   libraries: LibraryList | null;
   generalNote?: ReactNode;
   /** General → Tailscale in the standalone panel: the address and the copy commands. */
   tailscaleSection?: ReactNode;
-  /** The plugin's own Tailscale tab (S6c 1), the last tab (S6f). */
+  /** The plugin's own Tailscale tab, the last tab. */
   tailscaleTab?: ReactNode;
-  /** Built-in HTTPS is held (design §5): the fields are shown read-only. */
-  httpsHeld?: boolean;
-  /** The Built-in HTTPS section, only while it is on, has saved paths or is held (Jelly S6b 5). */
-  showBuiltInHttps?: boolean;
   libraryOptions?: ReactNode;
   standalone?: boolean;
   message: string;
@@ -30,11 +25,7 @@ interface SettingsFormProps {
   settingsTab: SettingsTab;
   userPasswords: Record<string, string>;
   onAddAuthUser: () => void;
-  /** Opens Eagle's file picker for a TLS file; omitted when the dialog API is unavailable. */
-  onChooseHttpsFile?: (field: HttpsFileField) => void;
   onCustomDomainChange: (value: string) => void;
-  onHttpsCertPathChange: (value: string) => void;
-  onHttpsKeyPathChange: (value: string) => void;
   onLibraryProtectionChange: (checked: boolean) => void;
   onLibrarySharedChange: (library: LibraryCandidate, shared: boolean) => void;
   /** "all" lets every user open the library; "selected" only the given users (admins always can). */
@@ -54,8 +45,6 @@ interface SettingsFormProps {
   onUserPasswordDraftChange: (index: number, value: string) => void;
 }
 
-export type HttpsFileField = "cert" | "key";
-
 const DEFAULT_PORT = 41532;
 const MIN_SESSION_DURATION_DAYS = 1;
 const MAX_SESSION_DURATION_DAYS = 365;
@@ -63,7 +52,6 @@ const settingInputClassName = "h-8 min-w-0 rounded-lg border border-[#e1e2e6] bg
 // Table cells drop the input border until hover/focus, so rows read as one list like Libraries.
 const tableInputClassName = "h-8 w-full min-w-0 rounded-lg border border-transparent bg-transparent px-1.5 text-[12px] text-[#171717] outline-0 transition-[background-color,box-shadow] placeholder:text-[#a3a7ae] hover:bg-[#f4f4f6] focus:border-[#171717] focus:bg-white focus:shadow-[0_0_0_3px_rgba(23,23,23,0.08)] disabled:cursor-not-allowed disabled:bg-transparent disabled:text-[#8a8f99]";
 const tableIconButtonClassName = "border-0 bg-transparent p-0 text-[#555c66] hover:bg-[#ececef] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent";
-const authActionButtonClassName = "border border-[#e1e2e6] bg-white text-[#555c66] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
 // Header and rows share one template so the Library, Status, and Users columns line up.
 // How a library's `users` refers to an account row while settings are being edited.
 export function authUserKey(user: AuthUser) {
@@ -91,14 +79,11 @@ export function SettingsForm({
   authEnabled,
   authUsers,
   busy,
-  httpsEnabled,
   libraries,
   generalNote,
   libraryOptions,
   tailscaleSection,
   tailscaleTab,
-  httpsHeld = false,
-  showBuiltInHttps = true,
   standalone = false,
   message,
   messageIsError,
@@ -111,10 +96,7 @@ export function SettingsForm({
   settingsTab,
   userPasswords,
   onAddAuthUser,
-  onChooseHttpsFile,
   onCustomDomainChange,
-  onHttpsCertPathChange,
-  onHttpsKeyPathChange,
   onLibraryProtectionChange,
   onLibrarySharedChange,
   onLibraryUsersChange,
@@ -179,7 +161,7 @@ export function SettingsForm({
               autoComplete="off"
               spellCheck={false}
               disabled={networkNameDisabled}
-              // The example also while disabled (owner, S6f).
+              // The example also while disabled, so the field says what it takes.
               placeholder="hostname.local"
               value={settings.customDomain || ""}
               onChange={(event) => onCustomDomainChange(event.currentTarget.value)}
@@ -199,33 +181,6 @@ export function SettingsForm({
           </SettingRow>
           {tailscaleSection ? <SectionTitle>Tailscale</SectionTitle> : null}
           {tailscaleSection}
-          {showBuiltInHttps ? (
-            <>
-          <SectionTitle>Built-in HTTPS (being removed)</SectionTitle>
-          <SettingRow label="TLS Cert" help={httpsHeld ? "Kept as it was. Built-in HTTPS was removed." : "PEM certificate file used when HTTPS is enabled."}>
-            <FilePathInput
-              chooseLabel="Choose certificate file"
-              disabled={settingsInputDisabled || httpsHeld}
-              inputLabel="TLS certificate path"
-              placeholder="/path/to/cert.pem"
-              value={settings.httpsCertPath || ""}
-              onChange={onHttpsCertPathChange}
-              onChoose={onChooseHttpsFile && !httpsHeld ? () => onChooseHttpsFile("cert") : undefined}
-            />
-          </SettingRow>
-          <SettingRow label="TLS Key" help={httpsHeld ? "Kept as it was. Built-in HTTPS was removed." : "PEM private key file used when HTTPS is enabled."}>
-            <FilePathInput
-              chooseLabel="Choose private key file"
-              disabled={settingsInputDisabled || httpsHeld}
-              inputLabel="TLS key path"
-              placeholder="/path/to/key.pem"
-              value={settings.httpsKeyPath || ""}
-              onChange={onHttpsKeyPathChange}
-              onChoose={onChooseHttpsFile && !httpsHeld ? () => onChooseHttpsFile("key") : undefined}
-            />
-          </SettingRow>
-            </>
-          ) : null}
         </div>
 
         {tailscaleTab ? (
@@ -481,50 +436,6 @@ function SettingsTabButton({ active, children, controls, id, onClick }: { active
     >
       {children}
     </button>
-  );
-}
-
-function FilePathInput({
-  chooseLabel,
-  disabled,
-  inputLabel,
-  placeholder,
-  value,
-  onChange,
-  onChoose,
-}: {
-  chooseLabel: string;
-  disabled: boolean;
-  inputLabel: string;
-  placeholder: string;
-  value: string;
-  onChange: (value: string) => void;
-  onChoose?: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <input
-        className={`${settingInputClassName} w-full`}
-        type="text"
-        disabled={disabled}
-        aria-label={inputLabel}
-        placeholder={placeholder}
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-      {onChoose ? (
-        <button
-          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${authActionButtonClassName}`}
-          type="button"
-          disabled={disabled}
-          aria-label={chooseLabel}
-          title={chooseLabel}
-          onClick={onChoose}
-        >
-          <FolderOpenIcon className="h-[14px] w-[14px]" />
-        </button>
-      ) : null}
-    </div>
   );
 }
 

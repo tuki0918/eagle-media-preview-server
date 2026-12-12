@@ -21,11 +21,11 @@ interface AuthSession {
 }
 
 /**
- * Where a session lives, by the route a request came in on (design §4.4). Each route reads only its
+ * Where a session lives, by the route a request came in on. Each route reads only its
  * own cookie and accepts only tokens signed for its own audience: no fallback between them.
  */
 interface SessionRoute {
-  /** Signed into the token as `a`: "direct-http", "direct-https" or the Tailscale origin. */
+  /** Signed into the token as `a`: "direct-http" or the Tailscale origin. */
   audience: string;
   cookieName: string;
   secure: boolean;
@@ -131,11 +131,10 @@ function externalSessionCookieName(externalOrigin: string) {
   return `__Host-emps_${createHash("sha256").update(externalOrigin).digest("base64url").slice(0, 12)}`;
 }
 
-function sessionRouteFor(route: "external" | "local" | "lan", { externalOrigin = "", listenerScheme }: { externalOrigin?: string; listenerScheme: "http" | "https" }): SessionRoute {
+function sessionRouteFor(route: "external" | "local" | "lan", { externalOrigin = "" }: { externalOrigin?: string } = {}): SessionRoute {
   if (route === "external") return { audience: externalOrigin, cookieName: externalSessionCookieName(externalOrigin), secure: true };
-  return listenerScheme === "https"
-    ? { audience: "direct-https", cookieName: DIRECT_HTTPS_COOKIE, secure: true, clears: { name: DIRECT_HTTP_COOKIE, secure: false } }
-    : { audience: "direct-http", cookieName: DIRECT_HTTP_COOKIE, secure: false, clears: { name: DIRECT_HTTPS_COOKIE, secure: true } };
+  // Also clears the cookie of the removed built-in HTTPS listener, which a browser may still hold.
+  return { audience: "direct-http", cookieName: DIRECT_HTTP_COOKIE, secure: false, clears: { name: DIRECT_HTTPS_COOKIE, secure: true } };
 }
 
 function pruneAuthSessions(authSessions: Map<string, AuthSession>) {
@@ -177,7 +176,7 @@ function verifyAuthSessionToken(token: string, auth: AuthContext): AuthSession |
     const role = normalizeRole(session.r);
     const expiresAt = Number(session.e);
     if (!username || !Number.isFinite(expiresAt)) return null;
-    // Signed for this route, under the current epoch. A token without them (before release N) or
+    // Signed for this route, under the current epoch. A token without them (from a version before routes were signed) or
     // with another route's audience is refused, and so is every token while the epoch is unreadable.
     if (typeof session.a !== "string" || session.a !== auth.sessionRoute.audience) return null;
     const epoch = auth.epoch();

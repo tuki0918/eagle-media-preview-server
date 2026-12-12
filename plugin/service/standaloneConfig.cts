@@ -1,10 +1,10 @@
 // What the standalone server serves, and where (docs/design/standalone-server.md, "Configuration").
 //
 // The plugin's settings.json is the base: users, roles, the session secret,
-// the block list, library protection, and the default port, host, hostname, and HTTPS all come
-// from it, so the standalone server answers at the same address, with the same sign-ins, as the
-// plugin. standalone.json, next to it, lists servers: each one names its libraries and may change
-// only where it listens (port, host, hostname, HTTPS). Users stay those of settings.json, so a
+// the block list, library protection, and the default port, host and hostname all come from it, so
+// the standalone server answers at the same address, with the same sign-ins, as the plugin.
+// standalone.json, next to it, lists servers: each one names its libraries and may change only where
+// it listens (port, host, hostname). Users stay those of settings.json, so a
 // library opened through Eagle or the standalone server lets in the same people.
 import type { PluginSettings } from "./runtime.cjs";
 import type { LegacyHttpsValue } from "./legacyHttps.cjs";
@@ -30,10 +30,9 @@ interface ServerPlan {
   /** This server's Tailscale HTTPS address as given, or "". Never inherited from settings.json. */
   externalUrl: string;
   host: string;
-  httpsCertPath: string;
+  /** The removed built-in HTTPS: true holds the server. */
   httpsEnabled: boolean;
-  httpsKeyPath: string;
-  /** The effective httpsEnabled as stored, where it was stored, and how the hold reads it (§5). */
+  /** The effective httpsEnabled as stored, where it was stored, and how the hold reads it. */
   legacyHttps: LegacyHttpsSource;
   libraries: ServedLibrary[];
   port: number;
@@ -58,7 +57,8 @@ interface CliOverrides {
   panelStateDir?: string;
 }
 
-// Only where a server listens may differ from settings.json.
+// Only where a server listens may differ from settings.json. The built-in HTTPS fields are still
+// accepted, so an older standalone.json is held with a message instead of refused as invalid.
 const SERVER_FIELDS = ["port", "host", "customDomain", "httpsEnabled", "httpsCertPath", "httpsKeyPath"] as const;
 
 function stateDir() {
@@ -113,7 +113,7 @@ function normalizeLibraries(value: unknown, base: string, where: string): Served
 }
 
 // The same precedence as every other server field: the server's own key, when present, wins over
-// the inherited settings.json value, so its `false` turns an inherited `true` off (design §5).
+// the inherited settings.json value, so its `false` turns an inherited `true` off.
 function serverFrom(base: Record<string, unknown>, override: Record<string, unknown>, libraries: ServedLibrary[], where: string, externalUrl: string, inherited: LegacyHttpsSource, ownSource = where): ServerPlan {
   const merged: Record<string, unknown> = { ...base };
   for (const field of SERVER_FIELDS) if (override[field] !== undefined) merged[field] = override[field];
@@ -131,9 +131,7 @@ function serverFrom(base: Record<string, unknown>, override: Record<string, unkn
     customDomain: checked.customDomain,
     externalUrl,
     host: checked.host,
-    httpsCertPath: checked.httpsCertPath,
     httpsEnabled: checked.httpsEnabled,
-    httpsKeyPath: checked.httpsKeyPath,
     legacyHttps: override.httpsEnabled === undefined ? inherited
       : { value: legacyHttpsValue(override.httpsEnabled), raw: override.httpsEnabled, source: ownSource },
     libraries,
@@ -228,7 +226,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
       blockedAddresses: settings.blockedAddresses,
       // Advanced Sort is on or off as in the plugin (settings.json's experimentalSort).
       experimentalSort: settings.experimentalSort,
-      // The built-in HTTPS notice the admin closed (design §5); closing never resolves the hold.
+      // The built-in HTTPS notice the admin closed; closing never resolves the hold.
       legacyHttpsNoticeDismissed: settings.legacyHttpsNoticeDismissed,
       libraryUserRules: libraryUserRules(settings),
       sessionMaxAgeSeconds: settings.sessionDurationDays * 24 * 60 * 60,
@@ -247,7 +245,7 @@ function storedExternalUrl(value: unknown) {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-// Design §4.1 and §4.9: one Tailscale address per server, and one port per host name within one
+// One Tailscale address per server, and one port per host name within one
 // configuration (settings.json and its standalone.json). Cookies don't tell ports apart, so two
 // servers on one name with different ports would sign each other out. An invalid address is left
 // to the start check, which refuses only that server.

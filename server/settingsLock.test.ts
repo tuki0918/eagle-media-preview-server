@@ -1,12 +1,12 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
-import { afterEach, test } from "vitest";
+import { afterEach, test, type TestContext } from "vitest";
 
-// The settings lock and epoch file (design §4.4), step S2. Writers in other processes are real
+// The settings lock and epoch file. Writers in other processes are real
 // child processes using the real store (server/fixtures/settingsWriter.cjs); nothing is mocked.
 // Written to run on Windows too (share-mode lock); it has only been run on macOS so far.
 
@@ -72,6 +72,19 @@ async function settingsDir() {
 
 async function seed(filePath: string, settings: Record<string, unknown> = {}) {
   await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532, ...settings }, null, 2));
+}
+
+// Windows creates a file symlink only as an administrator or with Developer Mode on; without
+// that privilege (EPERM) the test is skipped. Anywhere else a failure fails the test.
+async function fileSymlink(context: TestContext, target: string, path: string) {
+  try {
+    await symlink(target, path, "file");
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+      context.skip("Windows refused to create a file symlink (EPERM): run as administrator or turn on Developer Mode");
+    }
+    throw error;
+  }
 }
 
 const onDisk = async (filePath: string) => JSON.parse(await readFile(filePath, "utf8"));
@@ -174,28 +187,42 @@ lockTest("first creation and migration by two processes at once leave one valid 
   }
 });
 
-lockTest("a symlinked folder and a symlink to the file share the file's lock", async () => {
+// A save through `viaPath` waits for a holder of the real file's lock, then writes through to the real file.
+async function savesThroughLink(filePath: string, viaPath: string) {
+  const holder = await writer(filePath);
+  const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
+  await holder.paused();
+  await assert.rejects(() => createSettingsStore({ filePath: viaPath }).save({ autoStart: true }), BUSY, viaPath);
+  holder.resume();
+  assert.ok((await held).ok);
+  await createSettingsStore({ filePath: viaPath }).save({ uploadTimeoutMinutes: 25 });
+  assert.equal((await onDisk(filePath)).uploadTimeoutMinutes, 25);
+  assert.deepEqual((await readdir(join(filePath, ".."))).filter((name) => name.endsWith(".lock")), ["settings.json.lock"]);
+}
+
+async function realSettings() {
   const dir = await settingsDir();
   const realDir = join(dir, "real");
   await mkdir(realDir);
   const filePath = join(realDir, "settings.json");
   await seed(filePath);
+  return { dir, realDir, filePath };
+}
+
+lockTest("a symlinked folder (a junction on Windows) shares the file's lock", async () => {
+  const { dir, realDir, filePath } = await realSettings();
   await symlink(realDir, join(dir, "linked"), process.platform === "win32" ? "junction" : "dir");
-  await symlink(filePath, join(dir, "settings-link.json"));
-  const holder = await writer(filePath);
-  for (const viaPath of [join(dir, "linked", "settings.json"), join(dir, "settings-link.json")]) {
-    const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
-    await holder.paused();
-    await assert.rejects(() => createSettingsStore({ filePath: viaPath }).save({ autoStart: true }), BUSY, viaPath);
-    holder.resume();
-    assert.ok((await held).ok);
-    // Saved through the link, the file stays a link and the target holds the change.
-    await createSettingsStore({ filePath: viaPath }).save({ uploadTimeoutMinutes: 25 });
-    assert.equal((await onDisk(filePath)).uploadTimeoutMinutes, 25);
-  }
+  await savesThroughLink(filePath, join(dir, "linked", "settings.json"));
+  assert.deepEqual((await readdir(dir)).sort(), ["linked", "real"]);
+});
+
+lockTest("a symlink to the file shares the file's lock, and stays a link when saved through", async (context) => {
+  const { dir, filePath } = await realSettings();
+  await fileSymlink(context, filePath, join(dir, "settings-link.json"));
+  await savesThroughLink(filePath, join(dir, "settings-link.json"));
   assert.ok((await stat(join(dir, "settings-link.json"))).isFile());
-  assert.deepEqual((await readdir(dir)).sort(), ["linked", "real", "settings-link.json"]);
-  assert.deepEqual((await readdir(realDir)).filter((name) => name.endsWith(".lock")), ["settings.json.lock"]);
+  assert.ok((await lstat(join(dir, "settings-link.json"))).isSymbolicLink());
+  assert.deepEqual((await readdir(dir)).sort(), ["real", "settings-link.json"]);
 });
 
 lockTest("two settings files in one folder have their own lock and epoch; one never waits for the other", async () => {
@@ -220,7 +247,8 @@ lockTest("a lock that can't be opened for another reason fails the save and chan
   const filePath = join(await settingsDir(), "settings.json");
   await seed(filePath, { sessionDurationDays: 3 });
   const before = await readFile(filePath, "utf8");
-  // A folder where the lock file goes: opening it fails with something other than "busy".
+  // A folder where the lock file goes: the save fails with something other than "busy" (macOS refuses
+  // the folder at open; Windows can open it, and the lock then rejects it as not a regular file).
   await mkdir(`${filePath}.lock`);
   await assert.rejects(() => createSettingsStore({ filePath }).save({ sessionDurationDays: 5 }), (error: NodeJS.ErrnoException) => !BUSY.test(error.message) && Boolean(error.code));
   assert.equal(await readFile(filePath, "utf8"), before);
@@ -307,13 +335,13 @@ lockTest("a plugin form save sends its revision: a change saved by the panel sin
   assert.equal((await onDisk(filePath)).port, 41600);
 });
 
-lockTest("a link retargeted while a save waits for the lock doesn't mix two settings files", async () => {
+lockTest("a link retargeted while a save waits for the lock doesn't mix two settings files", async (context) => {
   const dir = await settingsDir();
   const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
   await seed(a, { port: 41600 });
   await seed(b, { port: 41700 });
   const link = join(dir, "settings.json");
-  await symlink(a, link);
+  await fileSymlink(context, a, link);
   const holder = await writer(a);
   const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
   await holder.paused();

@@ -1,6 +1,6 @@
 const { readFileSync } = require("fs");
 
-// The session epoch a running viewer checks every token against (design §4.4). It is read from the
+// The session epoch a running viewer checks every token against. It is read from the
 // settings file's `.epoch` by content, so a change saved by another process (the plugin or the
 // standalone panel) reaches this viewer within EPOCH_READ_INTERVAL_MS. A viewer never writes it:
 // a missing value is created by the next server start or settings write, under the settings lock.

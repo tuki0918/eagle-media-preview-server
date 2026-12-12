@@ -386,13 +386,13 @@ test("parseUploadTags accepts both comma styles and drops blanks and repeats", (
   expect(parseUploadTags(" travel, family、travel, ,")).toEqual(["travel", "family"]);
 });
 
-// Design §4.11: before the whole file was sent, the message says what happened; after it, the
+// Before the whole file was sent, the message says what happened; after it, the
 // existing "adding" and "unknown" handling stays (see the tests above).
 test.each([
   ["a dropped connection", new Error("The connection to the server was lost"), "The upload was interrupted before the file was sent. Try again, on Wi-Fi if you can."],
   ["411", new api.ApiError(411, "Length Required"), "This upload couldn't start over this connection."],
   ["413", new api.ApiError(413, "This file is larger than the 2 GiB upload limit"), "This file is larger than the 2 GiB upload limit"],
-])("before the file is sent, %s shows the §4.11 message", async (_name, failure, message) => {
+])("before the file is sent, %s shows the right message", async (_name, failure, message) => {
   vi.spyOn(actions, "uploadsFinished").mockImplementation(() => {});
   vi.spyOn(api, "uploadFile").mockImplementation(async () => {
     throw failure;

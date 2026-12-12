@@ -54,14 +54,13 @@ export interface PluginSettings {
   autoStart?: boolean;
   basicAuthUser?: string;
   host?: string;
-  httpsCertPath?: string;
+  /** The removed built-in HTTPS, as stored and read-only: on means the server is held. */
   httpsEnabled?: boolean;
-  httpsKeyPath?: string;
   libraryProtectionEnabled?: boolean;
   passwordHash?: string;
   port?: number | string;
   sessionDurationDays?: number | string;
-  /** The Tailscale HTTPS address; set means Tailscale mode (design §4.1). */
+  /** The Tailscale HTTPS address; set means Tailscale mode. */
   externalUrl?: string;
   /** Believe X-Forwarded-For from a proxy on this machine; off by default. */
   trustForwardedFor?: boolean;
@@ -86,17 +85,17 @@ export interface PluginStatus {
   /** Present only while the server runs with Advanced Sort on. */
   sortIndex?: SortIndexStatus | null;
   settings?: PluginSettings;
-  /** Why the server can't start, and the fix (design §4.6, §7.5). */
+  /** Why the server can't start, and the fix. */
   startBlock?: { code: string; fix: string } | null;
-  /** The built-in HTTPS notice (design §5): B2 before S7, B1 and the hold from S7. */
-  legacyHttps?: { value: string; held: boolean; notice: "removal_warning" | "removed" | null };
+  /** The built-in HTTPS banner and the hold. */
+  legacyHttps?: { value: string; held: boolean; notice: "removed" | null };
   /** Which saved settings file `settings` came from; a save sends it back (see saveSettings). */
   settingsRevision?: string;
-  /** S6d: the running server started without its Tailscale address, and why; null otherwise. */
+  /** The running server started without its Tailscale address, and why; null otherwise. */
   tailscaleName?: { kind: string; reason?: string } | null;
-  /** The external origin the running viewer serves ("" for none), null while none runs (S6d fix 1). */
+  /** The external origin the running viewer serves ("" for none), null while none runs. */
   activeOrigin?: string | null;
-  /** The saved address as the manager reads it (S6d fix 3): canonical origin ("" unset or invalid). */
+  /** The saved address as the manager reads it: canonical origin ("" unset or invalid). */
   configuredOrigin?: string;
   /** Whether the saved address names a Tailscale host (`*.ts.net`), as the manager reads it. */
   configuredTailscaleName?: boolean;

@@ -5,9 +5,6 @@ export interface ServerRestartSettings {
   authUsers?: unknown;
   autoStart?: unknown;
   host?: unknown;
-  httpsCertPath?: unknown;
-  httpsEnabled?: unknown;
-  httpsKeyPath?: unknown;
   libraryProtectionEnabled?: unknown;
   port?: unknown;
   sessionDurationDays?: unknown;
@@ -31,9 +28,6 @@ export function serverSettingsChanged(current: ServerRestartSettings, nextSettin
   if ((nextSettings.externalUrl ?? current.externalUrl ?? "") !== (current.externalUrl ?? "")) return true;
   if ((nextSettings.customDomain ?? current.customDomain ?? "") !== (current.customDomain ?? "")) return true;
   if ((nextSettings.host ?? current.host) !== current.host) return true;
-  if (Boolean(nextSettings.httpsEnabled ?? current.httpsEnabled) !== Boolean(current.httpsEnabled)) return true;
-  if ((nextSettings.httpsCertPath ?? current.httpsCertPath ?? "") !== (current.httpsCertPath ?? "")) return true;
-  if ((nextSettings.httpsKeyPath ?? current.httpsKeyPath ?? "") !== (current.httpsKeyPath ?? "")) return true;
   if (Number(nextSettings.port ?? current.port) !== Number(current.port)) return true;
   if (Number(nextSettings.sessionDurationDays ?? current.sessionDurationDays ?? 7) !== Number(current.sessionDurationDays ?? 7)) return true;
   if (uploadSettingsChanged(current, nextSettings)) return true;
@@ -51,9 +45,6 @@ export function serverRestartSettingsChanged(current: ServerRestartSettings, nex
   const currentAuthEnabled = Boolean(current.authEnabled);
   const nextAuthEnabled = Boolean(nextSettings.authEnabled ?? current.authEnabled);
   if ((nextSettings.host ?? current.host) !== current.host) return true;
-  if (Boolean(nextSettings.httpsEnabled ?? current.httpsEnabled) !== Boolean(current.httpsEnabled)) return true;
-  if ((nextSettings.httpsCertPath ?? current.httpsCertPath ?? "") !== (current.httpsCertPath ?? "")) return true;
-  if ((nextSettings.httpsKeyPath ?? current.httpsKeyPath ?? "") !== (current.httpsKeyPath ?? "")) return true;
   if (Number(nextSettings.port ?? current.port) !== Number(current.port)) return true;
   if (Number(nextSettings.sessionDurationDays ?? current.sessionDurationDays ?? 7) !== Number(current.sessionDurationDays ?? 7)) return true;
   if (uploadSettingsChanged(current, nextSettings)) return true;
