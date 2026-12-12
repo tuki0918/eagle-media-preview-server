@@ -1270,7 +1270,28 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes("resolve"), { timeoutMs: 5000 });
     }, { marker: false }],
+    // Without Eagle's message box the question is a yes/no confirm: OK uses the address, never Change address.
+    ["the confirm fallback, OK", {}, [], async ({ p }) => {
+      const asked = withoutMessageBox(p, true);
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.names().includes("resolve"), { timeoutMs: 5000 });
+      assert.match(asked[0], /^Use the saved Tailscale address\?\n/);
+    }, { marker: false }],
+    ["the confirm fallback, Cancel", {}, [], async ({ p }) => {
+      const asked = withoutMessageBox(p, false);
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => asked.length === 1, { timeoutMs: 5000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.notEqual(p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected"), "true", "Cancel opens nothing");
+    }, { marker: true }],
   ];
+  // Eagle without its message box: window.confirm answers `ok`, and the questions asked are kept.
+  function withoutMessageBox(p: Awaited<ReturnType<typeof panel>>, ok: boolean) {
+    const asked: string[] = [];
+    delete (p.win as unknown as { eagle: { dialog: Json } }).eagle.dialog.showMessageBox;
+    Object.defineProperty(p.win, "confirm", { value: (message: string) => { asked.push(message); return ok; }, configurable: true });
+    return asked;
+  }
   // Answers the saved-address question only after `before` ran: a change on disk while it is open.
   async function answeringAfter(p: Awaited<ReturnType<typeof panel>>, before: () => Promise<void>) {
     const box = (p.win as unknown as { eagle: { dialog: { showMessageBox(options: Json): Promise<Json> } } }).eagle.dialog;
@@ -1315,6 +1336,57 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
     }
   }
 }, 90000);
+
+test("the verified plugin: Set up Tailscale asks about this Mac's name read now, and uses that one; a name that changes while it asks refuses the resolution and keeps the hold", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const now = "https://studio-mac.tail9999.ts.net";
+  for (const changes of [false, true]) {
+    const dir = await mkdtemp(path.join(tmpdir(), "emps-held-verified-"));
+    const filePath = path.join(dir, "settings.json");
+    await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "held-verified-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], externalUrl: ORIGIN, httpsEnabled: true }, null, 2));
+    let name = now;
+    const served: string[] = [];
+    const viewerServerFactory = (options: Json) => {
+      served.push(options.externalUrl);
+      let state = "stopped";
+      return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+    };
+    const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "name", dnsName: new URL(name).host, origin: name }) });
+    const p = await panel({ status: {}, forwarding: fakeForwarding(view("off", { targetPort: null, offers: [offer("turn_on")] })), answers: ["Use this address"], real });
+    try {
+      await waitFor(() => Boolean(p.button("Set up Tailscale")), { timeoutMs: 5000 });
+      if (changes) {
+        const box = (p.win as unknown as { eagle: { dialog: { showMessageBox(options: Json): Promise<Json> } } }).eagle.dialog;
+        const answer = box.showMessageBox.bind(box);
+        box.showMessageBox = async (options: Json) => {
+          name = ORIGIN;
+          return answer(options);
+        };
+      }
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.names().includes(changes ? "refused" : "resolve"), { timeoutMs: 5000 });
+      const question = p.dialogs.find((shown) => shown.message === "Use the saved Tailscale address?")!;
+      assert.equal(question.detail, `Built-in HTTPS turns off and the server starts at ${now}.`, `${changes}: the name read now`);
+      assert.deepEqual(question.buttons, ["Cancel", "Use this address"]);
+      const file = JSON.parse(await readFile(filePath, "utf8"));
+      if (changes) {
+        assert.equal(file.httpsEnabled, true);
+        assert.equal(file.externalUrl, ORIGIN);
+        assert.deepEqual(served, []);
+        await waitFor(() => p.text().includes(`This Mac's Tailscale address is now ${ORIGIN}. Nothing was changed.`), { timeoutMs: 5000 });
+      } else {
+        assert.equal(file.httpsEnabled, false);
+        assert.equal(file.externalUrl, now);
+        assert.deepEqual(served, [now]);
+      }
+    } finally {
+      p.close();
+      await real.stop().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+}, 30000);
 
 test("after Close, a start refused by the hold offers Show options, which brings the banner back; Use without encryption still asks first", async () => {
   const held = { ...stoppedLocal({ httpsEnabled: true }), settingsRevision: "r1", legacyHttps: { value: "on", held: true, notice: null }, startBlock: { code: "legacy_https_unresolved", fix: "" } };

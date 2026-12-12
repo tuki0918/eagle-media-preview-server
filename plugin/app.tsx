@@ -33,6 +33,7 @@ interface ServerManager {
   whileSettled?(task: unknown): Promise<unknown>;
   beginConnectionCheck?(target: { origin: string; port: number }): unknown;
   resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
+  legacyTailscaleAddress?(): Promise<string>;
   dismissLegacyHttpsNotice?(): Promise<PluginStatus>;
   /** A typed address as the manager reads it: canonical origin ("" unset or invalid), Tailscale name, HTTPS port. */
   describeAddress?(value: string): { origin: string; tailscaleName: boolean; servePort: number | null };
@@ -985,10 +986,9 @@ function App() {
         const { response } = await showMessageBox({ title: DIALOG_TITLE, type: spec.type, message: spec.message, detail: spec.detail, buttons: spec.buttons });
         return spec.actions[response] ?? null;
       }
-      const main = spec.actions.find((action) => action !== "cancel" && action !== "close" && action !== "keep") ?? spec.actions[0];
-      if (spec.actions.length === 1) return main;
+      if (spec.actions.length === 1) return spec.ok;
       if (typeof window.confirm !== "function") return null;
-      return window.confirm(`${spec.message}\n${spec.detail}`) ? main : spec.actions.find((action) => action === "keep") ?? null;
+      return window.confirm(`${spec.message}\n${spec.detail}`) ? spec.ok : spec.actions.find((action) => action === "keep") ?? null;
     } catch (error) {
       setErrorMessage(error);
       return null;
@@ -1456,7 +1456,9 @@ function App() {
 
   // The banner's Set up Tailscale. The hold is resolved only by its own confirmation for the saved
   // address, with the revision shown when it was chosen; Save, Start and the switch keep the hold.
-  // Without a saved address it opens the Tailscale tab to save one first.
+  // On the verified path the address asked about is this Mac's name read now: the resolution
+  // refuses a different one and starts at this one. Without a saved address it opens the
+  // Tailscale tab to save one first.
   async function setUpTailscaleFromBanner() {
     if (panelBusy()) return;
     if (usersMissing()) {
@@ -1466,11 +1468,12 @@ function App() {
     const saved = String(formBaseRef.current?.externalUrl || "").trim();
     const revision = status.settingsRevision;
     if (saved && legacyHeld) {
+      const address = await Promise.resolve(managerRef.current?.legacyTailscaleAddress?.()).catch(() => null) || saved;
       // Change address only where the tab has an address field.
-      const choice = await ask(dialogs.useSavedAddress(saved, showAddress ? "Settings, Tailscale" : null));
+      const choice = await ask(dialogs.useSavedAddress(address, showAddress ? "Settings, Tailscale" : null));
       if (choice === "change") openSettingsTab("tailscale");
       if (choice !== "use") return;
-      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: saved, revision }), { action: "restarting", savingSettings: true });
+      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { action: "restarting", savingSettings: true });
       // Refused (the settings changed, or the address can't start): nothing was written; the tab
       // is where the address is changed.
       if (!resolved) openSettingsTab("tailscale");

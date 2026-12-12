@@ -324,7 +324,7 @@ test("held: the panel's Auto start skips the server; saves keep the marker; Clos
     assert.equal((await stored(panel.settingsPath)).httpsEnabled, true);
     // Resolve.
     const epoch = await epochOf(panel.settingsPath);
-    const reply = await panel.post("/api/settings/legacy-https", { ...resolution, revision: (await panel.get("/api/settings")).revision });
+    const reply = await panel.post("/api/settings/legacy-https", { ...resolution, revision: (await panel.get("/api/settings")).fileRevision });
     assert.equal(reply.status, 200, await reply.clone().text());
     const resolved = (await reply.json()).servers[0];
     assert.equal(resolved.state, "running", resolution.action);
@@ -389,7 +389,26 @@ test("held CLI: every server held exits with the documented code and one message
 });
 
 const tilde = (path: string) => path.replace(require("node:os").homedir(), "~");
-const password = (settingsPath: string) => `turn on password protection in ${tilde(settingsPath)} (open it with --panel --settings ${tilde(settingsPath)})`;
+const password = (settingsPath: string) => `turn on password protection in ${tilde(settingsPath)} (open it with --panel --settings ${settingsPath})`;
+
+test("held CLI: a --settings path with spaces or a quote is one shell argument in the command to open it", async () => {
+  const dir = join(await tempDir(), "migration with spaces");
+  await mkdir(dir, { recursive: true });
+  const photos = await createLibrary(dir);
+  const port = await freePort();
+  const settingsPath = join(dir, "variant's settings.json");
+  await writeFile(settingsPath, JSON.stringify({ settingsVersion: 2, sessionSecret: SECRET, host: "127.0.0.1", port, httpsEnabled: true }, null, 2));
+  const lines: string[] = [];
+  const error = await runStandalone(["--settings", settingsPath, "--library", photos, "--port", String(port), "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] })
+    .then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
+  assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
+  const text = lines.join("\n");
+  const fragment = /\(open it with (--panel --settings .*)\),$/m.exec(text)?.[1];
+  assert.ok(fragment, text);
+  // A shell splits the fragment into exactly these arguments.
+  const words = require("node:child_process").execFileSync("/bin/sh", ["-c", `printf '%s\\n' ${fragment}`], { encoding: "utf8" }).split("\n").slice(0, -1);
+  assert.deepEqual(words, ["--panel", "--settings", settingsPath]);
+});
 
 test("held CLI: an entry that inherits true says to change the entry, and that the others stay held", async () => {
   const dir = await tempDir();
@@ -507,7 +526,8 @@ async function managementPath(kind: "plugin" | "panel", dir: string, settings: R
   const panel = await standalonePanel(dir, { autoStart: false, ...settings });
   return {
     filePath: panel.settingsPath,
-    revision: async () => (await panel.get("/api/settings")).revision as string,
+    // The banner's revision: the one a resolution sends.
+    revision: async () => (await panel.get("/api/settings")).fileRevision as string,
     resolve: async (resolution: Resolution, revision?: string) => {
       const body = resolution.to === "tailscale" ? { action: "tailscale", externalUrl: resolution.externalUrl } : { action: "http" };
       const reply = await panel.post("/api/settings/legacy-https", { ...body, ...(revision === undefined ? {} : { revision }) });
@@ -591,14 +611,19 @@ test("a resolution is refused, writing nothing (not even the epoch), after a raw
     assert.equal(await listening(port), false, `${kind} ${label}: listener`);
   };
   for (const kind of PATHS) {
-    // true and "false" both hold, so the edit reads the same; the revision still covers it.
-    for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
-      const dir = await tempDir();
-      const port = await freePort();
-      const path = await managementPath(kind, dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, host: "127.0.0.1", httpsEnabled: true });
-      const shown = await path.revision();
-      await writeFile(path.filePath, JSON.stringify({ ...(await stored(path.filePath)), httpsEnabled: "false" }, null, 2));
-      await refused(kind, `raw marker edit, ${resolution.to}`, path, port, resolution, shown, /Settings changed on disk/);
+    // Edits that read the same: true and "false" both hold, and 1e400 and null parse to values
+    // JSON.stringify writes the same (Infinity is written as null). The revision covers the file as stored.
+    for (const [from, to] of [["true", '"false"'], ["1e400", "null"]]) {
+      for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
+        const dir = await tempDir();
+        const port = await freePort();
+        const path = await managementPath(kind, dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, host: "127.0.0.1", httpsEnabled: "MARKER" });
+        const marker = async (value: string) => writeFile(path.filePath, (await readFile(path.filePath, "utf8")).replace(/"httpsEnabled": [^,\n]+/, `"httpsEnabled": ${value}`));
+        await marker(from);
+        const shown = await path.revision();
+        await marker(to);
+        await refused(kind, `raw marker edit ${from} to ${to}, ${resolution.to}`, path, port, resolution, shown, /Settings changed on disk/);
+      }
     }
     // The settings it would write fail the start check.
     for (const [label, extra, address] of [
@@ -611,6 +636,53 @@ test("a resolution is refused, writing nothing (not even the epoch), after a raw
       await refused(kind, label, path, port, { to: "tailscale", externalUrl: address }, await path.revision(), /^Nothing was changed\./);
     }
   }
+});
+
+test("the verified plugin: Set up Tailscale asks about this Mac's name read now; a different name at the resolution refuses it, writing nothing and starting nothing; the first start serves exactly the confirmed address, later starts read the name again", async () => {
+  const other = "https://mac.tail9999.ts.net";
+  const dir = await tempDir();
+  const port = await freePort();
+  const filePath = await settingsFile(dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, httpsEnabled: true });
+  // The names the reader answers, one per read; the last one repeats.
+  const answers: string[] = [];
+  let last = TAILSCALE;
+  const tailscaleName = async () => {
+    last = answers.shift() ?? last;
+    return { kind: "name", dnsName: new URL(last).host, origin: last };
+  };
+  const served: string[] = [];
+  const viewerServerFactory = (options: { host: string; port: number; externalUrl: string }) => {
+    served.push(options.externalUrl);
+    let state = "stopped";
+    return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+  };
+  const manager = pluginManager(filePath, { tailscaleName, viewerServerFactory });
+  await manager.status();
+  // Asked about: this Mac's name now, not the saved one.
+  answers.push(other);
+  assert.equal(await manager.legacyTailscaleAddress(), other);
+  // The name changes while the question is open: refused, the file and the epoch as they were.
+  const before = await readFile(filePath, "utf8");
+  const epoch = await epochOf(filePath).catch(() => "none");
+  answers.push(TAILSCALE);
+  const revision = (await manager.status()).settingsRevision;
+  await assert.rejects(manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision }), /This Mac's Tailscale address is now https:\/\/mac\.tail1234\.ts\.net\. Nothing was changed\./);
+  assert.equal(await readFile(filePath, "utf8"), before);
+  assert.equal(await epochOf(filePath).catch(() => "none"), epoch);
+  assert.deepEqual(served, [], "no viewer");
+  // Confirmed for the name it reads at the resolution; a later read already answers another
+  // name, but the first start serves the confirmed address and the settings keep it.
+  answers.push(TAILSCALE, other);
+  const status = await manager.resolveLegacyHttps({ to: "tailscale", externalUrl: TAILSCALE, revision });
+  assert.equal(status.state, "running");
+  assert.deepEqual(served, [TAILSCALE]);
+  assert.equal((await stored(filePath)).externalUrl, TAILSCALE);
+  assert.equal((await stored(filePath)).httpsEnabled, false);
+  // A later start reads the name as usual.
+  await manager.stop();
+  await manager.start();
+  assert.deepEqual(served, [TAILSCALE, other]);
+  assert.equal((await stored(filePath)).externalUrl, other);
 });
 
 test("Use without encryption clears a saved Tailscale address and keeps where the server listens", async () => {
@@ -682,7 +754,7 @@ test("a panel resolution checks the forwarded-address switch like start-up, relo
     const panel = await standalonePanel(dir, { port: await freePort(), host, externalUrl: TAILSCALE, trustForwardedFor: true, authEnabled: true, authUsers: USERS, httpsEnabled: true });
     assert.equal(await ignored(panel), 0, `${host}: the Tailscale address is set at start-up`);
     // Use without encryption clears the address, so the switch no longer applies: Activity says so at once.
-    const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).revision });
+    const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).fileRevision });
     assert.equal(reply.status, 200, await reply.clone().text());
     assert.equal((await reply.json()).servers[0].state, "running", host);
     assert.equal(await ignored(panel), 1, `${host}: after the resolution`);

@@ -1,5 +1,5 @@
 import { DEFAULT_PANEL_PORT, PanelRequestError, startStandalonePanel, type PanelActivityQuery, type PanelLibrarySortIndex, type PanelSnapshot } from "./standalonePanel.cjs";
-import { panelSettings, panelSettingsRevision, settingsPatch, settingsSwitchPatch } from "./standaloneSettings.cjs";
+import { panelFileRevision, panelSettings, panelSettingsRevision, settingsPatch, settingsSwitchPatch } from "./standaloneSettings.cjs";
 import { changedSettingFields, createSettingsStore, SettingsValidationError } from "./runtime.cjs";
 
 // The standalone server: serves Eagle libraries to the viewer without Eagle, read only
@@ -291,7 +291,8 @@ async function runStandalone(argv: string[], {
 
   // Where a held server's address is set, for its CLI lines.
   function holdLaunch(): LegacyHttpsLaunch {
-    const common = { settingsPath: tildePath(config.settingsPath), customSettings: resolve(config.settingsPath) !== resolve(defaultSettingsPath()) };
+    const file = resolve(config.settingsPath);
+    const common = { settingsPath: tildePath(config.settingsPath), customSettingsFile: file === resolve(defaultSettingsPath()) ? null : file };
     const configPath = tildePath(config.configPath);
     if (config.source === "command line") return { kind: "library", ...common };
     if (config.source === config.configPath) return { kind: "entry", configPath, ...common };
@@ -606,13 +607,13 @@ async function runStandalone(argv: string[], {
 
   async function getSettings() {
     const current = await settingsStore.read();
-    return panelSettings(current.settings, config.servers.flatMap((server) => server.libraries));
+    return panelSettings(current.settings, config.servers.flatMap((server) => server.libraries), current.revision);
   }
 
   function saveSettings(payload: Record<string, unknown>, switchOnly: boolean) {
     return queueCommand(async () => {
       if (!switchOnly && running.size) throw new PanelRequestError("Stop the viewer server before saving settings", 409);
-      const { before, settings, result } = await settingsStore.update((current) => {
+      const { before, settings, result, revision } = await settingsStore.update((current) => {
         if (payload.revision !== panelSettingsRevision(current.settings)) {
           throw new PanelRequestError("Settings changed on disk. Reload settings and try again.", 409);
         }
@@ -650,7 +651,7 @@ async function runStandalone(argv: string[], {
         await releaseUnusedBackends();
         void scanLibraries();
       }
-      return panelSettings(settings, config.servers.flatMap((server) => server.libraries));
+      return panelSettings(settings, config.servers.flatMap((server) => server.libraries), revision);
     });
   }
 
@@ -681,8 +682,9 @@ async function runStandalone(argv: string[], {
   // The built-in HTTPS banner in the panel: Set up Tailscale, Use without encryption, or
   // Close. A resolution is written under the settings lock with a new epoch, then the server starts:
   // the hold was all that kept it from starting. Close hides the notice and changes nothing else.
-  // A resolution applies only to the settings the banner was shown for: `revision` is the one
-  // /api/settings returned with them, and the file must still use built-in HTTPS. Otherwise it is
+  // A resolution applies only to the settings the banner was shown for: `revision` is the
+  // fileRevision /api/settings returned with them, checked against the file as stored under the
+  // lock, so any edit since then refuses it; and the file must still use built-in HTTPS. Otherwise it is
   // refused with 409 before anything is written, and the servers are left as they are.
   function legacyHttpsAction(payload: Record<string, unknown>) {
     return queueCommand(async () => {
@@ -699,7 +701,7 @@ async function runStandalone(argv: string[], {
       }
       const { before, settings, result } = await settingsStore.update((current) => {
         if (!dismiss) {
-          if (typeof payload.revision !== "string" || payload.revision !== panelSettingsRevision(current.settings)) {
+          if (typeof payload.revision !== "string" || payload.revision !== panelFileRevision(current.revision)) {
             throw new PanelRequestError("Settings changed on disk. Reload settings and try again.", 409);
           }
           const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps);

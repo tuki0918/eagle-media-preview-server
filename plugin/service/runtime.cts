@@ -58,8 +58,6 @@ export interface PluginSettings {
   httpsEnabled: boolean;
   /** Read from the stored httpsEnabled, never written: "invalid" for a value like "false". */
   legacyHttps: LegacyHttpsValue;
-  /** The stored httpsEnabled as JSON ("" when absent), never written: a revision covers the raw marker. */
-  legacyHttpsStored: string;
   /** The built-in HTTPS notice the admin closed, or "". Closing never resolves the hold. */
   legacyHttpsNoticeDismissed: LegacyHttpsNotice | "";
   lastServerStatus: ServerStatus;
@@ -210,7 +208,6 @@ const DEFAULT_SETTINGS: PluginSettings = {
   basicAuthUser: "eagle",
   httpsEnabled: false,
   legacyHttps: "off",
-  legacyHttpsStored: "",
   legacyHttpsNoticeDismissed: "",
   passwordHash: "",
   lastServerStatus: "stopped",
@@ -347,7 +344,7 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
       makeInput: (current: Awaited<ReturnType<typeof readCurrent>>) => SettingsInput,
       validate: (settings: PluginSettings) => Promise<T>,
       legacy: LegacyHttpsWrite = {},
-    ): Promise<{ before: PluginSettings; settings: PluginSettings; result: T }> {
+    ): Promise<{ before: PluginSettings; settings: PluginSettings; result: T; revision: string }> {
       return queued(() => withSettingsLock(filePath, async (resolved: string) => {
         const current = await readCurrent(resolved);
         const input = makeInput(current);
@@ -363,8 +360,9 @@ export function createSettingsStore({ filePath = defaultSettingsPath(), checkpoi
         // A writer without the lock (an older version) may have replaced the file meanwhile.
         if ((await readCurrent(resolved)).revision !== current.revision) throw new SettingsConflictError("Settings changed on disk. Reload settings and try again.");
         await writeEpoch(resolved, current.settings, next, legacy);
-        await replaceSettings(resolved, serializeSettings(next, retained, storedLegacyHttpsFields(raw, current.settings, next)));
-        return { before: current.settings, settings: next, result };
+        const written = serializeSettings(next, retained, storedLegacyHttpsFields(raw, current.settings, next));
+        await replaceSettings(resolved, written);
+        return { before: current.settings, settings: next, result, revision: revisionOf(written) };
       }));
     },
     load: () => queued(loadNow),
@@ -448,13 +446,8 @@ async function prepareSettings(current: PluginSettings, change: SettingsInput, {
   const next = withSessionSecret(normalizeSettings({ ...current, ...input }));
   // The stored value stays what it was unless this save changes it (a "false" string stays invalid).
   // A resolution always replaces it, also a stored null, 0 or "" that already reads as off.
-  if (resolveLegacyHttps) {
-    next.legacyHttps = "off";
-    next.legacyHttpsStored = "false";
-  } else {
-    if (next.httpsEnabled === current.httpsEnabled) next.legacyHttps = current.legacyHttps;
-    next.legacyHttpsStored = current.legacyHttpsStored;
-  }
+  if (resolveLegacyHttps) next.legacyHttps = "off";
+  else if (next.httpsEnabled === current.httpsEnabled) next.legacyHttps = current.legacyHttps;
   const userPasswords = normalizeUserPasswords(input.userPasswords);
 
   if (userPasswords.size) {
@@ -543,7 +536,6 @@ function normalizeSettings(input: SettingsInput = {}): PluginSettings {
     // The certificate and key paths aren't read at all: a save writes them back as the file has them.
     httpsEnabled: Boolean(input.httpsEnabled ?? DEFAULT_SETTINGS.httpsEnabled),
     legacyHttps: legacyHttpsValue(input.httpsEnabled),
-    legacyHttpsStored: input.httpsEnabled === undefined ? "" : JSON.stringify(input.httpsEnabled),
     legacyHttpsNoticeDismissed: isLegacyHttpsNotice(input.legacyHttpsNoticeDismissed) ? input.legacyHttpsNoticeDismissed as LegacyHttpsNotice : "",
     port,
     sessionDurationDays,
@@ -1034,18 +1026,14 @@ function createServerManager({
    * - a path that can't read the name keeps the saved address.
    * Only a saved address that names a Tailscale host is derived.
    */
-  async function planStart(loaded: PluginSettings): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
+  async function planStart(loaded: PluginSettings, confirmed: TailscaleNameRead | null = null): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
     let settings = loaded;
     for (let attempt = 0; ; attempt += 1) {
       const block = startBlockFor(settings);
       if (block) return { block, settings };
       if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
-      const answered: TailscaleNameRead = await tailscaleName().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
-      // A name only reaches the settings as a canonical Tailscale origin; anything else is a failed
-      // read: no patch, the address and the epoch as they are, the local fallback.
-      const read: TailscaleNameRead = answered.kind === "name" && !(typeof answered.origin === "string" && describeExternalUrl(answered.origin).origin === answered.origin && namesTailscaleHost(answered.origin) && describeExternalUrl(answered.origin).servePort === 443)
-        ? { kind: "unusable", reason: "unconfirmed" }
-        : answered;
+      // `confirmed`: the read a built-in HTTPS resolution was confirmed with, used once instead of a new one.
+      const read = attempt === 0 && confirmed ? confirmed : await readTailscaleName();
       const readFor = settings.externalUrl;
       let observed: PluginSettings | null = null;
       let blockedNow: StartBlock | null = null;
@@ -1074,7 +1062,19 @@ function createServerManager({
     }
   }
 
-  async function startNow() {
+  /**
+   * This Mac's Tailscale name, read now. A name only reaches the settings as a canonical Tailscale
+   * origin; anything else is a failed read: no patch, the address and the epoch as they are, the
+   * local fallback.
+   */
+  async function readTailscaleName(): Promise<TailscaleNameRead> {
+    const answered: TailscaleNameRead = await tailscaleName!().catch(() => ({ kind: "unusable", reason: "unconfirmed" }) as TailscaleNameRead);
+    return answered.kind === "name" && !(typeof answered.origin === "string" && describeExternalUrl(answered.origin).origin === answered.origin && namesTailscaleHost(answered.origin) && describeExternalUrl(answered.origin).servePort === 443)
+      ? { kind: "unusable", reason: "unconfirmed" }
+      : answered;
+  }
+
+  async function startNow(confirmed: TailscaleNameRead | null = null) {
     const loaded = await settingsStore.load();
     await noteIgnoredForwardedFor(loaded);
     if (viewer?.status().state === "running") return snapshot(loaded);
@@ -1084,7 +1084,7 @@ function createServerManager({
     // read, before anything is created, and the viewer is built from those same settings.
     let plan: Awaited<ReturnType<typeof planStart>>;
     try {
-      plan = await planStart(loaded);
+      plan = await planStart(loaded, confirmed);
     } catch (error) {
       blocked = null;
       stateOverride = "error";
@@ -1313,9 +1313,20 @@ function createServerManager({
     // It applies only to the settings the banner was shown for: `revision` is that snapshot's
     // settingsRevision, and the file must still use built-in HTTPS. Otherwise nothing is written,
     // no epoch changes and the server is left as it is.
+    // On the verified path the address confirmed is this Mac's name as legacyTailscaleAddress read
+    // it: it is read again here, a different one refuses before anything is written, and the first
+    // start serves exactly the confirmed one. Later starts read the name as usual.
     resolveLegacyHttps: ({ revision, ...resolution }: LegacyHttpsResolution & { revision?: unknown }) => serialized(async () => {
       if (typeof revision !== "string") throw new SettingsConflictError("Reload settings and choose again.");
       const change = legacyHttpsResolutionChange(resolution);
+      const confirmedUrl = "externalUrl" in change ? change.externalUrl : "";
+      let read: TailscaleNameRead | null = null;
+      if (tailscaleName && namesTailscaleHost(confirmedUrl)) {
+        read = await readTailscaleName();
+        if (read.kind === "name" && read.origin !== externalOrigin(confirmedUrl)) {
+          throw new SettingsConflictError(`This Mac's Tailscale address is now ${read.origin}. Nothing was changed. Choose Set up Tailscale again.`);
+        }
+      }
       let current: PluginSettings | null = null;
       const settings = await settingsStore.save((before) => {
         const refusal = legacyHttpsResolutionRefusal(before.legacyHttps);
@@ -1331,8 +1342,19 @@ function createServerManager({
       if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
       for (const target of new Set([viewer, starting, ...draining])) target?.refreshSessionEpoch?.();
       await stopNow();
-      return startNow();
+      return startNow(read);
     }),
+
+    /**
+     * The address Set up Tailscale asks to use for a held server: the saved one, or on the verified
+     * path this Mac's name read now, the one the resolution's first start serves.
+     */
+    legacyTailscaleAddress: async (): Promise<string> => {
+      const saved = (await settingsStore.load()).externalUrl;
+      if (!tailscaleName || !namesTailscaleHost(saved)) return saved;
+      const read = await readTailscaleName();
+      return read.kind === "name" ? read.origin : saved;
+    },
 
     // The banner's Close: hides this notice only; the hold and the HTTPS fields stay.
     dismissLegacyHttpsNotice: () => serialized(async () => {

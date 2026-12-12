@@ -82,9 +82,20 @@ type LegacyHttpsLaunch = (
   | { kind: "shared"; configPath: string }
 ) & {
   settingsPath: string;
-  /** Settings named with --settings: users and password protection come from that file, not the plugin's. */
-  customSettings: boolean;
+  /**
+   * The full path of settings named with --settings, or null for the plugin's: users and password
+   * protection come from that file, not the plugin's.
+   */
+  customSettingsFile: string | null;
 };
+
+/** A path as one argument of a shell command: quoted when it has anything a shell would split or expand. */
+function shellArgument(path: string) {
+  if (/^[\w@%+=:,./-]+$/.test(path)) return path;
+  // Windows paths can't contain a double quote.
+  if (process.platform === "win32") return `"${path}"`;
+  return `'${path.replace(/'/g, "'\\''")}'`;
+}
 
 /** The CLI lines for a held server: why, then what to change and where. */
 function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
@@ -101,8 +112,8 @@ function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
     : "it uses the removed built-in HTTPS.";
   const lines = [`Server ${index + 1} (port ${port}, from ${source}) was not started:`, reason];
   const off = `set "httpsEnabled": false in ${launch.settingsPath}`;
-  const password = launch.customSettings
-    ? `turn on password protection in ${launch.settingsPath} (open it with --panel --settings ${launch.settingsPath})`
+  const password = launch.customSettingsFile
+    ? `turn on password protection in ${launch.settingsPath} (open it with --panel --settings ${shellArgument(launch.customSettingsFile)})`
     : "turn on password protection in the plugin";
   if (launch.kind === "library") {
     lines.push(

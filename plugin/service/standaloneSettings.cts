@@ -11,6 +11,8 @@ type SettingsFields = Pick<PluginSettings,
 type PanelUser = Omit<PluginSettings["authUsers"][number], "passwordHash"> & { hasPassword: boolean };
 export interface PanelSettings {
   revision: string;
+  /** The revision a built-in HTTPS resolution sends: it covers the settings file as stored, byte for byte. */
+  fileRevision: string;
   settings: SettingsFields & { authUsers: PanelUser[] };
   libraries: Array<{ id: string; name: string; path: string; current: false; shared: boolean }>;
 }
@@ -26,15 +28,23 @@ const revisionKey = randomBytes(32);
 
 export function panelSettingsRevision(settings: PluginSettings) {
   // Compare the editable settings, including any password updates, without exposing the hashes.
-  // The stored httpsEnabled, as written in the file, is read-only, but a built-in HTTPS resolution
-  // changes it, and its revision must cover the marker exactly (true and "false" both read as on).
-  const values = [...editableFields.map((field) => settings[field]), settings.legacyHttpsStored, settings.authUsers];
+  const values = [...editableFields.map((field) => settings[field]), settings.authUsers];
   return createHmac("sha256", revisionKey).update(JSON.stringify(values)).digest("base64url");
+}
+
+/**
+ * The resolution's revision, from the store's revision of the file text (a hash of the stored
+ * bytes): any edit to the file since the panel read it changes it, however its values parse.
+ * Keyed, like the settings revision, so the panel never sees a plain hash of the file.
+ */
+export function panelFileRevision(storeRevision: string) {
+  return createHmac("sha256", revisionKey).update(`file:${storeRevision}`).digest("base64url");
 }
 
 export function panelSettings(
   settings: PluginSettings,
   configuredLibraries: Array<{ name: string; path: string }>,
+  storeRevision: string,
 ): PanelSettings {
   const selected = Object.fromEntries(editableFields.map((field) => [field, settings[field]])) as SettingsFields;
   const shared = new Set(settings.sharedLibraries.map(({ path }) => libraryPathKey(path)));
@@ -47,6 +57,7 @@ export function panelSettings(
   }
   return {
     revision: panelSettingsRevision(settings),
+    fileRevision: panelFileRevision(storeRevision),
     settings: {
       ...selected,
       authUsers: settings.authUsers.map(({ passwordHash, ...user }) => ({ ...user, hasPassword: Boolean(passwordHash) })),

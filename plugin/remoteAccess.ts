@@ -16,10 +16,12 @@ export interface DialogSpec<A extends string = string> {
   detail: string;
   buttons: string[];
   actions: A[];
+  /** The action OK takes where the dialog falls back to a yes/no `window.confirm`. */
+  ok: A;
 }
 
-function dialog<A extends string>(id: string, type: DialogType, message: string, detail: string, choices: Array<[string, A]>): DialogSpec<A> {
-  return { id, type, message, detail, buttons: choices.map(([label]) => label), actions: choices.map(([, action]) => action) };
+function dialog<A extends string>(id: string, type: DialogType, message: string, detail: string, choices: Array<[string, A]>, ok: NoInfer<A>): DialogSpec<A> {
+  return { id, type, message, detail, buttons: choices.map(([label]) => label), actions: choices.map(([, action]) => action), ok };
 }
 
 const STATUS_COMMAND = "tailscale serve status --json";
@@ -30,42 +32,42 @@ export function stoppedCheck(servePort: number) {
 }
 
 export const dialogs = {
-  d1: () => dialog("D1", "warning", "Add a user with a password first.", "Anyone who can open this address could see your library.", [["Open Access settings", "access"], ["Cancel", "cancel"]]),
+  d1: () => dialog("D1", "warning", "Add a user with a password first.", "Anyone who can open this address could see your library.", [["Open Access settings", "access"], ["Cancel", "cancel"]], "access"),
   d2: (turnOff: "same_network" | "tailscale") => dialog("D2", "question",
     turnOff === "same_network" ? "Turn off Public Network?" : "Turn off Tailscale?",
-    "Tailscale and Public Network can't be on together.", [["Turn off and continue", "continue"], ["Cancel", "cancel"]]),
+    "Tailscale and Public Network can't be on together.", [["Turn off and continue", "continue"], ["Cancel", "cancel"]], "continue"),
   d3: (servePort: number, windowName = "Terminal window") => dialog("D3", "info", "Also stop Tailscale forwarding?",
-    `Press Control-C in the ${windowName} running tailscale serve, then ${stoppedCheck(servePort)}. Closing the window also stops it, but you can't see the result.`, [["Done", "done"]]),
-  d4: () => dialog("D4", "warning", "Devices on this Wi-Fi connect without encryption.", "Passwords and photos can be read by others on the network. For encryption, use Tailscale.", [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
-  d6: () => dialog("D6", "warning", "Use this server without encryption?", "It will run on this network over unencrypted HTTP. Bookmarks to the old https:// address stop working.", [["Cancel", "cancel"], ["Use without encryption", "http"]]),
+    `Press Control-C in the ${windowName} running tailscale serve, then ${stoppedCheck(servePort)}. Closing the window also stops it, but you can't see the result.`, [["Done", "done"]], "done"),
+  d4: () => dialog("D4", "warning", "Devices on this Wi-Fi connect without encryption.", "Passwords and photos can be read by others on the network. For encryption, use Tailscale.", [["Cancel", "cancel"], ["Turn on", "turn_on"]], "turn_on"),
+  d6: () => dialog("D6", "warning", "Use this server without encryption?", "It will run on this network over unencrypted HTTP. Bookmarks to the old https:// address stop working.", [["Cancel", "cancel"], ["Use without encryption", "http"]], "http"),
   // The switch on: the one consent for creating the forwarding.
   d7: (origin: string) => dialog("D7", "question", "Turn on Tailscale?",
     `Tailscale will forward ${origin} to this server. The forwarding stays on when the server stops, until you turn Tailscale off here.`,
-    [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
+    [["Cancel", "cancel"], ["Turn on", "turn_on"]], "turn_on"),
   d8: (origin: string, targetPort: number, port: number, canMove: boolean) => dialog("D8", "question", `Change the forwarding to port ${targetPort}?`,
     `Tailscale forwards ${origin} to port ${targetPort}. This server uses port ${port}. If another app uses port ${targetPort}, that app loses this address.`,
-    [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move to port ${port}`, "move"] as [string, "move"]] : [])]),
+    [["Cancel", "cancel"], ["Turn off forwarding", "turn_off"], ...(canMove ? [[`Move to port ${port}`, "move"] as [string, "move"]] : [])], "turn_off"),
   d11: (port: number, forwardingOn: boolean) => dialog("D11", "warning", `Port ${port} is used by another app.`,
     forwardingOn
       ? "Tailscale forwards to this port, so your devices can reach that app. Turn off forwarding, or choose another port in General."
       : "Choose another port in General.",
-    [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open General settings", "general"], ["Close", "close"]]),
+    [...(forwardingOn ? [["Turn off forwarding", "turn_off"] as [string, "turn_off"]] : []), ["Open General settings", "general"], ["Close", "close"]], forwardingOn ? "turn_off" : "general"),
   // The switch off: the forwarding is removed before Tailscale is turned off.
   d12: (origin: string) => dialog("D12", "question", "Turn off Tailscale?",
-    `Tailscale will stop forwarding ${origin} to this server.`, [["Cancel", "cancel"], ["Turn off", "turn_off"]]),
+    `Tailscale will stop forwarding ${origin} to this server.`, [["Cancel", "cancel"], ["Turn off", "turn_off"]], "turn_off"),
   d14: () => dialog("D14", "question", "Tailscale has no Serve settings for this account.",
     "Either none are set up, or Tailscale couldn't read the ones it stored. If it's the second, turning on replaces them, and they can't be brought back.",
-    [["Cancel", "cancel"], ["Turn on", "turn_on"]]),
+    [["Cancel", "cancel"], ["Turn on", "turn_on"]], "turn_on"),
   d15Port: (origin: string, oldPort: number, newPort: number) => dialog("D15", "question", `Move Tailscale forwarding to port ${newPort} too?`,
-    `${origin} forwards to port ${oldPort}, the port this server used until now.`, [["Keep", "keep"], ["Move forwarding", "move"]]),
+    `${origin} forwards to port ${oldPort}, the port this server used until now.`, [["Keep", "keep"], ["Move forwarding", "move"]], "move"),
   d15Address: (oldOrigin: string) => dialog("D15", "question", "Turn off Tailscale forwarding at the old address?",
-    `${oldOrigin} still forwards to this server.`, [["Keep", "keep"], ["Turn off forwarding", "turn_off"]]),
+    `${oldOrigin} still forwards to this server.`, [["Keep", "keep"], ["Turn off forwarding", "turn_off"]], "turn_off"),
   // Set up Tailscale on a server held for built-in HTTPS that already has a Tailscale address.
   // Change address only opens the tab where the address can be edited; the new address is saved
   // there, then chosen here again.
   useSavedAddress: (origin: string, changeIn: string | null) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
     `Built-in HTTPS turns off and the server starts at ${origin}.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
-    [["Cancel", "cancel"], ...(changeIn ? [["Change address", "change"] as [string, "change"]] : []), ["Use this address", "use"]]),
+    [["Cancel", "cancel"], ...(changeIn ? [["Change address", "change"] as [string, "change"]] : []), ["Use this address", "use"]], "use"),
 };
 
 /** A write found Tailscale's settings changed since the read its click was made on. */

@@ -291,29 +291,32 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
 
   async function legacyHttps(action: "set_up" | "http" | "dismiss") {
     if (!form || busy) return;
-    // The hold is resolved only by a confirmation here, for the address saved in the settings this
-    // form was loaded with (their revision); Save settings keeps it.
-    const saved = String(form.settings.externalUrl || "").trim();
-    let body: Record<string, unknown> = { action };
-    if (action === "set_up") {
-      if (!saved) {
-        // Saved first, then chosen here.
-        setExpanded(true);
-        setTab("general");
-        setNotice({ message: "Enter the HTTPS address in General and save it, then choose Set up Tailscale again.", error: false });
-        return;
-      }
-      const use = dialogs.useSavedAddress(saved, "Settings, General");
-      if (!window.confirm(`${use.message}\n${use.detail}`)) return;
-      body = { action: "tailscale", externalUrl: saved, revision: form.revision };
-    }
-    if (action === "http") {
-      const d6 = dialogs.d6();
-      if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
-      body = { action, revision: form.revision };
-    }
     setBusy(true);
     try {
+      // The hold is resolved only by a confirmation here, for the settings file as read now: the
+      // address asked about is the one it saves, and the resolution sends that read's revision, so
+      // any change to the file since then refuses it. Save settings keeps the hold.
+      let body: Record<string, unknown> = { action };
+      if (action !== "dismiss") {
+        const current: PanelSettings = await (await request("/api/settings")).json();
+        const saved = String(current.settings.externalUrl || "").trim();
+        if (action === "set_up") {
+          if (!saved) {
+            // Saved first, then chosen here.
+            setExpanded(true);
+            setTab("general");
+            setNotice({ message: "Enter the HTTPS address in General and save it, then choose Set up Tailscale again.", error: false });
+            return;
+          }
+          const use = dialogs.useSavedAddress(saved, "Settings, General");
+          if (!window.confirm(`${use.message}\n${use.detail}`)) return;
+          body = { action: "tailscale", externalUrl: saved, revision: current.fileRevision };
+        } else {
+          const d6 = dialogs.d6();
+          if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
+          body = { action, revision: current.fileRevision };
+        }
+      }
       const response = await postJson("/api/settings/legacy-https", body);
       onSnapshot(await response.json());
       if (action !== "dismiss") await load();

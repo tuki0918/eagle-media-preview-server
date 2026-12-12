@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -155,6 +156,10 @@ const click = async (container: HTMLElement, label: string) => {
   const button = Array.from(container.querySelectorAll("button")).find((element) => element.textContent === label);
   assert.ok(button, `no "${label}" button: ${container.textContent}`);
   await act(async () => { button.click(); });
+  // A button the panel disables while its action runs (the banner's read the settings first): until it is done.
+  for (let tries = 0; tries < 200 && button.isConnected && button.disabled; tries += 1) {
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  }
 };
 
 const toggle = async (container: HTMLElement, label: string) => {
@@ -178,7 +183,7 @@ test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved addr
   await p.save();
   await p.waitFor(() => /Settings saved\./.test(p.text()), "the ordinary save");
   assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [true, TAILSCALE], "an ordinary save keeps the hold");
-  const revision = (await (await realFetch(`${p.url.origin}/api/settings`, { headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } })).json()).revision;
+  const revision = (await (await realFetch(`${p.url.origin}/api/settings`, { headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } })).json()).fileRevision;
   await click(p.container, "Set up Tailscale");
   assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /Use the saved Tailscale address\?/);
   await p.waitFor(() => sent !== null, "the resolution");
@@ -211,10 +216,21 @@ test("one resolve action: ordinary actions after an unfinished or closed setup k
       assert.deepEqual(p.requests, ["/api/settings"]);
       return null;
     }],
-    ["a raw marker edit after the form loaded (true to \"false\", both held)", { externalUrl: TAILSCALE }, async (p) => {
-      await writeFile(p.settingsPath, JSON.stringify({ ...await p.stored(), httpsEnabled: "false" }, null, 2));
+    ["a raw marker edit while the question is open (true to \"false\", both held)", { externalUrl: TAILSCALE }, async (p, confirm) => {
+      confirm.mockImplementation(() => {
+        writeFileSync(p.settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(p.settingsPath, "utf8")), httpsEnabled: "false" }, null, 2));
+        return true;
+      });
       await click(p.container, "Set up Tailscale");
       return "Settings changed on disk";
+    }],
+    // Close writes the file: the question asked afterwards is for the file as it is then.
+    ["Close, then Set up Tailscale", { externalUrl: TAILSCALE }, async (p) => {
+      await click(p.container, "Close");
+      await p.waitFor(() => p.requests.length === 1, "the dismissal");
+      await click(p.container, "Set up Tailscale");
+      await p.waitFor(() => p.requests.length === 2, "the resolution");
+      return null;
     }],
     ["an address with a path", { externalUrl: `${TAILSCALE}/path` }, async (p) => {
       await click(p.container, "Set up Tailscale");
@@ -237,10 +253,12 @@ test("one resolve action: ordinary actions after an unfinished or closed setup k
       // The edit stays as it was made; otherwise the file is as before.
       if (label.startsWith("a raw marker edit")) assert.equal((await p.stored()).httpsEnabled, "false", label);
       else assert.equal(await readFile(p.settingsPath, "utf8"), before, `${label}: nothing written`);
+    } else if (label === "Close, then Set up Tailscale") {
+      assert.equal((await p.stored()).httpsEnabled, false, `${label}: resolved`);
     } else {
       assert.equal((await p.stored()).httpsEnabled, true, `${label}: the marker stays`);
     }
-    assert.notEqual((await p.status()).servers[0].state, "running", label);
+    if (label !== "Close, then Set up Tailscale") assert.notEqual((await p.status()).servers[0].state, "running", label);
     await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
     vi.resetModules();
   }
