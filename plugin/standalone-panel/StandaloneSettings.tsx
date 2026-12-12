@@ -366,6 +366,9 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             saved={String(form.settings.externalUrl || "")}
             port={Number(draft.port) || server.port}
             disabled={locked}
+            // The file says on or off (an older file with an address reads as on); off keeps the address.
+            enabled={typeof draft.tailscaleEnabled === "boolean" ? draft.tailscaleEnabled : String(draft.externalUrl || "").trim() !== ""}
+            onEnabledChange={(tailscaleEnabled) => update({ tailscaleEnabled })}
             onChange={(externalUrl) => update({ externalUrl })}
             onCopy={(command) => void navigator.clipboard.writeText(command).catch((error) => showSettingsError(errorMessage(error)))}
           />

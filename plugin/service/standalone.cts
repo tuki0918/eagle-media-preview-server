@@ -18,8 +18,7 @@ const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolve
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
-const { externalUrlIsSet } = require("./externalUrl.cjs");
-const { commandsFor } = require("./tailscaleForwarding.cjs");
+const { externalUrlIsSet, serveCommandFor } = require("./externalUrl.cjs");
 const { LEGACY_HTTPS_EXIT_CODE, legacyHttpsHoldLines, legacyResolutionBlocked, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
@@ -506,9 +505,9 @@ async function runStandalone(argv: string[], {
         for (const line of legacyHttpsHoldLines({ index, port: server.port, source: tildePath(server.legacyHttps.source), value: server.legacyHttps.value, raw: server.legacyHttps.raw, launch: holdLaunch() })) log(line);
       } else {
         if (status !== "running") log(`  Server ${index + 1}: ${status}${blockFixes.has(index) ? ` (${blockFixes.get(index)})` : ""}`);
-        // The copy path: no switch in the CLI.
+        // The command the user runs; the CLI never runs it.
         if (status === "running" && externalUrlIsSet(server.externalUrl)) {
-          for (const line of tailscaleCommandLines(index, commandsFor({ port: running.get(index)?.viewer.status().boundPort || server.port, listeningPort: null, externalUrl: server.externalUrl }).serve)) log(line);
+          for (const line of tailscaleCommandLines(index, serveCommandFor(server.externalUrl, running.get(index)?.viewer.status().boundPort || server.port))) log(line);
         }
       }
     }

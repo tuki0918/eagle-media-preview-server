@@ -17,7 +17,7 @@ const { randomBytes } = require("crypto");
 const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
-const { externalUrlIsSet, normalizeExternalUrl } = require("./externalUrl.cjs");
+const { externalUrlIsSet, normalizeExternalUrl, servedExternalUrl } = require("./externalUrl.cjs");
 const { legacyHttpsValue } = require("./legacyHttps.cjs");
 
 interface ServedLibrary {
@@ -160,8 +160,9 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   let servers: ServerPlan[];
   let source: string;
   if (cli.panel) {
-    // The panel's server is the settings file's own, so it uses that file's address.
-    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, settings.externalUrl, inherited)];
+    // The panel's server is the settings file's own, so it uses that file's address while its
+    // Tailscale is on.
+    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, servedExternalUrl(settings), inherited)];
     source = `${settingsPath} (shared libraries)`;
   } else if (cli.libraries?.length) {
     const override: Record<string, unknown> = {};
@@ -199,7 +200,7 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
     if (server.port && ports.has(server.port)) throw new Error(`Servers ${ports.get(server.port)! + 1} and ${index + 1} both use port ${server.port}`);
     ports.set(server.port, index);
   });
-  checkExternalUrls(servers, cli.panel ? "" : settings.externalUrl, settingsPath);
+  checkExternalUrls(servers, cli.panel ? "" : servedExternalUrl(settings), settingsPath);
 
   const authUsers = settings.authEnabled ? settings.authUsers : [];
   // Only a network address typed on the command line is refused without sign-in: one in a settings

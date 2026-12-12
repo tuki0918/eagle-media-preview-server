@@ -60,8 +60,10 @@ export interface PluginSettings {
   passwordHash?: string;
   port?: number | string;
   sessionDurationDays?: number | string;
-  /** The Tailscale HTTPS address; set means Tailscale mode. */
+  /** The Tailscale HTTPS address. Kept while Tailscale is off, and used again when it is turned on. */
   externalUrl?: string;
+  /** Tailscale on or off; absent in an older file, where a saved address means on. */
+  tailscaleEnabled?: boolean;
   /** Believe X-Forwarded-For from a proxy on this machine; off by default. */
   trustForwardedFor?: boolean;
   /** Experimental, off by default and only edited by hand: sort item lists with an in-memory library index. */
@@ -91,16 +93,10 @@ export interface PluginStatus {
   legacyHttps?: { value: string; held: boolean; notice: "removed" | null };
   /** Which saved settings file `settings` came from; a save sends it back (see saveSettings). */
   settingsRevision?: string;
-  /** The running server started without its Tailscale address, and why; null otherwise. */
-  tailscaleName?: { kind: string; reason?: string } | null;
   /** The external origin the running viewer serves ("" for none), null while none runs. */
   activeOrigin?: string | null;
-  /** The saved address as the manager reads it: canonical origin ("" unset or invalid). */
+  /** The address the next start serves, as the manager reads it: canonical origin ("" off, unset or invalid). */
   configuredOrigin?: string;
-  /** Whether the saved address names a Tailscale host (`*.ts.net`), as the manager reads it. */
-  configuredTailscaleName?: boolean;
-  /** The saved address's HTTPS port, null when unset or invalid. */
-  configuredServePort?: number | null;
   state?: ServerState | string;
   url?: string;
 }

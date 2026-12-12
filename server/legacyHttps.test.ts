@@ -676,61 +676,30 @@ test("a resolution is refused, writing nothing (not even the epoch), after a raw
   }
 });
 
-test("the verified plugin: Set up Tailscale asks about this Mac's name read now; a different or unreadable name at the resolution refuses it, writing nothing; the resolution leaves the server stopped, and the next Start is the ordinary start with its own name read", async () => {
-  const other = "https://mac.tail9999.ts.net";
+test("Set up Tailscale resolves to the saved address as typed (the plugin reads nothing from Tailscale): the server stays stopped, Tailscale is on in the file, and the next Start serves that address", async () => {
   const dir = await tempDir();
   const port = await freePort();
-  const filePath = await settingsFile(dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, httpsEnabled: true });
-  // What the reader answers, one per read; the last one repeats.
-  type Read = { kind: "name"; dnsName: string; origin: string } | { kind: "unusable"; reason: string };
-  const name = (origin: string): Read => ({ kind: "name", dnsName: new URL(origin).host, origin });
-  const answers: Read[] = [];
-  let last: Read = name(TAILSCALE);
-  const tailscaleName = async () => (last = answers.shift() ?? last);
+  // An address another computer's name: nothing compares it with this computer's name.
+  const other = "https://mac.tail9999.ts.net";
+  const filePath = await settingsFile(dir, { port, authEnabled: true, authUsers: USERS, externalUrl: other, tailscaleEnabled: false, httpsEnabled: true });
   const served: string[] = [];
   const viewerServerFactory = (options: { host: string; port: number; externalUrl: string }) => {
     served.push(options.externalUrl);
     let state = "stopped";
     return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
   };
-  const manager = pluginManager(filePath, { tailscaleName, viewerServerFactory });
-  await manager.status();
-  // Asked about: this Mac's name now, not the saved one.
-  answers.push(name(other));
-  assert.equal(await manager.legacyTailscaleAddress(), other);
+  const manager = pluginManager(filePath, { viewerServerFactory });
   const revision = (await manager.status()).settingsRevision;
-  const before = await readFile(filePath, "utf8");
   const epoch = await epochOf(filePath).catch(() => "none");
-  // While the question is open the name changes, or can't be read: refused, the file and the epoch
-  // as they were, no viewer.
-  for (const [read, error] of [
-    [name(TAILSCALE), /This Mac's Tailscale address is now https:\/\/mac\.tail1234\.ts\.net\. Nothing was changed\./],
-    [{ kind: "unusable", reason: "https_off" }, /Tailscale couldn't confirm this Mac's name, so nothing was changed\./],
-  ] as const) {
-    answers.push(read);
-    await assert.rejects(manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision }), error);
-    assert.equal(await readFile(filePath, "utf8"), before);
-    assert.equal(await epochOf(filePath).catch(() => "none"), epoch);
-    assert.deepEqual(served, [], "no viewer");
-  }
-  // The same name at the resolution: it only resolves, and the server stays stopped.
-  answers.push(name(other));
   const resolved = await manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision });
   assert.equal(resolved.state, "stopped");
   assert.equal(resolved.startBlock, null);
   assert.deepEqual(served, [], "no viewer until Start");
-  assert.deepEqual([(await stored(filePath)).externalUrl, (await stored(filePath)).httpsEnabled], [other, false]);
+  const file = await stored(filePath);
+  assert.deepEqual([file.externalUrl, file.tailscaleEnabled, file.httpsEnabled, file.host], [other, true, false, "127.0.0.1"]);
   assert.notEqual(await epochOf(filePath).catch(() => "none"), epoch);
-  // The next Start is the ordinary start: it reads the name again and serves what it reads now.
-  answers.push(name(TAILSCALE));
   assert.equal((await manager.start()).state, "running");
-  assert.deepEqual(served, [TAILSCALE]);
-  assert.equal((await stored(filePath)).externalUrl, TAILSCALE);
-  // An unusable name at a Start: the ordinary start without the external route.
-  await manager.stop();
-  answers.push({ kind: "unusable", reason: "https_off" });
-  assert.equal((await manager.start()).state, "running");
-  assert.deepEqual(served, [TAILSCALE, ""]);
+  assert.deepEqual(served, [other]);
 });
 
 test("Use without encryption clears a saved Tailscale address and keeps where the server listens", async () => {
@@ -749,6 +718,7 @@ test("Use without encryption clears a saved Tailscale address and keeps where th
       assert.ok(!started.url.includes("ts.net"), `${label}: ${started.url}`);
       const file = await stored(path.filePath);
       assert.equal(file.externalUrl, "", label);
+      assert.equal(file.tailscaleEnabled, false, label);
       assert.equal(file.host, host, label);
       assert.equal(file.httpsEnabled, false, label);
     }

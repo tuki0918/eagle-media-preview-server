@@ -1,6 +1,7 @@
 export interface ServerRestartSettings {
   customDomain?: unknown;
   externalUrl?: unknown;
+  tailscaleEnabled?: unknown;
   authEnabled?: unknown;
   authUsers?: unknown;
   autoStart?: unknown;
@@ -25,7 +26,7 @@ export function settingsPayloadChanged(current: ServerRestartSettings | undefine
 
 export function serverSettingsChanged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
   if (librarySettingsChanged(current, nextSettings)) return true;
-  if ((nextSettings.externalUrl ?? current.externalUrl ?? "") !== (current.externalUrl ?? "")) return true;
+  if (servedAddress({ ...current, ...nextSettings }) !== servedAddress(current)) return true;
   if ((nextSettings.customDomain ?? current.customDomain ?? "") !== (current.customDomain ?? "")) return true;
   if ((nextSettings.host ?? current.host) !== current.host) return true;
   if (Number(nextSettings.port ?? current.port) !== Number(current.port)) return true;
@@ -40,7 +41,7 @@ export function serverSettingsChanged(current: ServerRestartSettings, nextSettin
 
 export function serverRestartSettingsChanged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
   if (librarySettingsChanged(current, nextSettings)) return true;
-  if ((nextSettings.externalUrl ?? current.externalUrl ?? "") !== (current.externalUrl ?? "")) return true;
+  if (servedAddress({ ...current, ...nextSettings }) !== servedAddress(current)) return true;
   if ((nextSettings.customDomain ?? current.customDomain ?? "") !== (current.customDomain ?? "")) return true;
   const currentAuthEnabled = Boolean(current.authEnabled);
   const nextAuthEnabled = Boolean(nextSettings.authEnabled ?? current.authEnabled);
@@ -70,4 +71,12 @@ function uploadSettingsChanged(current: ServerRestartSettings, nextSettings: Set
 
 function hasPasswordUpdates(value: unknown) {
   return Boolean(value && typeof value === "object" && Object.keys(value).length);
+}
+
+// The address a server answers on: the saved one while Tailscale is on (an older file without the
+// switch: on when an address is saved), none while it is off. As externalUrl.cts servedExternalUrl.
+function servedAddress(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {
+  const address = typeof settings.externalUrl === "string" ? settings.externalUrl : settings.externalUrl == null ? "" : JSON.stringify(settings.externalUrl);
+  const on = typeof settings.tailscaleEnabled === "boolean" ? settings.tailscaleEnabled : address.replace(/^ +| +$/g, "") !== "";
+  return on ? address : "";
 }

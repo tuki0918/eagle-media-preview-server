@@ -12,7 +12,6 @@ const { createLibraryAccessPolicy, libraryIdFor } = require("./libraryAccess.cjs
 const { createLibraryIndexManager, parseIndexSort } = require("./libraryIndex.cjs");
 const { readInternetShortcutUrl, servedMediaInfo, streamItemMedia } = require("./media.cjs");
 const { resolveDefaultPublicDir, securityHeaders, serveStatic } = require("./static.cjs");
-const { CONNECTION_CHECK_HEADER, CONNECTION_CHECK_PATH, createConnectionCheckRegistry } = require("./connectionCheck.cjs");
 const { MAX_UPLOAD_BYTES, UPLOAD_PATH, UPLOAD_REQUEST_TIMEOUT_MS, UPLOAD_SWEEP_INTERVAL_MS, UploadError, discardUpload, parseUploadRequest, receiveUpload, sweepUploads } = require("./upload.cjs");
 const {
   AUTH_SESSION_MAX_AGE_SECONDS,
@@ -53,8 +52,6 @@ interface ViewerServerOptions {
   blockedAddresses?: Array<string | { address: string; addedAt?: number }>;
   /** Read the device address from X-Forwarded-For on the Tailscale route only. Off by default. */
   trustForwardedFor?: boolean;
-  /** How long a connection-check challenge stays valid. */
-  connectionCheckLifetimeMs?: number;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
   /** How long a sorted request waits for the index before answering with its progress. */
@@ -394,7 +391,6 @@ function createViewerServer({
   sharedLibraries = null,
   libraryUserRules = [],
   trustForwardedFor = false,
-  connectionCheckLifetimeMs,
   experimentalSort = false,
   sortIndexWaitMs = SORT_INDEX_WAIT_MS,
   sortIndexStallMs = SORT_INDEX_STALL_MS,
@@ -631,8 +627,6 @@ function createViewerServer({
     if (!guard.stillOpen()) throw new HttpError(409, LIBRARY_CHANGED_MESSAGE, "LIBRARY_CHANGED");
   };
 
-  // The connection check's one pending challenge: this viewer's memory only.
-  const connectionChecks = createConnectionCheckRegistry(connectionCheckLifetimeMs ? { lifetimeMs: connectionCheckLifetimeMs } : {});
   // Before anything else reads the request: only a well-formed request to an address this server
   // serves gets further, whatever its method and whether or not it is signed in. Refused requests
   // are answered here.
@@ -665,14 +659,6 @@ function createViewerServer({
         logBlocked(requestAddress, url.pathname);
         res.writeHead(403, { ...securityHeaders, "Connection": "close", "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ error: "Access from this address is blocked" }));
-        return;
-      }
-      // The connection check: only on the Tailscale route, before sign-in, and never
-      // logged with its header. 204 only for the pending challenge, once.
-      if (url.pathname === CONNECTION_CHECK_PATH) {
-        const accepted = route === "external" && req.method === "GET" && connectionChecks.accept(req.headers[CONNECTION_CHECK_HEADER]);
-        res.writeHead(accepted ? 204 : 404, { ...securityHeaders, "Cache-Control": "no-store", "Connection": "close" });
-        res.end();
         return;
       }
       // Stays on this computer, so it names the open library even when it isn't shared with this visitor.
@@ -825,7 +811,6 @@ function createViewerServer({
     },
 
     async stop() {
-      connectionChecks.discard();
       sortWarmRun += 1;
       sortIndexes?.release();
       for (const session of sessions) if (session.sortIndexes && session.sortIndexes !== sortIndexes) session.sortIndexes.release();
@@ -888,15 +873,6 @@ function createViewerServer({
     async openLibraryId() {
       const library = await currentSession.libraryInfo();
       return libraryId(library?.path);
-    },
-
-    // One connection check. A new one, stop() or discardConnectionCheck() ends it.
-    beginConnectionCheck() {
-      return state === "running" ? connectionChecks.begin() : null;
-    },
-
-    discardConnectionCheck() {
-      connectionChecks.discard();
     },
 
     // The plugin has just written a new session epoch itself: read it now, not within the interval.

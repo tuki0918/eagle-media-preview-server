@@ -1,97 +1,46 @@
 import { useState, type ReactNode } from "react";
-import { ADMIN_DNS_URL, CONNECTION_HELP, COPY_PATH_FORWARDING_LINE, copyPathHelp, forwardingLines, httpsAddressError, HTTPS_OFF_LINE, REMOTE_ACCESS_GUIDE_URL, serveCommand, statusLine, withCli, type ForwardingButton, type TabLine } from "../remoteAccess";
-import type { View } from "../service/tailscaleForwarding.cjs";
+import { CONNECTION_HELP, copyPathHelp, forwardingReminder, httpsAddressError, REMOTE_ACCESS_GUIDE_URL, serveCommand } from "../remoteAccess";
 import { LockIcon } from "./Icons";
 import { ToggleSwitch } from "./ServerStatusPanel";
 
-const lineColors = { normal: "text-[#3a3f47]", warning: "text-[#8a5a00]", error: "text-[#b42318]" } as const;
 const buttonClassName = "h-7 rounded-lg border border-[#e1e2e6] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] hover:bg-[#f4f4f6] disabled:cursor-not-allowed disabled:opacity-45";
 const linkClassName = "border-0 bg-transparent p-0 text-[11px] font-medium text-[#1463e8] underline underline-offset-2 disabled:cursor-not-allowed disabled:opacity-45";
 const sectionClassName = "grid min-w-0 gap-1.5 border-t border-[#efeff1] py-2.5";
 const smallTextClassName = "text-[11px] leading-snug text-[#5f6670]";
 
-// Forwarding the user must act on: another app on the port, another port.
-const MUST_ACT = new Set(["on_listener", "other_port"]);
-// This server's forwarding, on while Tailscale mode is off: left on. With the mode on it is
-// the ordinary state, also while the server is stopped, and only the tab says so.
-const LEFT_ON = new Set(["on", "on_stopped"]);
-// Settings the plugin can't turn off or confirm off: a warning once the server is stopped.
-const NOT_CONFIRMED_OFF = new Set(["funnel", "services", "unknown_keys", "foreground", "other_settings"]);
-// Of those, the known conflicts with this server's address: a warning while it runs too. A Terminal forwarding or other settings may be what serves it while it runs.
-const CONFLICTS = new Set(["funnel", "services", "unknown_keys"]);
-
-/**
- * Server Status's one warning line, or null in every normal state, also after an ordinary
- * stop: the tab's lines the user must act on (another app on the forwarded port, a forwarding to
- * another port, Funnel, Services or Serve settings the plugin can't read, other settings it can't
- * confirm off while stopped, a forwarding left on with Tailscale off, an also forwarded address),
- * and the copy path's warning while stopped. Their links are in Settings, Tailscale, and it says so.
- */
-export function statusForwardingLine(view: View | null, { port, tailscaleOn, copyPath, running }: { port: number; tailscaleOn: boolean; copyPath: boolean; running: boolean }): { text: string; style: TabLine["style"] } | null {
-  if (copyPath) return tailscaleOn && !running ? { text: COPY_PATH_FORWARDING_LINE, style: "warning" } : null;
-  const shown = forwardingLines(view, { port, tailscaleOn }).filter(({ code }) => code === "also" || MUST_ACT.has(code) || CONFLICTS.has(code)
-    || (!running && NOT_CONFIRMED_OFF.has(code)) || (!tailscaleOn && LEFT_ON.has(code)));
-  if (!shown.length) return null;
-  const sentence = (text: string) => /[.?!]$/.test(text) ? text : `${text}.`;
-  return { text: `${shown.map((line) => sentence(line.text)).join(" ")} See Settings, Tailscale.`, style: shown.some((line) => line.style === "error") ? "error" : "warning" };
-}
-
 export interface AddressField {
   value: string;
   saved: string;
   disabled: boolean;
-  running: boolean;
-  /** This Mac's verified name when the saved address differs: "Use this address". */
-  suggestion: string;
   onChange: (value: string) => void;
   onSave: () => void;
-  onUseSuggestion: (origin: string) => void;
 }
 
 /**
- * Settings → Tailscale: one header row with the switch and the Guide link, the status line,
- * one line for the last failure, the HTTPS address where it can't be read from Tailscale, the HTTPS
- * Certificates step, one line per forwarding state the switch doesn't show, and the copy path's
- * command. On the verified path the switch creates and removes the forwarding;
- * nothing else here writes Tailscale settings except a line's own link.
+ * Settings → Tailscale: one header row with the switch and the Guide link, then the HTTPS address
+ * and the command the user runs. The plugin never reads or changes Tailscale: with Tailscale on and
+ * no address yet, the command comes first, then the field for the address it prints; once saved,
+ * the field and one reminder with Show command. Turned off, a saved address stays in the field and
+ * is used again when Tailscale is turned on.
  */
-export function TailscaleTab({ view, port, servePort, busy, copyPath, showCommands, firstRun, tailscaleOn, windows = false, mode, showAddress, problem = null, note = null, address, onLink, onCopyCommand, onOpenLink }: {
-  view: View | null;
+export function TailscaleTab({ port, servePort, firstRun, tailscaleOn, windows = false, mode, problem = null, address, onCopyCommand, onOpenLink }: {
   port: number;
   servePort: number;
-  /** Disables the links (a command or a click in flight), not the settings lock. */
-  busy: boolean;
-  /** The copy path: no switch on this computer. */
-  copyPath: boolean;
-  /** The Setup command (copy path, Tailscale on or being set up). */
-  showCommands: boolean;
   /** No address saved yet: start, run, then paste the address it prints. */
   firstRun: boolean;
   tailscaleOn: boolean;
   windows?: boolean;
   mode: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
-  /** The HTTPS address field: only where the name can't be read from Tailscale, or a manual address. */
-  showAddress: boolean;
-  /** Why Tailscale's name isn't used, with the next step. */
+  /** The running server doesn't serve the saved setting yet. */
   problem?: string | null;
-  /** Why the last switch or link click didn't do what it asked, or the connection check's failure. */
-  note?: string | null;
   address: AddressField;
-  onLink: (button: ForwardingButton) => void;
   onCopyCommand: (command: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const status = statusLine(view);
-  const notConnected = Boolean(view && !view.available && view.reason === "not_connected");
-  const lines = copyPath ? [] : forwardingLines(view, { port, tailscaleOn });
-  // From the service when it loaded; otherwise built here from the same ports.
-  const appStoreCli = view && !view.available && view.reason === "app_store" ? view.commands.appStoreCli : null;
-  const serve = view ? view.commands.serve : serveCommand(servePort, port);
-  const command = serve ? withCli(serve, appStoreCli) : null;
-  // The first run on the copy path: the command, then the field, then what to do with it (as the
-  // standalone panel).
-  const fieldInBlock = copyPath && showCommands && firstRun;
-  const field = showAddress ? <AddressInput address={address} copyPath={copyPath} tailscaleOn={tailscaleOn} help={!fieldInBlock && !notConnected} /> : null;
+  const command = serveCommand(servePort, port);
+  const fieldInBlock = tailscaleOn && firstRun;
+  const showField = tailscaleOn || !firstRun;
+  const field = showField ? <AddressInput address={address} tailscaleOn={tailscaleOn} help={!fieldInBlock} /> : null;
   return (
     <div className="grid min-w-0" data-testid="tailscaleTab">
       <div className="grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 py-2.5">
@@ -108,46 +57,23 @@ export function TailscaleTab({ view, port, servePort, busy, copyPath, showComman
           <button className={`${linkClassName} shrink-0 leading-4`} type="button" onClick={() => onOpenLink(REMOTE_ACCESS_GUIDE_URL)}>Guide</button>
         </span>
         <ToggleSwitch checked={mode.checked} disabled={mode.disabled} label="Tailscale" onChange={mode.onChange} />
-        <span className={`col-span-2 col-start-2 mt-1.5 text-[11.5px] ${notConnected ? "text-[#8a5a00]" : "text-[#5f6670]"}`} role={notConnected ? "status" : undefined} data-testid="tailscaleStatus">{status}</span>
-        {note ? <span className="col-span-2 col-start-2 mt-1 break-words text-[11.5px] leading-snug text-[#b42318]" role="status" data-testid="tailscaleNote">{note}</span> : null}
       </div>
       {problem ? <span className={`${sectionClassName} text-[11.5px] text-[#8a5a00]`} role="status" data-testid="tailscaleProblem">{problem}</span> : null}
       {fieldInBlock ? null : field}
-      {view?.available && !view.httpsReady ? (
-        <div className={`${sectionClassName} flex flex-wrap items-center`} data-testid="httpsOff">
-          <span className="text-[11.5px] text-[#8a5a00]">{HTTPS_OFF_LINE}</span>
-          <button className={`${buttonClassName} justify-self-start`} type="button" onClick={() => onOpenLink(ADMIN_DNS_URL)}>Open admin console</button>
-        </div>
-      ) : null}
-      {lines.length ? (
+      {tailscaleOn ? (
         <div className={sectionClassName}>
-          {lines.map((line) => (
-            <span key={`${line.code}|${line.text}`} className={`break-words text-[11.5px] leading-snug ${lineColors[line.style]}`} data-testid="forwardingLine" data-code={line.code} data-style={line.style}>
-              {line.text}
-              {line.link ? <>{" "}<button className={linkClassName} type="button" disabled={busy} onClick={() => onLink(line.link!)}>{line.link.label}</button></> : null}
-            </span>
-          ))}
-        </div>
-      ) : null}
-      {copyPath && tailscaleOn ? (
-        // The panel can't see Tailscale, so it can't show whether a forwarding outlives the server.
-        <span className={`${sectionClassName} break-words text-[11.5px] text-[#3a3f47]`} data-testid="forwardingLine" data-style="normal">{COPY_PATH_FORWARDING_LINE}</span>
-      ) : null}
-      {showCommands ? (
-        <div className={sectionClassName}>
-          <CopyCommandsBlock command={command} firstRun={firstRun} collapsed={copyPath && tailscaleOn} windows={windows} guide={false} afterCommand={fieldInBlock ? field : null} onCopy={onCopyCommand} />
+          <CopyCommandsBlock command={command} firstRun={firstRun} collapsed windows={windows} guide={false} afterCommand={fieldInBlock ? field : null} onCopy={onCopyCommand} />
         </div>
       ) : null}
     </div>
   );
 }
 
-/** Settings → Tailscale → HTTPS address. */
-function AddressInput({ address, copyPath, tailscaleOn, help }: { address: AddressField; copyPath: boolean; tailscaleOn: boolean; help: boolean }) {
-  const { value, saved, disabled, running, suggestion, onChange, onSave, onUseSuggestion } = address;
+/** Settings → Tailscale → HTTPS address. Saved here, also while the server runs. */
+function AddressInput({ address, tailscaleOn, help }: { address: AddressField; tailscaleOn: boolean; help: boolean }) {
+  const { value, saved, disabled, onChange, onSave } = address;
   const error = httpsAddressError(value, tailscaleOn);
-  // The copy path saves the printed address here, also while the server runs and the form is locked.
-  const saveHere = copyPath && value.trim() !== saved;
+  const changed = value.trim() !== saved;
   return (
     <div className={help ? sectionClassName : "grid min-w-0 gap-1.5"} data-testid="httpsAddressSection">
       <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>
@@ -165,16 +91,10 @@ function AddressInput({ address, copyPath, tailscaleOn, help }: { address: Addre
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
-        {saveHere ? <button className={buttonClassName} type="button" disabled={disabled} onClick={onSave}>Save address</button> : null}
+        {changed ? <button className={buttonClassName} type="button" disabled={disabled} onClick={onSave}>Save address</button> : null}
       </div>
       {error ? <span className="text-[11px] text-[#b42318]" role="status">{error}</span> : null}
-      {suggestion ? (
-        <span className="flex flex-wrap items-center gap-2 text-[11px] text-[#5f6670]">
-          {suggestion}
-          <button className={buttonClassName} type="button" disabled={disabled && !running} onClick={() => onUseSuggestion(suggestion)}>Use this address</button>
-        </span>
-      ) : null}
-      {help ? <span className="text-[11px] leading-snug text-[#7a808a]">{copyPath ? CONNECTION_HELP.httpsAddressCopy : CONNECTION_HELP.forwarding}</span> : null}
+      {help && !saved ? <span className="text-[11px] leading-snug text-[#7a808a]">{CONNECTION_HELP.httpsAddressCopy}</span> : null}
     </div>
   );
 }
@@ -201,7 +121,7 @@ export function CopyCommandsBlock({ command, firstRun, collapsed = false, standa
   if (collapsed && !firstRun && !shown) {
     return (
       <div className="flex flex-wrap items-center gap-2" data-testid="copyCommands">
-        <span className={text}>{windows ? "Forwarding runs from a command window." : "Forwarding runs from a Terminal window."}</span>
+        <span className={text}>{forwardingReminder(windows)}</span>
         <button className={linkClassName} type="button" aria-expanded="false" onClick={() => setShown(true)}>Show command</button>
       </div>
     );

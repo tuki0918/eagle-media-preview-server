@@ -82,19 +82,40 @@ function isTailscaleHost(host: string) {
 }
 
 /**
- * The canonical origin of this Mac's name as Tailscale reported it, or null when the name isn't a
- * valid host name in the address grammar above, or isn't a Tailscale name.
- * Every name read from Tailscale passes here before it can reach the settings or the panel.
+ * Whether Tailscale is on: the saved switch, or for a file saved before the switch existed, a saved
+ * address. Turning Tailscale off keeps the address, so the next turn on uses it again.
  */
-function tailscaleNameOrigin(name: string): string | null {
+function tailscaleOn(settings: { tailscaleEnabled?: unknown; externalUrl?: unknown }): boolean {
+  return typeof settings.tailscaleEnabled === "boolean" ? settings.tailscaleEnabled : externalUrlIsSet(settings.externalUrl);
+}
+
+/** The address a server answers on: the saved one while Tailscale is on, none while it is off. */
+function servedExternalUrl(settings: { tailscaleEnabled?: unknown; externalUrl?: unknown }): string {
+  if (!tailscaleOn(settings)) return "";
+  const value = settings.externalUrl;
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** P of an address: 443 without a port or an address, null when it can't be read. */
+function servePortOf(externalUrl: unknown): number | null {
+  if (!externalUrlIsSet(externalUrl)) return 443;
   try {
-    const { origin, authority } = normalizeExternalUrl(`https://${name}`);
-    return authority.port === null && authority.host === name && isTailscaleHost(authority.host) ? origin : null;
+    return normalizeExternalUrl(externalUrl).authority.port ?? 443;
   } catch {
     return null;
   }
 }
 
-module.exports = { ExternalUrlError, externalUrlIsSet, isTailscaleHost, normalizeExternalUrl, tailscaleNameOrigin };
+/**
+ * The forwarding command the user runs: in the foreground, so it runs only while its window is
+ * open and Control-C stops it. The plugin never runs it. Null when the address can't be read.
+ */
+function serveCommandFor(externalUrl: unknown, port: number): string | null {
+  const servePort = servePortOf(externalUrl);
+  return servePort === null ? null : `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
+}
+
+module.exports = { ExternalUrlError, externalUrlIsSet, isTailscaleHost, normalizeExternalUrl, serveCommandFor, servedExternalUrl, servePortOf, tailscaleOn };
 
 export type { ExternalAuthority, ExternalUrl };

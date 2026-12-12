@@ -3,10 +3,11 @@ import { SettingsValidationError, type PluginSettings, type SettingsInput } from
 
 const { libraryPathKey } = require("./libraryAccess.cjs");
 const { expandPath } = require("./standaloneConfig.cjs");
+const { tailscaleOn } = require("./externalUrl.cjs");
 
 type SettingsFields = Pick<PluginSettings,
   "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "externalUrl" | "host" |
-  "libraryProtectionEnabled" | "port" | "sessionDurationDays" | "sharedLibraries">;
+  "libraryProtectionEnabled" | "port" | "sessionDurationDays" | "sharedLibraries"> & { tailscaleEnabled: boolean };
 
 type PanelUser = Omit<PluginSettings["authUsers"][number], "passwordHash"> & { hasPassword: boolean };
 export interface PanelSettings {
@@ -17,18 +18,24 @@ export interface PanelSettings {
   libraries: Array<{ id: string; name: string; path: string; current: false; shared: boolean }>;
 }
 
-const booleanFields = ["authEnabled", "autoStart", "experimentalSort", "libraryProtectionEnabled"] as const;
+// tailscaleEnabled: off keeps the address; the panel always shows the switch as the file reads (an
+// older file with an address reads as on).
+const booleanFields = ["authEnabled", "autoStart", "experimentalSort", "libraryProtectionEnabled", "tailscaleEnabled"] as const;
 // externalUrl: the panel writes the Tailscale address to its own settings file, and the store gives
-// that file a new session epoch when it changes.
+// that file a new session epoch when the address it serves changes.
 const stringFields = ["customDomain", "externalUrl", "host"] as const;
 const numberFields = ["port", "sessionDurationDays"] as const;
 
 const editableFields = [...booleanFields, ...stringFields, ...numberFields, "sharedLibraries"] as const;
 const revisionKey = randomBytes(32);
 
+function fieldValue(settings: PluginSettings, field: typeof editableFields[number]) {
+  return field === "tailscaleEnabled" ? tailscaleOn(settings) : settings[field];
+}
+
 export function panelSettingsRevision(settings: PluginSettings) {
   // Compare the editable settings, including any password updates, without exposing the hashes.
-  const values = [...editableFields.map((field) => settings[field]), settings.authUsers];
+  const values = [...editableFields.map((field) => fieldValue(settings, field)), settings.authUsers];
   return createHmac("sha256", revisionKey).update(JSON.stringify(values)).digest("base64url");
 }
 
@@ -46,7 +53,7 @@ export function panelSettings(
   configuredLibraries: Array<{ name: string; path: string }>,
   storeRevision: string,
 ): PanelSettings {
-  const selected = Object.fromEntries(editableFields.map((field) => [field, settings[field]])) as SettingsFields;
+  const selected = Object.fromEntries(editableFields.map((field) => [field, fieldValue(settings, field)])) as SettingsFields;
   const shared = new Set(settings.sharedLibraries.map(({ path }) => libraryPathKey(path)));
   const libraries = new Map<string, PanelSettings["libraries"][number]>();
   for (const library of [...settings.sharedLibraries, ...configuredLibraries]) {

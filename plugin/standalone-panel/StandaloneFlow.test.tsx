@@ -130,6 +130,11 @@ const builtInHttps = async () => {
 
 test("first run in the standalone panel: run the command, paste and save while stopped, then start; settings lock while running", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS });
+  // Off until it is turned on: only the field, no command.
+  const tailscale = () => p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Tailscale"]')!;
+  assert.equal(tailscale().checked, false);
+  assert.doesNotMatch(p.text(), /Run this in Terminal/);
+  await act(async () => { tailscale().click(); });
   // The order the panel gives is one the panel allows: the field is editable while stopped.
   assert.match(p.text(), /Run this in Terminal and keep the window open:/);
   assert.match(p.text(), /Paste the https:\/\/….ts.net address it prints above, save, then start the server\./);
@@ -137,7 +142,7 @@ test("first run in the standalone panel: run the command, paste and save while s
   await p.type(p.address(), TAILSCALE);
   await p.save();
   await p.waitFor(() => /Settings saved\. They apply when the viewer starts\./.test(p.text()), "the address saves while stopped");
-  assert.equal((await p.stored()).externalUrl, TAILSCALE);
+  assert.deepEqual([(await p.stored()).externalUrl, (await p.stored()).tailscaleEnabled], [TAILSCALE, true]);
   assert.deepEqual(p.requests, ["/api/settings"]);
   // After the address: the keep-open text, no first-run order.
   assert.match(p.text(), /Keep the Terminal window open while your devices connect\./);
@@ -150,6 +155,34 @@ test("first run in the standalone panel: run the command, paste and save while s
   await p.show(server);
   assert.equal(p.address().disabled, true);
   assert.match(p.text(), /Settings are locked while the server is running\. Stop the server to edit them\./);
+});
+
+test("Tailscale off in the standalone panel keeps the address and serves this computer only, with the sign-ins ended; on again serves the same address without a paste", async () => {
+  // Saved before the switch existed: an address and no tailscaleEnabled reads as on.
+  const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE });
+  const tailscale = () => p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Tailscale"]')!;
+  const epoch = () => readFile(`${p.settingsPath}.epoch`, "utf8").catch(() => "none");
+  const post = (path: string) => realFetch(`${p.url.origin}${path}`, { method: "POST", headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } });
+  assert.equal(tailscale().checked, true);
+  const before = await epoch();
+  await act(async () => { tailscale().click(); });
+  assert.equal(p.address().value, TAILSCALE, "the field keeps the address while off");
+  assert.doesNotMatch(p.text(), /tailscale serve/);
+  await p.save();
+  await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+  assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).externalUrl], [false, TAILSCALE]);
+  assert.notEqual(await epoch(), before, "off ends the external sign-ins");
+  assert.equal((await post("/api/servers/0/start")).status, 200);
+  assert.match((await p.status()).servers[0].url, /^http:\/\/(localhost|127\.0\.0\.1):/);
+  assert.equal((await post("/api/servers/0/stop")).status, 200);
+  await p.show((await p.status()).servers[0]);
+  await p.waitFor(() => !p.address().disabled, "the form unlocks");
+  await act(async () => { tailscale().click(); });
+  await p.save();
+  for (let tries = 0; tries < 100 && (await p.stored()).tailscaleEnabled !== true; tries += 1) await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).externalUrl], [true, TAILSCALE]);
+  assert.equal((await post("/api/servers/0/start")).status, 200);
+  assert.equal((await p.status()).servers[0].url, TAILSCALE);
 });
 
 const click = async (container: HTMLElement, label: string) => {
