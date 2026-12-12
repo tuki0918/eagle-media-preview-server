@@ -67,6 +67,23 @@ test("start check: each code, the bind cases, and the precedence between codes",
   for (const code of CODES) assert.ok(startBlock(planServer(blockingPlan(code)))?.fix);
 });
 
+test("start check: Tailscale's switch with a Public Network bind is refused before an address is saved, as the settings write reads the pair; the switch with this computer's bind starts a first run", () => {
+  const plan = (extra: Record<string, unknown>) => startBlock(planServer({ externalUrl: "", host: "127.0.0.1", httpsEnabled: false, hasUsers: true, ...extra }))?.code ?? null;
+  for (const host of ["0.0.0.0", "::", "192.168.1.20"]) {
+    assert.equal(plan({ host, tailscaleEnabled: true }), "remote_and_lan", host);
+    assert.equal(plan({ host, tailscaleEnabled: true, hasUsers: false }), "remote_and_lan", host);
+    assert.equal(plan({ host, tailscaleEnabled: true, externalUrl: URL_OK }), "remote_and_lan", host);
+    // Public Network alone, or an address and bind given on the command line (no switch): as before.
+    assert.equal(plan({ host }), null, host);
+    assert.equal(plan({ host, tailscaleEnabled: false }), null, host);
+  }
+  assert.equal(plan({ host: "::", externalUrl: URL_OK }), "remote_requires_loopback_bind");
+  // First run: the switch on, this computer's bind, no address yet.
+  for (const host of ["127.0.0.1", "localhost", "::1"]) assert.equal(plan({ host, tailscaleEnabled: true }), null, host);
+  // The built-in HTTPS hold still comes first.
+  assert.equal(plan({ host: "0.0.0.0", tailscaleEnabled: true, httpsEnabled: true }), "legacy_https_unresolved");
+});
+
 function blockingPlan(code: Code) {
   const plan = { externalUrl: URL_OK, host: "127.0.0.1", httpsEnabled: false, hasUsers: true };
   if (code === "remote_requires_password") return { ...plan, hasUsers: false };
@@ -181,6 +198,37 @@ for (const code of CODES) {
     if (code === "remote_url_invalid") assert.equal(stored.externalUrl, "http://mac.tail1234.ts.net");
   });
 }
+
+test("the plugin refuses to start a file edited by hand to Tailscale and Public Network both on without an address, at Start and at Auto start; repaired, it starts, and a first run on this computer starts", async () => {
+  const { rm } = await import("node:fs/promises");
+  const both = { authEnabled: true, authUsers: USERS, externalUrl: "", tailscaleEnabled: true };
+  for (const host of ["0.0.0.0", "::", "192.168.1.20"]) {
+    const manual = await pluginHarness({ ...both, host });
+    try {
+      assertBlocked(await manual.manager.start(), "remote_and_lan");
+      assert.equal(manual.created.length, 0, host);
+      const auto = await pluginHarness({ ...both, host, autoStart: true });
+      assertBlocked(await auto.manager.init(), "remote_and_lan");
+      assert.equal(auto.created.length, 0, host);
+      await rm(join(auto.filePath, ".."), { recursive: true, force: true });
+      // Repaired with the Public Network switch's own change: this computer, Tailscale still on.
+      await manual.manager.saveSettings({ host: "127.0.0.1" });
+      const started = await manual.manager.start();
+      assert.equal(started.state, "running", host);
+      assert.deepEqual([manual.created.length, manual.created[0].host, manual.created[0].externalUrl], [1, "127.0.0.1", ""]);
+      await manual.manager.stop();
+    } finally {
+      await rm(join(manual.filePath, ".."), { recursive: true, force: true });
+    }
+  }
+  const first = await pluginHarness({ ...both, host: "127.0.0.1" });
+  try {
+    assert.equal((await first.manager.start()).state, "running");
+    await first.manager.stop();
+  } finally {
+    await rm(join(first.filePath, ".."), { recursive: true, force: true });
+  }
+});
 
 test("externalUrl is kept as typed, and changing it restarts the server", async () => {
   const harness = await pluginHarness({ authEnabled: true, authUsers: USERS });

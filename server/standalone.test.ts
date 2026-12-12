@@ -1147,6 +1147,50 @@ test("Public Network is any bind but this computer: with :: or a LAN address the
   }
 });
 
+test("the standalone panel refuses to start a file edited by hand to Tailscale and Public Network both on without an address, opening no listener, at launch with Auto start and at Start; repaired, it starts, and a first run on this computer starts", async () => {
+  const both = { authEnabled: true, authUsers: REMOTE_USERS, externalUrl: "", tailscaleEnabled: true };
+  const portClosed = async (port: number) => {
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => { probe.once("error", reject); probe.listen(port, "0.0.0.0", resolve); });
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+  };
+  for (const host of ["0.0.0.0", "::"]) {
+    const launched = await startPanel({ ...both, host, autoStart: true });
+    try {
+      const status = await launched.get("/api/status");
+      assert.equal(status.servers[0].state, "error", host);
+      assert.equal(status.servers[0].error, "blocked: remote_and_lan", host);
+      await portClosed(launched.port);
+    } finally {
+      await launched.running.stop();
+    }
+    const panel = await startPanel({ ...both, host });
+    try {
+      // An unrelated save keeps the file as it is.
+      const { revision } = await panel.get("/api/settings");
+      assert.equal((await panel.post("/api/settings", { revision, settings: { sessionDurationDays: 3 } })).status, 200);
+      const refused = await panel.power(true);
+      assert.equal(refused.servers[0].error, "blocked: remote_and_lan", host);
+      await portClosed(panel.port);
+      // Repaired with the Public Network switch: this computer, Tailscale still on.
+      assert.equal((await panel.toggle("host", false)).status, 200);
+      const stored = JSON.parse(await readFile(panel.settingsPath, "utf8"));
+      assert.deepEqual([stored.tailscaleEnabled, stored.host], [true, "127.0.0.1"]);
+      const started = await panel.power(true);
+      assert.equal(started.servers[0].state, "running", started.servers[0].error);
+    } finally {
+      await panel.running.stop();
+    }
+  }
+  const first = await startPanel({ ...both, host: "127.0.0.1" });
+  try {
+    const started = await first.power(true);
+    assert.equal(started.servers[0].state, "running", started.servers[0].error);
+  } finally {
+    await first.running.stop();
+  }
+});
+
 test("panel power starts from settings.json as it is now, edited while the panel is open, in both directions", async () => {
   const panel = await startPanel({ authEnabled: false, host: "127.0.0.1" });
   try {

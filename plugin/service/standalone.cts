@@ -62,6 +62,8 @@ interface ServerPlan {
   legacyHttps: { value: LegacyHttpsValue; raw: unknown; source: string };
   libraries: Array<{ name: string; path: string }>;
   port: number;
+  /** The settings file's Tailscale switch, for the panel's server only (standaloneConfig.cts). */
+  tailscaleEnabled?: boolean;
 }
 
 interface StandaloneConfig {
@@ -328,6 +330,7 @@ async function runStandalone(argv: string[], {
       // Counted as the viewer counts them: a row without a password hash signs no one in.
       hasUsers: resolveAuthUsers({ authUsers: config.common.authUsers }).length > 0,
       legacyHttps: server.legacyHttps.value,
+      tailscaleEnabled: server.tailscaleEnabled,
     }));
     if (block) {
       serverStatus[index] = `blocked: ${block.code}`;
@@ -726,6 +729,7 @@ async function runStandalone(argv: string[], {
               httpsEnabled: server.httpsEnabled,
               hasUsers: resolveAuthUsers({ authUsers: proposed.common.authUsers }).length > 0,
               legacyHttps: server.legacyHttps.value,
+              tailscaleEnabled: server.tailscaleEnabled,
             }));
             if (block) throw new PanelRequestError(legacyResolutionBlocked(block), 409, block.code);
           }

@@ -17,7 +17,7 @@ const { defaultAccessLogPath: accessLogPathFor } = require("./accessLog.cjs");
 const { libraryNameFromPath, libraryPathKey } = require("./libraryAccess.cjs");
 const { defaultSettingsPath, libraryUserRules, normalizeSettings, sharedLibraryPaths, withLoadableCustomDomain } = require("./runtime.cjs");
 const { externalUrlIsSet, normalizeExternalUrl, servedExternalUrl } = require("./externalUrl.cjs");
-const { publicNetworkOn } = require("./settingsChange.cjs");
+const { publicNetworkOn, tailscaleSwitchOn } = require("./settingsChange.cjs");
 const { legacyHttpsValue } = require("./legacyHttps.cjs");
 
 interface ServedLibrary {
@@ -36,6 +36,8 @@ interface ServerPlan {
   legacyHttps: LegacyHttpsSource;
   libraries: ServedLibrary[];
   port: number;
+  /** The settings file's Tailscale switch, for the panel's server only (it runs from that file). */
+  tailscaleEnabled?: boolean;
 }
 
 interface LegacyHttpsSource {
@@ -162,7 +164,10 @@ async function resolveStandaloneConfig(cli: CliOverrides = {}, proposed?: Plugin
   if (cli.panel) {
     // The panel's server is the settings file's own, so it uses that file's address while its
     // Tailscale is on.
-    servers = [serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, servedExternalUrl(settings), inherited)];
+    servers = [{
+      ...serverFrom(base, {}, settings.sharedLibraries.map((library: ServedLibrary) => ({ path: library.path, name: library.name })), settingsPath, servedExternalUrl(settings), inherited),
+      tailscaleEnabled: tailscaleSwitchOn(settings),
+    }];
     source = `${settingsPath} (shared libraries)`;
   } else if (cli.libraries?.length) {
     const override: Record<string, unknown> = {};

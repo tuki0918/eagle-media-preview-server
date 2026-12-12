@@ -426,6 +426,7 @@ function startBlockFor(settings: PluginSettings): StartBlock | null {
     httpsEnabled: settings.httpsEnabled,
     hasUsers: settings.authEnabled && resolveAuthUsers({ authUsers: settings.authUsers }).length > 0,
     legacyHttps: settings.legacyHttps,
+    tailscaleEnabled: tailscaleSwitchOn(settings),
   }));
 }
 
