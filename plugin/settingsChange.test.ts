@@ -81,3 +81,14 @@ describe("settingsChange", () => {
     expect(serverRestartSettingsChanged(current, { userPasswords: { eagle: "secret123" } })).toBe(true);
   });
 });
+
+test("the served Tailscale address restarts the server: off and on with a saved address do, an address saved while off and a patch without the fields don't", () => {
+  const address = "https://studio-mac.tail1234.ts.net";
+  const on = { host: "127.0.0.1", port: 41532, externalUrl: address };
+  expect(serverRestartSettingsChanged(on, { tailscaleEnabled: false })).toBe(true);
+  expect(serverRestartSettingsChanged({ ...on, tailscaleEnabled: false }, { tailscaleEnabled: true })).toBe(true);
+  expect(serverRestartSettingsChanged({ ...on, tailscaleEnabled: false }, { externalUrl: "https://other.tail1234.ts.net" })).toBe(false);
+  expect(serverRestartSettingsChanged(on, { tailscaleEnabled: true })).toBe(false);
+  expect(serverRestartSettingsChanged(on, { externalUrl: undefined, tailscaleEnabled: undefined })).toBe(false);
+  expect(serverRestartSettingsChanged({ host: "127.0.0.1", port: 41532, externalUrl: "" }, { tailscaleEnabled: true })).toBe(false);
+});

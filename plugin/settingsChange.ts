@@ -26,7 +26,7 @@ export function settingsPayloadChanged(current: ServerRestartSettings | undefine
 
 export function serverSettingsChanged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
   if (librarySettingsChanged(current, nextSettings)) return true;
-  if (servedAddress({ ...current, ...nextSettings }) !== servedAddress(current)) return true;
+  if (servedAddress(merged(current, nextSettings)) !== servedAddress(current)) return true;
   if ((nextSettings.customDomain ?? current.customDomain ?? "") !== (current.customDomain ?? "")) return true;
   if ((nextSettings.host ?? current.host) !== current.host) return true;
   if (Number(nextSettings.port ?? current.port) !== Number(current.port)) return true;
@@ -41,7 +41,7 @@ export function serverSettingsChanged(current: ServerRestartSettings, nextSettin
 
 export function serverRestartSettingsChanged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
   if (librarySettingsChanged(current, nextSettings)) return true;
-  if (servedAddress({ ...current, ...nextSettings }) !== servedAddress(current)) return true;
+  if (servedAddress(merged(current, nextSettings)) !== servedAddress(current)) return true;
   if ((nextSettings.customDomain ?? current.customDomain ?? "") !== (current.customDomain ?? "")) return true;
   const currentAuthEnabled = Boolean(current.authEnabled);
   const nextAuthEnabled = Boolean(nextSettings.authEnabled ?? current.authEnabled);
@@ -71,6 +71,11 @@ function uploadSettingsChanged(current: ServerRestartSettings, nextSettings: Set
 
 function hasPasswordUpdates(value: unknown) {
   return Boolean(value && typeof value === "object" && Object.keys(value).length);
+}
+
+// A field the patch leaves undefined keeps its current value, as `??` does for the other fields.
+function merged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
+  return { externalUrl: nextSettings.externalUrl ?? current.externalUrl, tailscaleEnabled: nextSettings.tailscaleEnabled ?? current.tailscaleEnabled };
 }
 
 // The address a server answers on: the saved one while Tailscale is on (an older file without the
