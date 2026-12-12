@@ -48,9 +48,9 @@ The steps are the same on macOS and Windows. Where this guide says Terminal, on 
    tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532
    ```
 
-   Start the server, then copy the command and run it in Terminal. **Keep the Terminal window open while your devices connect.** Forwarding stops when the command stops.
-3. Paste the `https://….ts.net` address the command printed in the **HTTPS address** field, and click **Save address**. You can do this while the server runs; it restarts with the address.
-4. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
+   Copy it with the copy icon and run it in Terminal. **Keep the Terminal window open while your devices connect.** Control-C stops access. The command doesn't need the server running.
+3. Paste the `https://….ts.net` address the command printed in the **HTTPS address** field, and click **Save settings**. Like the other settings, the address is saved while the server is stopped.
+4. Start the server. Open the address on a device with Tailscale turned on, or scan the QR code, and sign in.
 
 Each time you want your devices to connect, start the server and run the command again. **Auto start** brings the server back when Eagle starts, but not the command. To have it always on, run the command under your own service manager, as in [Servers without a screen](#servers-without-a-screen).
 
@@ -58,9 +58,9 @@ To stop forwarding, press Control-C in that Terminal window. Closing the window,
 
 ### The address
 
-The address is checked only for its form: `https://`, a host name (not an IP address), no path, and a port from 1 to 65535 if it has one. The plugin doesn't try to reach it. With an address ending in a port, such as `https://studio-mac.tail1234.ts.net:8443`, the command uses that port: `--https=8443`.
+The address is checked only for its form: `https://`, a host name (not an IP address), no path, and a port from 1 to 65535 if it has one. An address in another form is refused when you click **Save settings**, with the reason, and nothing is saved. The plugin doesn't try to reach it. With an address ending in a port, such as `https://studio-mac.tail1234.ts.net:8443`, the command uses that port: `--https=8443`.
 
-The address is fixed while the server runs. If you change it, or turn **Tailscale** on or off, while the server runs, the server restarts with the new setting. If another app or the command line changes it, **Server Status** and **Settings → Tailscale** say "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one."
+The address is fixed while the server runs: stop the server to change it. If you turn **Tailscale** on or off while the server runs, the server restarts with the new setting. If another app or the command line changes it, **Server Status** and **Settings → Tailscale** say "The server is running with an earlier Tailscale setting. Restart the server to apply the saved one."
 
 A saved address that isn't a Tailscale name, such as one for your own reverse proxy, works the same way.
 
@@ -72,7 +72,7 @@ Turning **Tailscale** on again uses the saved address, without pasting it again.
 
 ### The standalone server
 
-In the standalone server's management panel, the same switch and field are in **Settings → General**. The **Tailscale** switch saves at once, like **Public Network**, also while the server runs. The address is saved with the other settings, only while the server is stopped, so the order there is different. The command doesn't need the server running:
+In the standalone server's management panel, the same switch and field are in **Settings → General**. The **Tailscale** switch saves at once, like **Public Network**, also while the server runs. The address is saved with the other settings while the server is stopped, as in the plugin:
 
 1. Turn on **Tailscale**, run the command and keep its window open. With **Public Network** on, the panel first asks to turn it off; the switch then saves Tailscale on and this computer only together.
 2. Paste the `https://` address it printed in **HTTPS address**, and save.
@@ -119,6 +119,7 @@ On the same Wi-Fi, Tailscale normally connects directly. On mobile data, or on o
 - iPhone and Android run only one VPN at a time, so turn off other VPN apps. See [Tailscale and other VPNs](https://tailscale.com/docs/reference/faq/other-vpns).
 - On iPhone, leave Tailscale's [VPN On Demand](https://tailscale.com/docs/features/client/ios-vpn-on-demand) on its default. A custom "Wi-Fi only" rule turns it off on mobile data.
 - If pages load but videos stall on one network only, try another network.
+- If the command prints "Tailscale is stopped.", turn Tailscale on in the Tailscale app (or run `tailscale up`), then run the command again. On macOS the Tailscale app must be running for the command to work.
 - The Terminal window running `tailscale serve` is still open. Click the Endpoint in **Server Status** to open the address in this computer's browser; it goes through Tailscale like any device.
 - If `tailscale serve` says the port is already in use, let `P` be the HTTPS port of your address (443 when the address has no port, 8443 for `https://…ts.net:8443`). Run `tailscale serve status --json`. If port `P` has only one mount, at `/`, to `http://127.0.0.1:<port>`, where `<port>` is the server's port, it is a forwarding left on from an earlier setup. Remove it, in the same account, with:
 

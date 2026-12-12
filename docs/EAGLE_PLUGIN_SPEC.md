@@ -65,7 +65,7 @@ Defaults and how to change them:
 | Time allowed to receive one upload | 60 minutes | Not in the panel; `uploadTimeoutMinutes` in `settings.json` while the server is stopped |
 | Advanced Sort (experimental) | disabled | **Full scan** under **Settings → Libraries → Advanced Sort** (see [Advanced Sort](#advanced-sort-experimental)) |
 
-All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, or Public Network restarts the running server. The HTTPS address with **Save address** also stays available while it runs.
+All values are saved to `~/.eagle-media-preview-server/settings.json`. Fields under **Settings** are locked while the server runs and take effect at the next start. The toggles in Server Status and the **Tailscale** toggle in Settings → Tailscale stay available while it runs, and a change to Password, Tailscale, or Public Network restarts the running server. The HTTPS address is a field like the others, saved with **Save settings**.
 
 ### Device addresses behind Tailscale
 
