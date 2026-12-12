@@ -61,9 +61,11 @@ export const dialogs = {
   d15Address: (oldOrigin: string) => dialog("D15", "question", "Turn off Tailscale forwarding at the old address?",
     `${oldOrigin} still forwards to this server.`, [["Keep", "keep"], ["Turn off forwarding", "turn_off"]]),
   // Set up Tailscale on a server held for built-in HTTPS that already has a Tailscale address.
-  useSavedAddress: (origin: string) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
-    `Built-in HTTPS turns off and the server starts at ${origin}. To use another address, change it in Settings, Tailscale, then save.`,
-    [["Cancel", "cancel"], ["Change address", "change"], ["Use this address", "use"]]),
+  // Change address only opens the tab where the address can be edited; the new address is saved
+  // there, then chosen here again.
+  useSavedAddress: (origin: string, changeIn: string | null) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
+    `Built-in HTTPS turns off and the server starts at ${origin}.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
+    [["Cancel", "cancel"], ...(changeIn ? [["Change address", "change"] as [string, "change"]] : []), ["Use this address", "use"]]),
 };
 
 /** A write found Tailscale's settings changed since the read its click was made on. */
@@ -342,7 +344,7 @@ export function allTexts(): string[] {
   const add = (spec: DialogSpec) => texts.push(spec.message, spec.detail, ...spec.buttons);
   add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3(443)); add(dialogs.d4()); add(dialogs.d6());
   add(dialogs.d7("https://a.ts.net")); add(dialogs.d8("https://a.ts.net", 3000, 41532, true)); add(dialogs.d11(41532, true));
-  add(dialogs.d12("https://a.ts.net")); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net")); add(dialogs.useSavedAddress("https://a.ts.net"));
+  add(dialogs.d12("https://a.ts.net")); add(dialogs.d14()); add(dialogs.d15Port("https://a.ts.net", 41532, 41600)); add(dialogs.d15Address("https://a.ts.net")); add(dialogs.useSavedAddress("https://a.ts.net", "Settings, Tailscale"));
   const help = copyPathHelp("tailscale serve", { firstRun: true });
   const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
   const later = copyPathHelp("tailscale serve");

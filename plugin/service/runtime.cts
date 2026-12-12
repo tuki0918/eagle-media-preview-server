@@ -14,7 +14,7 @@ const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs")
 const { resolveAuthUsers } = require("./auth.cjs");
 const { externalUrlIsSet, isTailscaleHost, normalizeExternalUrl } = require("./externalUrl.cjs");
 const { SettingsBusyError, epochPathFor, newEpoch, resolveSettingsPath, withSettingsLock, writeFileAtomic } = require("./settingsLock.cjs");
-const { LEGACY_HTTPS_FIELDS, isLegacyHttpsNotice, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsValue } = require("./legacyHttps.cjs");
+const { LEGACY_HTTPS_FIELDS, isLegacyHttpsNotice, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus, legacyHttpsValue, legacyResolutionBlocked } = require("./legacyHttps.cjs");
 
 import type { StartBlock } from "./startPlan.cjs";
 import type { LegacyHttpsNotice, LegacyHttpsResolution, LegacyHttpsValue } from "./legacyHttps.cjs";
@@ -58,6 +58,8 @@ export interface PluginSettings {
   httpsEnabled: boolean;
   /** Read from the stored httpsEnabled, never written: "invalid" for a value like "false". */
   legacyHttps: LegacyHttpsValue;
+  /** The stored httpsEnabled as JSON ("" when absent), never written: a revision covers the raw marker. */
+  legacyHttpsStored: string;
   /** The built-in HTTPS notice the admin closed, or "". Closing never resolves the hold. */
   legacyHttpsNoticeDismissed: LegacyHttpsNotice | "";
   lastServerStatus: ServerStatus;
@@ -208,6 +210,7 @@ const DEFAULT_SETTINGS: PluginSettings = {
   basicAuthUser: "eagle",
   httpsEnabled: false,
   legacyHttps: "off",
+  legacyHttpsStored: "",
   legacyHttpsNoticeDismissed: "",
   passwordHash: "",
   lastServerStatus: "stopped",
@@ -445,8 +448,13 @@ async function prepareSettings(current: PluginSettings, change: SettingsInput, {
   const next = withSessionSecret(normalizeSettings({ ...current, ...input }));
   // The stored value stays what it was unless this save changes it (a "false" string stays invalid).
   // A resolution always replaces it, also a stored null, 0 or "" that already reads as off.
-  if (resolveLegacyHttps) next.legacyHttps = "off";
-  else if (next.httpsEnabled === current.httpsEnabled) next.legacyHttps = current.legacyHttps;
+  if (resolveLegacyHttps) {
+    next.legacyHttps = "off";
+    next.legacyHttpsStored = "false";
+  } else {
+    if (next.httpsEnabled === current.httpsEnabled) next.legacyHttps = current.legacyHttps;
+    next.legacyHttpsStored = current.legacyHttpsStored;
+  }
   const userPasswords = normalizeUserPasswords(input.userPasswords);
 
   if (userPasswords.size) {
@@ -535,6 +543,7 @@ function normalizeSettings(input: SettingsInput = {}): PluginSettings {
     // The certificate and key paths aren't read at all: a save writes them back as the file has them.
     httpsEnabled: Boolean(input.httpsEnabled ?? DEFAULT_SETTINGS.httpsEnabled),
     legacyHttps: legacyHttpsValue(input.httpsEnabled),
+    legacyHttpsStored: input.httpsEnabled === undefined ? "" : JSON.stringify(input.httpsEnabled),
     legacyHttpsNoticeDismissed: isLegacyHttpsNotice(input.legacyHttpsNoticeDismissed) ? input.legacyHttpsNoticeDismissed as LegacyHttpsNotice : "",
     port,
     sessionDurationDays,
@@ -1311,6 +1320,10 @@ function createServerManager({
       const settings = await settingsStore.save((before) => {
         const refusal = legacyHttpsResolutionRefusal(before.legacyHttps);
         if (refusal) throw new SettingsConflictError(refusal);
+        // The settings it would write must pass the start check first: otherwise nothing is written,
+        // the epoch stays, and the hold stays with its banner.
+        const block = startBlockFor({ ...before, ...change, legacyHttps: "off" });
+        if (block) throw new SettingsValidationError(legacyResolutionBlocked(block));
         current = before;
         return change;
       }, { revision, resolveLegacyHttps: true });

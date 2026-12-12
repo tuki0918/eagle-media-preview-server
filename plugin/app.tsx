@@ -107,7 +107,6 @@ const SETTINGS_RELOAD_FAILED_MESSAGE = "Settings were changed in another window,
 // The display probe on the forwarding's port while the panel is open.
 const TAILSCALE_PROBE_REFRESH_MS = 10000;
 const FORWARDING_ON_CODES = new Set(["on", "on_stopped", "on_listener"]);
-const SAVE_OTHER_CHANGES_FIRST_MESSAGE = "Save your other changes first, then enter the address again.";
 // Tailscale turned off while it couldn't be read: the forwarding shows once it can be read.
 const OFF_UNREAD_MESSAGE = "The plugin couldn't read Tailscale, so the forwarding may still be on.";
 // The switch's write failed, and its address couldn't be taken back: the settings as reloaded.
@@ -163,9 +162,6 @@ function App() {
   const [copySetup, setCopySetup] = useState(false);
   // The built-in HTTPS banner brought back by a refused start's Show options, after it was closed.
   const [legacyOptionsShown, setLegacyOptionsShown] = useState(false);
-  // Change address in the banner's flow: while held, the next saved address is the resolution, also
-  // when one was saved before.
-  const legacyAddressChangeRef = useRef(false);
   const [reloadFailed, setReloadFailed] = useState(false);
   const [panelError, setPanelError] = useState<{ title: string; message: string } | null>(null);
   const [message, setMessageState] = useState("");
@@ -376,9 +372,7 @@ function App() {
   const sortIndexRefreshMs = status.sortIndex?.status === "failed" ? SORT_INDEX_FAILED_REFRESH_MS : SORT_INDEX_REFRESH_MS;
   // The banner's flow ends with the hold.
   useEffect(() => {
-    if (legacyHeld) return;
-    legacyAddressChangeRef.current = false;
-    setLegacyOptionsShown(false);
+    if (!legacyHeld) setLegacyOptionsShown(false);
   }, [legacyHeld]);
 
   useEffect(() => {
@@ -927,6 +921,12 @@ function App() {
     if (panelBusy()) return;
     clearCheckNote();
     if (checked) {
+      // A held server can't start: the hold comes first, so the manager says why and the panel
+      // offers Show options. Drafts and their prerequisites wait for a resolution.
+      if (legacyHeld) {
+        await startServer();
+        return;
+      }
       const saved = await saveWithChecks({ starting: true });
       if (!saved) return;
       await startServer();
@@ -1120,8 +1120,8 @@ function App() {
     // What the click confirmed: the write after the save may go only to the
     // same account, device, name and P, to this port, from the same Serve state.
     const target: SwitchTarget = { profileId: before.identity.profileId, nodeId: before.identity.nodeId, host: before.identity.dnsName, servePort: line.servePort, viewerPort, state: create ? line.code as SwitchTarget["state"] : null };
-    // While held for built-in HTTPS, the save is its resolution, which also starts the server.
-    const legacy = !previous && (Boolean(formBaseRef.current?.httpsEnabled) || Boolean(status.legacyHttps?.held));
+    // While held for built-in HTTPS the save keeps the hold, so the server isn't started.
+    const legacy = Boolean(formBaseRef.current?.httpsEnabled) || legacyHeld;
     const wasRunning = serverState === "running";
     switchingRef.current = true;
     setSwitching(true);
@@ -1267,8 +1267,7 @@ function App() {
       const read = verifiedPath ? await freshTailscaleRead() : null;
       const fresh = read?.origin ?? null;
       if (verifiedPath && !fresh) return;
-      // With built-in HTTPS on, the save is its resolution, after the same dialogs and
-      // before the same write.
+      // With built-in HTTPS on, the save keeps the hold; only the banner's confirmation resolves it.
       if (fresh) {
         await turnOnWithForwarding(read!.origin, read!.view);
         return;
@@ -1293,7 +1292,7 @@ function App() {
       const patch = { externalUrl: address, host: "127.0.0.1" };
       updateSettings(patch);
       if (!await saveWithChecks({ patch, confirmed: true })) return;
-      if (serverState !== "running") await startServer();
+      if (serverState !== "running" && !legacyHeld) await startServer();
       return;
     }
     if (copySetup && !tailscaleOn) {
@@ -1385,13 +1384,6 @@ function App() {
     } else if (newUrl && !oldUrl && hostIfNeeded) {
       nextPatch.host = hostIfNeeded;
     }
-    // While built-in HTTPS is on, a first address, or any address after the banner's Change address,
-    // is its explicit resolution.
-    const resolving = Boolean(newUrl) && (!oldUrl || legacyAddressChangeRef.current) && (Boolean(base.httpsEnabled) || Boolean(status.legacyHttps?.held));
-    if (resolving && (!sameSettingsExcept(draft, base, ["externalUrl", "host"]) || Object.values(userPasswordsRef.current).some((value) => value.trim()))) {
-      setMessage(SAVE_OTHER_CHANGES_FIRST_MESSAGE, true);
-      return false;
-    }
     const view = tailscaleViewRef.current;
     const mapped = forwardingRef.current && view?.available && FORWARDING_ON_CODES.has(view.forwarding.code) ? view : null;
     let leaving: { d3: boolean; servePort: number; unread: boolean } | null = null;
@@ -1426,8 +1418,6 @@ function App() {
       }
       return true;
     }
-    // The resolution writes the address itself; a port change never comes with it (refused above).
-    if (resolving) return resolveLegacyWithAddress(newUrl);
     const saved = await saveSettings({ forceSave: !starting, patch: nextPatch, successMessage: starting ? "" : successMessage, own });
     if (!saved) return false;
     if (leaving) await afterLeavingTailscale(leaving);
@@ -1464,41 +1454,37 @@ function App() {
     }
   }
 
-  // The banner's Set up Tailscale opens the Tailscale tab. The resolution comes only when the user
-  // saves or accepts an address there (saveWithChecks), or uses the saved one.
+  // The banner's Set up Tailscale. The hold is resolved only by its own confirmation for the saved
+  // address, with the revision shown when it was chosen; Save, Start and the switch keep the hold.
+  // Without a saved address it opens the Tailscale tab to save one first.
   async function setUpTailscaleFromBanner() {
+    if (panelBusy()) return;
     if (usersMissing()) {
       if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
       return;
     }
-    // A saved address: use it as it is, or change it, and the next saved address resolves the hold.
     const saved = String(formBaseRef.current?.externalUrl || "").trim();
+    const revision = status.settingsRevision;
     if (saved && legacyHeld) {
-      const choice = await ask(dialogs.useSavedAddress(saved));
-      if (choice === "use") {
-        await resolveLegacyWithAddress(saved);
-        return;
-      }
-      if (choice !== "change") return;
-      legacyAddressChangeRef.current = true;
+      // Change address only where the tab has an address field.
+      const choice = await ask(dialogs.useSavedAddress(saved, showAddress ? "Settings, Tailscale" : null));
+      if (choice === "change") openSettingsTab("tailscale");
+      if (choice !== "use") return;
+      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: saved, revision }), { action: "restarting", savingSettings: true });
+      // Refused (the settings changed, or the address can't start): nothing was written; the tab
+      // is where the address is changed.
+      if (!resolved) openSettingsTab("tailscale");
+      void refreshTailscale();
+      return;
     }
     if (!switchAvailable) setCopySetup(true);
     openSettingsTab("tailscale");
   }
 
-  // The resolution with a Tailscale address, for the settings this panel shows (their revision).
-  async function resolveLegacyWithAddress(address: string) {
-    const revision = status.settingsRevision;
-    const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { action: "restarting", savingSettings: true });
-    setCopySetup(false);
-    void refreshTailscale();
-    return resolved;
-  }
-
   async function useWithoutEncryption() {
     if (panelBusy()) return;
-    if (await ask(dialogs.d6()) !== "http") return;
     const revision = status.settingsRevision;
+    if (await ask(dialogs.d6()) !== "http") return;
     await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "http", revision }), { action: "restarting", savingSettings: true });
   }
 
@@ -1912,12 +1898,6 @@ createRoot(root).render(
 function withoutBlockList(settings: PluginSettings) {
   const { blockedAddresses: _blockedAddresses, ...rest } = settings;
   return JSON.stringify(rest);
-}
-
-/** The two settings are the same apart from `keys` (key order ignored). */
-function sameSettingsExcept(a: PluginSettings, b: PluginSettings, keys: string[]) {
-  const pick = (value: PluginSettings) => (Object.keys(value) as Array<keyof PluginSettings>).filter((key) => !keys.includes(key) && key !== "blockedAddresses" && value[key] !== undefined).sort().map((key) => [key, value[key]]);
-  return JSON.stringify(pick(a)) === JSON.stringify(pick(b));
 }
 
 function createNameReader(): (() => Promise<unknown>) | null {

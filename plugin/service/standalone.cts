@@ -6,21 +6,21 @@ import { changedSettingFields, createSettingsStore, SettingsValidationError } fr
 // (docs/design/standalone-server.md). `node bin/eagle-media-server.cjs` runs the servers listed in
 // standalone.json (or given with --library), on top of the plugin's settings.json.
 const { stat } = require("fs").promises;
-const { join, sep } = require("path");
+const { join, resolve, sep } = require("path");
 import type { LegacyHttpsLaunch, LegacyHttpsValue } from "./legacyHttps.cjs";
 const { homedir } = require("os");
 const { normalizeBlockedAddress } = require("./addressBlockList.cjs");
 const { FORWARDED_FOR_IGNORED, createAccessLog } = require("./accessLog.cjs");
 const { createFsBackend } = require("./fsBackend.cjs");
 const { libraryIdFor, libraryPathKey } = require("./libraryAccess.cjs");
-const { buildAccessUrl, getLanAddresses } = require("./runtime.cjs");
+const { buildAccessUrl, defaultSettingsPath, getLanAddresses } = require("./runtime.cjs");
 const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolveStandaloneConfig } = require("./standaloneConfig.cjs");
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
 const { externalUrlIsSet } = require("./externalUrl.cjs");
 const { commandsFor } = require("./tailscaleForwarding.cjs");
-const { LEGACY_HTTPS_EXIT_CODE, legacyHttpsHoldLines, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus } = require("./legacyHttps.cjs");
+const { LEGACY_HTTPS_EXIT_CODE, legacyHttpsHoldLines, legacyResolutionBlocked, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
 interface ServeOptions {
@@ -200,14 +200,6 @@ function tailscaleCommandLines(index: number, command: string | null): string[] 
   ];
 }
 
-/** A built-in HTTPS resolution refused by the start check: the old settings stay as they are. */
-function legacyResolutionBlocked(block: { code: string; fix: string }) {
-  const reason = block.code === "remote_requires_password"
-    ? "Add a user with a password in Settings → Access, and turn on Password protection."
-    : block.fix;
-  return `Nothing was changed. ${reason}`;
-}
-
 function tildePath(path: string) {
   const home = homedir();
   return path === home || path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
@@ -299,11 +291,11 @@ async function runStandalone(argv: string[], {
 
   // Where a held server's address is set, for its CLI lines.
   function holdLaunch(): LegacyHttpsLaunch {
-    const settingsPath = tildePath(config.settingsPath);
+    const common = { settingsPath: tildePath(config.settingsPath), customSettings: resolve(config.settingsPath) !== resolve(defaultSettingsPath()) };
     const configPath = tildePath(config.configPath);
-    if (config.source === "command line") return { kind: "library", settingsPath };
-    if (config.source === config.configPath) return { kind: "entry", configPath, settingsPath };
-    return { kind: "shared", configPath, settingsPath };
+    if (config.source === "command line") return { kind: "library", ...common };
+    if (config.source === config.configPath) return { kind: "entry", configPath, ...common };
+    return { kind: "shared", configPath, ...common };
   }
 
   function heldByLegacyHttps(index: number) {
@@ -705,10 +697,6 @@ async function runStandalone(argv: string[], {
           throw new SettingsValidationError(error instanceof Error ? error.message : String(error));
         }
       }
-      // The form's other changes go with the resolution in one write, so a second request can't fail
-      // after the first was saved.
-      const withForm = !dismiss && payload.settings !== undefined;
-      if (withForm && running.size) throw new PanelRequestError("Stop the viewer server before saving settings", 409);
       const { before, settings, result } = await settingsStore.update((current) => {
         if (!dismiss) {
           if (typeof payload.revision !== "string" || payload.revision !== panelSettingsRevision(current.settings)) {
@@ -716,8 +704,7 @@ async function runStandalone(argv: string[], {
           }
           const refusal = legacyHttpsResolutionRefusal(current.settings.legacyHttps);
           if (refusal) throw new PanelRequestError(refusal, 409);
-          const form = withForm ? settingsPatch(payload.settings, current.settings) : {};
-          return { ...form, ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
+          return { ...change, sessionSecret: current.settings.sessionSecret || config.common.sessionSecret };
         }
         const notice = legacyHttpsNotice(current.settings.legacyHttps);
         return { legacyHttpsNoticeDismissed: notice || current.settings.legacyHttpsNoticeDismissed };

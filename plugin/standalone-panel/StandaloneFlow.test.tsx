@@ -151,127 +151,100 @@ test("first run in the standalone panel: run the command, paste and save while s
   assert.match(p.text(), /Settings are locked while the server is running\. Stop the server to edit them\./);
 });
 
-test("the built-in HTTPS resolution with a user and Password protection: one request, HTTPS off, the address saved and the server started", async () => {
-  const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
-  await p.type(p.address(), TAILSCALE);
-  await p.save();
-  await p.waitFor(() => /Built-in HTTPS is off; the server uses the Tailscale address\./.test(p.text()), "success");
-  assert.deepEqual(p.requests, ["/api/settings/legacy-https"]);
-  const file = await p.stored();
-  assert.deepEqual([file.httpsEnabled, file.externalUrl], [false, TAILSCALE]);
-  assert.equal((await p.status()).servers[0].state, "running");
-});
-
-test("the built-in HTTPS resolution without a password user is refused before anything changes; HTTPS and the old settings stay", async () => {
-  for (const settings of [{}, { authEnabled: false, authUsers: USERS }]) {
-    const p = await standalone({ ...settings, ...await builtInHttps() });
-    const before = await readFile(p.settingsPath, "utf8");
-    await p.type(p.address(), TAILSCALE);
-    await p.save();
-    await p.waitFor(() => /Nothing was changed\. Add a user with a password in Settings → Access, and turn on Password protection\./.test(p.text()), "the refusal");
-    assert.doesNotMatch(p.text(), /Settings saved/);
-    assert.equal(await readFile(p.settingsPath, "utf8"), before, "the file is untouched");
-    assert.notEqual((await p.status()).servers[0].state, "running");
-    // The address stays in the field to try again.
-    assert.equal(p.address().value, TAILSCALE);
-    await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
-    vi.resetModules();
-  }
-});
-
-test("other changes go with the resolution in one request", async () => {
-  const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
-  await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!, "studio-mac.local");
-  await p.type(p.address(), TAILSCALE);
-  await p.save();
-  await p.waitFor(() => /Built-in HTTPS is off; the server uses the Tailscale address\./.test(p.text()), "success");
-  assert.deepEqual(p.requests, ["/api/settings/legacy-https"]);
-  const file = await p.stored();
-  assert.deepEqual([file.customDomain, file.httpsEnabled, file.externalUrl], ["studio-mac.local", false, TAILSCALE]);
-});
-
-test("a stale request (the file changed after the form loaded) saves nothing and keeps every draft", async () => {
-  const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });
-  // Another writer: a different session length on disk.
-  await writeFile(p.settingsPath, JSON.stringify({ ...await p.stored(), sessionDurationDays: 3 }, null, 2));
-  const before = await readFile(p.settingsPath, "utf8");
-  const domain = p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!;
-  await p.type(domain, "studio-mac.local");
-  await p.type(p.address(), TAILSCALE);
-  await p.save();
-  await p.waitFor(() => /Settings changed on disk\. Reload settings and try again\./.test(p.text()), "the conflict");
-  assert.deepEqual(p.requests, ["/api/settings/legacy-https"]);
-  assert.equal(await readFile(p.settingsPath, "utf8"), before, "nothing saved");
-  assert.deepEqual([domain.value, p.address().value], ["studio-mac.local", TAILSCALE]);
-  assert.doesNotMatch(p.text(), /Settings saved/);
-});
-
-test("the server doesn't start after the resolution (port taken): the error is shown, not success", async () => {
-  const blocker = createServer();
-  await new Promise<void>((done) => blocker.listen(0, "127.0.0.1", done));
-  cleanups.push(() => new Promise((done) => blocker.close(done)));
-  const p = await standalone({ port: (blocker.address() as { port: number }).port, authEnabled: true, authUsers: USERS, ...await builtInHttps() });
-  await p.type(p.address(), TAILSCALE);
-  await p.save();
-  await p.waitFor(() => /Built-in HTTPS is off and the address is saved, but the server didn't start\./.test(p.text()), "the start failure");
-  assert.doesNotMatch(p.text(), /Settings saved/);
-});
-
-// The combined resolution save with the last library removed in the same draft.
-test("no library left: without a password user it is refused; with one, the address is saved for later and the text says no viewer runs", async () => {
-  for (const [settings, refused] of [[{}, true], [{ authEnabled: true, authUsers: USERS }, false]] as const) {
-    const p = await standalone({ ...settings, ...await builtInHttps() });
-    const before = await readFile(p.settingsPath, "utf8");
-    await act(async () => { p.container.querySelector<HTMLInputElement>('input[aria-label="Share Photos"]')!.click(); });
-    await p.type(p.address(), TAILSCALE);
-    await p.save();
-    if (refused) {
-      await p.waitFor(() => /Nothing was changed\. Add a user with a password in Settings → Access, and turn on Password protection\./.test(p.text()), "the refusal");
-      assert.equal(await readFile(p.settingsPath, "utf8"), before, "the file is untouched");
-    } else {
-      await p.waitFor(() => /Built-in HTTPS is off and the Tailscale address is saved for later\. No viewer is running: add a library, then start the server\./.test(p.text()), "saved for later");
-      assert.doesNotMatch(p.text(), /the server uses the Tailscale address/);
-      const file = await p.stored();
-      assert.deepEqual([file.httpsEnabled, file.externalUrl, file.sharedLibraries], [false, TAILSCALE, []]);
-      assert.equal((await p.status()).servers[0].state, "stopped");
-    }
-    await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
-    vi.resetModules();
-  }
-}, 30000);
-
 const click = async (container: HTMLElement, label: string) => {
   const button = Array.from(container.querySelectorAll("button")).find((element) => element.textContent === label);
   assert.ok(button, `no "${label}" button: ${container.textContent}`);
   await act(async () => { button.click(); });
 };
 
-test("held with a Tailscale address already saved: after Set up Tailscale, saving that address or a replacement is the resolution; an ordinary save keeps the hold", async () => {
-  const replacement = "https://studio-mac.tail9999.ts.net";
-  const cases = [["the saved address", TAILSCALE, true], ["a replacement", replacement, true], ["an ordinary save", replacement, false]] as const;
-  for (const [label, address, setUp] of cases) {
-    const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, ...await builtInHttps() });
-    if (setUp) {
+const toggle = async (container: HTMLElement, label: string) => {
+  const input = container.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`);
+  assert.ok(input, `no "${label}" switch`);
+  await act(async () => { input.click(); });
+};
+
+test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved address; one request with the revision shown, HTTPS off and the server started. Without a saved address it is saved first", async () => {
+  let sent: unknown = null;
+  const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() }, async (path, init) => {
+    if (path === "/api/settings/legacy-https") sent = JSON.parse(String(init?.body));
+  });
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirm);
+  // No address yet: General, to save one first; nothing is sent.
+  await click(p.container, "Set up Tailscale");
+  assert.match(p.text(), /Enter the HTTPS address in General and save it, then choose Set up Tailscale again\./);
+  assert.equal(confirm.mock.calls.length, 0);
+  await p.type(p.address(), TAILSCALE);
+  await p.save();
+  await p.waitFor(() => /Settings saved\./.test(p.text()), "the ordinary save");
+  assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [true, TAILSCALE], "an ordinary save keeps the hold");
+  const revision = (await (await realFetch(`${p.url.origin}/api/settings`, { headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } })).json()).revision;
+  await click(p.container, "Set up Tailscale");
+  assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /Use the saved Tailscale address\?/);
+  await p.waitFor(() => sent !== null, "the resolution");
+  assert.deepEqual(sent, { action: "tailscale", externalUrl: TAILSCALE, revision });
+  assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [false, TAILSCALE]);
+  assert.equal((await p.status()).servers[0].state, "running");
+});
+
+test("one resolve action: ordinary actions after an unfinished or closed setup keep the marker; a raw marker edit since the form loaded, or an address that can't start, is refused and writes nothing", async () => {
+  type Panel = Awaited<ReturnType<typeof standalone>>;
+  const rows: Array<[string, Record<string, unknown>, (p: Panel, confirm: ReturnType<typeof vi.fn>) => Promise<string | null>]> = [
+    ["Set up Tailscale cancelled, Close, Auto start, then Hostname and Save settings", { externalUrl: TAILSCALE }, async (p, confirm) => {
+      confirm.mockReturnValue(false);
       await click(p.container, "Set up Tailscale");
-      assert.match(p.text(), /Enter the HTTPS address, or check the one shown, then click Save settings/, label);
-    }
-    if (address !== TAILSCALE) await p.type(p.address(), address);
-    await p.save();
-    const file = () => p.stored();
-    if (setUp) {
-      await p.waitFor(() => /Built-in HTTPS is off; the server uses the Tailscale address\./.test(p.text()), `${label}: success`);
-      assert.deepEqual(p.requests, ["/api/settings/legacy-https"], label);
-      assert.deepEqual([(await file()).httpsEnabled, (await file()).externalUrl], [false, address], label);
-      assert.equal((await p.status()).servers[0].state, "running", label);
+      await click(p.container, "Close");
+      await p.waitFor(() => p.requests.length === 1, "the dismissal");
+      await toggle(p.container, "Auto start");
+      await p.waitFor(() => p.requests.length === 2, "the switch");
+      await p.type(p.container.querySelector<HTMLInputElement>('input[aria-label="Hostname"]')!, "studio-mac.local");
+      await p.save();
+      await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+      assert.deepEqual(p.requests, ["/api/settings/legacy-https", "/api/settings/switch", "/api/settings"]);
+      return null;
+    }],
+    ["no saved address: Set up Tailscale, then Save settings with the address", {}, async (p) => {
+      await click(p.container, "Set up Tailscale");
+      await p.type(p.address(), TAILSCALE);
+      await p.save();
+      await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+      assert.deepEqual(p.requests, ["/api/settings"]);
+      return null;
+    }],
+    ["a raw marker edit after the form loaded (true to \"false\", both held)", { externalUrl: TAILSCALE }, async (p) => {
+      await writeFile(p.settingsPath, JSON.stringify({ ...await p.stored(), httpsEnabled: "false" }, null, 2));
+      await click(p.container, "Set up Tailscale");
+      return "Settings changed on disk";
+    }],
+    ["an address with a path", { externalUrl: `${TAILSCALE}/path` }, async (p) => {
+      await click(p.container, "Set up Tailscale");
+      return "Nothing was changed. Correct the Tailscale address";
+    }],
+    ["no password user", { authEnabled: false, externalUrl: TAILSCALE }, async (p) => {
+      await click(p.container, "Set up Tailscale");
+      return "Nothing was changed. Add a user with a password";
+    }],
+  ];
+  for (const [label, settings, run] of rows) {
+    const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps(), ...settings });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const before = await readFile(p.settingsPath, "utf8");
+    const error = await run(p, confirm);
+    if (error) {
+      await p.waitFor(() => p.text().includes(error), `${label}: the refusal`);
+      assert.equal(p.container.querySelector("#generalSettingsTab")?.getAttribute("aria-selected"), "true", `${label}: General, where the address is changed`);
+      // The edit stays as it was made; otherwise the file is as before.
+      if (label.startsWith("a raw marker edit")) assert.equal((await p.stored()).httpsEnabled, "false", label);
+      else assert.equal(await readFile(p.settingsPath, "utf8"), before, `${label}: nothing written`);
     } else {
-      await p.waitFor(() => /Settings saved\. They apply when the viewer starts\./.test(p.text()), `${label}: saved`);
-      assert.deepEqual(p.requests, ["/api/settings"], label);
-      assert.deepEqual([(await file()).httpsEnabled, (await file()).externalUrl], [true, address], label);
+      assert.equal((await p.stored()).httpsEnabled, true, `${label}: the marker stays`);
     }
+    assert.notEqual((await p.status()).servers[0].state, "running", label);
     await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
     vi.resetModules();
   }
-}, 30000);
+}, 60000);
 
 test("after Close, a start refused by the hold offers Show options, which brings the banner back; Use without encryption still asks first", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() });

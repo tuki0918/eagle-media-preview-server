@@ -26,8 +26,9 @@ const revisionKey = randomBytes(32);
 
 export function panelSettingsRevision(settings: PluginSettings) {
   // Compare the editable settings, including any password updates, without exposing the hashes.
-  // httpsEnabled is read-only, but a built-in HTTPS resolution changes it.
-  const values = [...editableFields.map((field) => settings[field]), settings.httpsEnabled, settings.authUsers];
+  // The stored httpsEnabled, as written in the file, is read-only, but a built-in HTTPS resolution
+  // changes it, and its revision must cover the marker exactly (true and "false" both read as on).
+  const values = [...editableFields.map((field) => settings[field]), settings.legacyHttpsStored, settings.authUsers];
   return createHmac("sha256", revisionKey).update(JSON.stringify(values)).digest("base64url");
 }
 

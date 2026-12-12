@@ -440,14 +440,14 @@ test("a removal the read after it can't confirm keeps Tailscale on with one line
   }
 }, 30000);
 
-test("after a failed write the rollback goes onto the revision the click's save made, for the switch, the built-in HTTPS resolution and Use this address; a save elsewhere meanwhile stays, and the line says the address stays", async () => {
+test("after a failed write the rollback goes onto the revision the click's save made, for the switch (also while held for built-in HTTPS) and Use this address; a save elsewhere meanwhile stays, and the line says the address stays", async () => {
   const proxy = "https://proxy.example.com";
   const turnOn = offer("turn_on");
   const off = view("off", { targetPort: null, offers: [turnOn] });
   const proxyView = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 443, origin: proxy } };
   const flows: Array<[string, Json, Json, string, (p: Awaited<ReturnType<typeof panel>>) => void]> = [
     ["switch", stoppedLocal(), view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
-    ["B2", { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
+    ["held", { ...stoppedLocal({ httpsEnabled: true }), settingsRevision: "r1", legacyHttps: { value: "on", held: true, notice: "removed" } }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), "", (p) => p.toggle("Tailscale").click()],
     ["Use this address", stoppedTailscale({ externalUrl: proxy }), proxyView, proxy, (p) => p.button("Use this address")!.click()],
   ];
   for (const [name, status, initial, previous, click] of flows) {
@@ -485,7 +485,8 @@ test("after a failed write the rollback goes onto the revision the click's save 
           assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.", label);
           assert.equal(p.toggle("Tailscale").checked, Boolean(previous), label);
         }
-        if (name === "B2") assert.equal(settings.httpsEnabled, false, label);
+        // The switch never resolves the hold.
+        if (name === "held") assert.equal(p.names().includes("resolve"), false, label);
       } finally {
         p.close();
       }
@@ -493,7 +494,7 @@ test("after a failed write the rollback goes onto the revision the click's save 
   }
 }, 60000);
 
-test("the real settings manager: after a failed write the switch, the built-in HTTPS resolution and Use this address put the address back in the file; a save in another window meanwhile stays, with one line", async () => {
+test("the real settings manager: after a failed write the switch (also while held for built-in HTTPS) and Use this address put the address back in the file; a save in another window meanwhile stays, with one line", async () => {
   const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const proxy = "https://proxy.example.com";
@@ -502,7 +503,7 @@ test("the real settings manager: after a failed write the switch, the built-in H
   const proxyView = { ...view("off", { targetPort: null }), addressMatches: false, address: { host: "proxy.example.com", servePort: 443, origin: proxy } };
   const flows: Array<[string, Json, Json, string]> = [
     ["switch", {}, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), ""],
-    ["B2", { httpsEnabled: true, httpsCertPath: "/nowhere/c.pem", httpsKeyPath: "/nowhere/k.pem" }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), ""],
+    ["held", { httpsEnabled: true, httpsCertPath: "/nowhere/c.pem", httpsKeyPath: "/nowhere/k.pem" }, view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), ""],
     ["Use this address", { externalUrl: proxy }, proxyView, proxy],
   ];
   for (const [name, extra, initial, previous] of flows) {
@@ -551,7 +552,8 @@ test("the real settings manager: after a failed write the switch, the built-in H
           assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.", label);
           assert.equal(p.toggle("Tailscale").checked, Boolean(previous), label);
         }
-        if (name === "B2") assert.equal(saved.httpsEnabled, false, label);
+        // The switch never resolves the hold.
+        if (name === "held") assert.equal(saved.httpsEnabled, true, label);
       } finally {
         p.close();
         await real.stop().catch(() => {});
@@ -584,7 +586,7 @@ test("the real settings manager: after a failed write the switch, the built-in H
   }
 }, 90000);
 
-test("while the switch's transition waits for its write, the power switch and the other controls take no click; the resolution's rollback then reaches the real settings file, and Stop works afterwards", async () => {
+test("while the switch's transition waits for its write, the power switch and the other controls take no click; the rollback then reaches the real settings file, the hold stays, and a later Start is refused by the hold with Show options", async () => {
   const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const dir = await mkdtemp(path.join(tmpdir(), "emps-s6e-fix3-"));
@@ -605,28 +607,28 @@ test("while the switch's transition waits for its write, the power switch and th
     await waitFor(() => p.text().includes("Tailscale connected"), { timeoutMs: 5000 });
     p.toggle("Tailscale").click();
     await waitFor(() => forwarding.acts.length === 1, { timeoutMs: 5000 });
-    // The resolution started the viewer; the write is pending.
+    // The switch saved the address and keeps the hold; the write is pending.
     const powerInput = p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!;
-    await waitFor(() => powerInput.checked);
-    assert.equal(powerInput.disabled, true, "no Stop while the transition runs");
+    assert.equal(powerInput.disabled, true, "no Start while the transition runs");
     assert.equal(p.toggle("Public Network").disabled, true);
     assert.equal(p.toggle("Password protection").disabled, true);
     power(p);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(p.names().includes("stop"), false);
+    assert.equal(p.names().includes("start"), false);
     written.resolve({ kind: "failed", view: off });
     await waitFor(() => p.note() !== null, { timeoutMs: 5000 });
     assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.");
     const saved = JSON.parse(await readFile(filePath, "utf8"));
     assert.equal(saved.externalUrl ?? "", "", "the rollback reached the file");
-    assert.equal(saved.httpsEnabled, false);
+    assert.equal(saved.httpsEnabled, true, "the switch never resolves the hold");
     assert.equal(p.names().includes("refused"), false);
+    assert.equal(p.names().includes("resolve"), false);
     assert.equal(p.toggle("Tailscale").checked, false);
-    // Done: Stop takes a click again.
+    // Done: Start takes a click again, and the hold refuses it.
     await waitFor(() => !powerInput.disabled, { timeoutMs: 5000 });
     power(p);
-    await waitFor(() => p.names().includes("stop"), { timeoutMs: 5000 });
-    assert.equal(JSON.parse(await readFile(filePath, "utf8")).externalUrl ?? "", "");
+    await waitFor(() => p.names().includes("start"), { timeoutMs: 5000 });
+    assert.equal(JSON.parse(await readFile(filePath, "utf8")).httpsEnabled, true);
   } finally {
     p.close();
     await real.stop().catch(() => {});
@@ -1169,9 +1171,9 @@ test("the forwarding question Keep saves, reads Tailscale again and shows the ne
   }
 });
 
-test("the banner's Set up Tailscale opens Settings, Tailscale without resolving; turning Tailscale on asks the Turn on dialog, resolves with this Mac's address, then creates the forwarding", async () => {
+test("the banner's Set up Tailscale opens Settings, Tailscale without resolving; turning Tailscale on saves this Mac's address and creates the forwarding, still held; Set up Tailscale then asks to use it, with no Change address on the verified path", async () => {
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on")] }), { act: async () => ({ kind: "done", view: view("on", { offers: [offer("turn_off")] }) }) });
-  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Cancel", "Turn on"] });
+  const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Cancel", "Turn on", "Use this address"] });
   try {
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     p.button("Set up Tailscale")!.click();
@@ -1187,16 +1189,22 @@ test("the banner's Set up Tailscale opens Settings, Tailscale without resolving;
     assert.equal(p.toggle("Tailscale").checked, false);
     p.toggle("Tailscale").click();
     await waitFor(() => forwarding.acts.length === 1);
-    assert.deepEqual(JSON.parse(JSON.stringify(p.calls.find(([call]) => call === "resolve")![1])), { to: "tailscale", externalUrl: ORIGIN, revision: "r1" });
-    assert.deepEqual(p.names(), ["resolve", "act"], "the resolution is the save, then the one write; the resolution starts the server");
-    assert.equal(forwarding.acts[0].action, "turn_on");
     await waitFor(() => p.toggle("Tailscale").checked);
+    assert.deepEqual(p.names().filter((name) => name !== "check"), ["save", "act"], "the save and the one write; no resolution and no start");
+    assert.equal(forwarding.acts[0].action, "turn_on");
+    // The saved address is resolved only by the banner's own confirmation, with the revision shown.
+    const revision = p.state.status.settingsRevision;
+    p.button("Set up Tailscale")!.click();
+    await waitFor(() => p.names().includes("resolve"));
+    assert.equal(p.dialogs[2].message, "Use the saved Tailscale address?");
+    assert.deepEqual(p.dialogs[2].buttons, ["Cancel", "Use this address"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(p.calls.find(([call]) => call === "resolve")![1])), { to: "tailscale", externalUrl: ORIGIN, revision });
   } finally {
     p.close();
   }
 });
 
-test("the switch as the built-in HTTPS resolution whose write fails clears the address again with one line; the switch stays off", async () => {
+test("while held, the switch whose write fails clears the address again with one line; the switch stays off", async () => {
   const turnOn = offer("turn_on");
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false, offers: [turnOn] }), { act: async () => ({ kind: "failed", view: view("off", { targetPort: null, offers: [turnOn] }) }) });
   const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Turn on"] });
@@ -1204,7 +1212,7 @@ test("the switch as the built-in HTTPS resolution whose write fails clears the a
     await waitFor(() => p.text().includes("Tailscale connected, this Mac is studio-mac."));
     p.toggle("Tailscale").click();
     await waitFor(() => p.calls.some(([call, payload]) => call === "save" && (payload as Json).externalUrl === ""));
-    assert.deepEqual(p.names().filter((name) => name !== "check"), ["resolve", "act", "save"]);
+    assert.deepEqual(p.names().filter((name) => name !== "check"), ["save", "act", "save"]);
     await waitFor(() => Boolean(p.note()));
     assert.equal(p.note(), "Tailscale refused the change. Nothing was changed.");
     assert.equal(p.toggle("Tailscale").checked, false);
@@ -1213,76 +1221,100 @@ test("the switch as the built-in HTTPS resolution whose write fails clears the a
   }
 });
 
-test("held with a Tailscale address already saved: Set up Tailscale resolves with that address or a replacement through the revision-checked resolution; an ordinary save keeps the hold", async () => {
+test("one resolve action in the plugin: ordinary actions after an unfinished or closed setup keep the marker; a stale revision (also a raw marker edit) or an address that can't start is refused and writes nothing", async () => {
   const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const replacement = "https://studio-mac.tail9999.ts.net";
-  const open = async (answers: string[]) => {
+  type Opened = { p: Awaited<ReturnType<typeof panel>>; filePath: string; stored: () => Promise<Json>; edit: (change: Json) => Promise<void> };
+  const QUESTION = "Use the saved Tailscale address?";
+  // [label, settings, answers, run, expected]: expected is the marker afterwards and, for a refusal,
+  // the error the panel shows.
+  const rows: Array<[string, Json, string[], (o: Opened) => Promise<void>, { marker: unknown; error?: RegExp; externalUrl?: string }]> = [
+    ["Change address, then Start", {}, ["Change address"], async ({ p }) => {
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
+      power(p);
+      await waitFor(() => p.names().includes("start"), { timeoutMs: 5000 });
+    }, { marker: true }],
+    ["Change address, then Save settings with a replacement", {}, ["Change address"], async ({ p }) => {
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
+      setInput(p, '[aria-label="HTTPS address"]', replacement);
+      submitForm(p);
+      await waitFor(() => p.names().includes("save"), { timeoutMs: 5000 });
+    }, { marker: true, externalUrl: replacement }],
+    ["password protection off: Cancel, Close, then Start offers Show options without asking for a user", { authEnabled: false }, ["Cancel"], async ({ p }) => {
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.dialogs.length === 1);
+      p.button("Close")!.click();
+      await waitFor(() => !p.doc.querySelector('[data-testid="bannerB1"]'), { timeoutMs: 5000 });
+      await waitFor(() => !p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.disabled, { timeoutMs: 5000 });
+      power(p);
+      await waitFor(() => p.names().includes("start") && Boolean(p.button("Show options")), { timeoutMs: 5000 });
+      assert.equal(p.dialogs.length, 1, "only the add-a-user question of Set up Tailscale");
+    }, { marker: true }],
+    ["a port edit while the question is open", {}, ["Use this address"], async ({ p, edit }) => {
+      await answeringAfter(p, () => edit({ port: 41600 }));
+      await waitFor(() => p.names().includes("refused"), { timeoutMs: 5000 });
+    }, { marker: true, error: /Settings were changed in another window\./ }],
+    ["a raw marker edit while the question is open (true to \"false\", both held)", {}, ["Use this address"], async ({ p, edit }) => {
+      await answeringAfter(p, () => edit({ httpsEnabled: "false" }));
+      await waitFor(() => p.names().includes("refused"), { timeoutMs: 5000 });
+    }, { marker: "false", error: /Settings were changed in another window\./ }],
+    ["an address with a path", { externalUrl: `${ORIGIN}/path` }, ["Use this address"], async ({ p }) => {
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.names().includes("refused"), { timeoutMs: 5000 });
+      await waitFor(() => p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
+    }, { marker: true, error: /Nothing was changed\. Correct the Tailscale address/ }],
+    ["Use this address", {}, ["Use this address"], async ({ p }) => {
+      p.button("Set up Tailscale")!.click();
+      await waitFor(() => p.names().includes("resolve"), { timeoutMs: 5000 });
+    }, { marker: false }],
+  ];
+  // Answers the saved-address question only after `before` ran: a change on disk while it is open.
+  async function answeringAfter(p: Awaited<ReturnType<typeof panel>>, before: () => Promise<void>) {
+    const box = (p.win as unknown as { eagle: { dialog: { showMessageBox(options: Json): Promise<Json> } } }).eagle.dialog;
+    const answer = box.showMessageBox.bind(box);
+    box.showMessageBox = async (options: Json) => {
+      if (options.message === QUESTION) await before();
+      return answer(options);
+    };
+    p.button("Set up Tailscale")!.click();
+    await waitFor(() => p.dialogs.some((shown) => shown.message === QUESTION), { timeoutMs: 5000 });
+  }
+  for (const [label, extra, answers, run, expected] of rows) {
     const dir = await mkdtemp(path.join(tmpdir(), "emps-held-address-"));
     const filePath = path.join(dir, "settings.json");
-    await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "held-address-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], externalUrl: ORIGIN, httpsEnabled: true }, null, 2));
+    await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "held-address-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], externalUrl: ORIGIN, httpsEnabled: true, ...extra }, null, 2));
     const viewerServerFactory = (options: Json) => {
       let state = "stopped";
       return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
     };
     const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "unusable", reason: "app_store" }) });
-    // The copy path: the address is typed in Settings, Tailscale.
+    // The copy path: the tab has the address field.
     const p = await panel({ status: {}, forwarding: fakeForwarding({ available: false, reason: "app_store", commands: copyCommands(443, 41532) }), answers, real });
-    await waitFor(() => Boolean(p.button("Set up Tailscale")), { timeoutMs: 5000 });
     const stored = async () => JSON.parse(await readFile(filePath, "utf8"));
-    return { p, stored, close: async () => { p.close(); await real.stop().catch(() => {}); await rm(dir, { recursive: true, force: true }); } };
-  };
-  const resolution = (p: Json) => {
-    const { revision, ...rest } = JSON.parse(JSON.stringify(p.calls.find(([call]: [string]) => call === "resolve")![1]));
-    assert.equal(typeof revision, "string", "the resolution names the revision it was chosen for");
-    return rest;
-  };
-  // The saved address as it is: Use this address.
-  const use = await open(["Use this address"]);
-  try {
-    use.p.button("Set up Tailscale")!.click();
-    await waitFor(() => use.p.names().includes("resolve"), { timeoutMs: 5000 });
-    assert.equal(use.p.dialogs[0].message, "Use the saved Tailscale address?");
-    assert.deepEqual(resolution(use.p), { to: "tailscale", externalUrl: ORIGIN });
-    assert.equal(use.p.names().includes("save"), false, "no ordinary save");
-    const file = await use.stored();
-    assert.deepEqual([file.httpsEnabled, file.externalUrl], [false, ORIGIN]);
-    await waitFor(() => !use.p.button("Set up Tailscale"), { timeoutMs: 5000 });
-  } finally {
-    await use.close();
+    const edit = async (change: Json) => writeFile(filePath, JSON.stringify({ ...await stored(), ...change }, null, 2));
+    try {
+      await waitFor(() => Boolean(p.button("Set up Tailscale")), { timeoutMs: 5000 });
+      const before = await readFile(filePath, "utf8");
+      await run({ p, filePath, stored, edit });
+      const file = await stored();
+      assert.deepEqual(file.httpsEnabled, expected.marker, `${label}: the marker`);
+      if (expected.externalUrl) assert.equal(file.externalUrl, expected.externalUrl, label);
+      if (expected.marker !== false) assert.equal(p.names().filter((name) => name === "resolve").length, 0, `${label}: nothing resolved`);
+      if (expected.error) {
+        await waitFor(() => expected.error!.test(p.text()), { timeoutMs: 5000 }).catch(() => assert.fail(`${label}: ${p.text().slice(0, 300)}`));
+        // Only the edit made while the question was open is in the file.
+        if (label === "an address with a path") assert.equal(await readFile(filePath, "utf8"), before, `${label}: nothing written`);
+      }
+    } finally {
+      p.close();
+      await real.stop().catch(() => {});
+      await rm(dir, { recursive: true, force: true });
+    }
   }
-  // A replacement: Change address, type it, save.
-  const change = await open(["Change address"]);
-  try {
-    change.p.button("Set up Tailscale")!.click();
-    await waitFor(() => change.p.doc.querySelector("#tailscaleSettingsTab")?.getAttribute("aria-selected") === "true");
-    assert.equal(change.p.names().includes("resolve"), false, "nothing resolved before the save");
-    setInput(change.p, '[aria-label="HTTPS address"]', replacement);
-    submitForm(change.p);
-    await waitFor(() => change.p.names().includes("resolve"), { timeoutMs: 5000 });
-    assert.deepEqual(resolution(change.p), { to: "tailscale", externalUrl: replacement });
-    assert.equal(change.p.names().includes("save"), false, "no ordinary save");
-    const file = await change.stored();
-    assert.deepEqual([file.httpsEnabled, file.externalUrl], [false, replacement]);
-  } finally {
-    await change.close();
-  }
-  // Cancel, then an ordinary save of another address: the hold stays.
-  const ordinary = await open(["Cancel"]);
-  try {
-    ordinary.p.button("Set up Tailscale")!.click();
-    await waitFor(() => ordinary.p.dialogs.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    setInput(ordinary.p, '[aria-label="HTTPS address"]', replacement);
-    submitForm(ordinary.p);
-    await waitFor(() => ordinary.p.names().includes("save"), { timeoutMs: 5000 });
-    assert.equal(ordinary.p.names().includes("resolve"), false);
-    const file = await ordinary.stored();
-    assert.deepEqual([file.httpsEnabled, file.externalUrl], [true, replacement]);
-  } finally {
-    await ordinary.close();
-  }
-}, 60000);
+}, 90000);
 
 test("after Close, a start refused by the hold offers Show options, which brings the banner back; Use without encryption still asks first", async () => {
   const held = { ...stoppedLocal({ httpsEnabled: true }), settingsRevision: "r1", legacyHttps: { value: "on", held: true, notice: null }, startBlock: { code: "legacy_https_unresolved", fix: "" } };
@@ -1295,7 +1327,8 @@ test("after Close, a start refused by the hold offers Show options, which brings
     assert.equal(p.button("Show options"), undefined, "not offered while the banner shows");
     // Close hides it again and resolves nothing; Show options is offered again.
     p.button("Close")!.click();
-    await waitFor(() => !p.doc.querySelector('[data-testid="bannerB1"]') && Boolean(p.button("Show options")));
+    // Offered again once the dismissal is done (the button takes no click while it runs).
+    await waitFor(() => !p.doc.querySelector('[data-testid="bannerB1"]') && p.button("Show options")?.disabled === false);
     assert.equal(p.names().includes("resolve"), false);
     p.button("Show options")!.click();
     await waitFor(() => Boolean(p.button("Use without encryption…")));
@@ -2043,7 +2076,7 @@ test("turning Tailscale on reads the name again and saves the name read now; wit
   }
 });
 
-test("the switch as the built-in HTTPS resolution also saves the name read now", async () => {
+test("while held for built-in HTTPS the switch also saves the name read now, and resolves nothing", async () => {
   const forwarding = fakeForwarding(view("off", { targetPort: null, addressSet: false }));
   const p = await panel({ status: { ...stoppedLocal({ httpsEnabled: true, httpsCertPath: "/c.pem", httpsKeyPath: "/k.pem" }), settingsRevision: "r1", legacyHttps: { value: true, held: true, notice: "removed" } }, forwarding, answers: ["Turn on"] });
   try {
@@ -2051,8 +2084,9 @@ test("the switch as the built-in HTTPS resolution also saves the name read now",
     const renamed = "studio-mac-2.tail1234.ts.net";
     forwarding.current = { ...view("off", { targetPort: null, addressSet: false, offers: [offer("turn_on", { bound: { host: renamed } })] }), identity: { profileId: "p", nodeId: "n", dnsName: renamed, origin: `https://${renamed}` }, address: { host: renamed, servePort: 443, origin: `https://${renamed}` } };
     p.toggle("Tailscale").click();
-    await waitFor(() => p.calls.some(([call]) => call === "resolve"));
-    assert.equal((p.calls.find(([call]) => call === "resolve")![1] as Json).externalUrl, "https://studio-mac-2.tail1234.ts.net");
+    await waitFor(() => p.calls.some(([call]) => call === "save"));
+    assert.equal((p.calls.find(([call]) => call === "save")![1] as Json).externalUrl, "https://studio-mac-2.tail1234.ts.net");
+    assert.equal(p.names().includes("resolve"), false);
   } finally {
     p.close();
   }

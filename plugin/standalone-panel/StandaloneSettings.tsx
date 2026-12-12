@@ -19,7 +19,7 @@ export function StandaloneServerStatus({ server, autoStart, pending, busy, onPow
   busy: boolean;
   onPower(checked: boolean): void;
   onSwitch?: (field: PanelSettingSwitch, checked: boolean) => void;
-  /** The built-in HTTPS banner: Set up Tailscale opens General; the others act at once. */
+  /** The built-in HTTPS banner's actions; each resolution asks first. */
   onLegacyHttps?: (action: "set_up" | "http" | "dismiss") => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -122,9 +122,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
   const [expanded, setExpanded] = useState(true);
   const [libraryPath, setLibraryPath] = useState("");
   const [busy, setBusy] = useState(false);
-  // Set up Tailscale in the banner: while held, the next save with an address resolves the hold, also
-  // when the address was saved before.
-  const [legacySetUp, setLegacySetUp] = useState(false);
   const [switching, setSwitching] = useState<PanelSettingSwitch | null>(null);
   const [notice, setNotice] = useState<{ message: string; error: boolean } | null>(null);
   const unshared = useRef(new Map<string, SharedLibrary>());
@@ -138,11 +135,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       libraries.push({ ...library, id: library.path, current: false, shared: false });
     }
   }
-  const held = Boolean(server.httpsEnabled || server.legacyHttps?.held);
-  // Set up Tailscale's flow ends with the hold.
-  useEffect(() => {
-    if (!held) setLegacySetUp(false);
-  }, [held]);
   const passwordFor = (user: AuthUser) => {
     const key = authUserKey(user);
     return Object.hasOwn(passwords, key) ? passwords[key] : "";
@@ -258,15 +250,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             : library),
         },
       };
-      // While the server is held for built-in HTTPS, a first address, or any address after Set up
-      // Tailscale, is the explicit resolution, saved together with the form's other changes.
-      const newUrl = String(draft.externalUrl || "").trim();
-      const firstAddress = !String(form.settings.externalUrl || "").trim();
-      const resolving = newUrl !== "" && (firstAddress || legacySetUp) && held;
-      if (resolving) {
-        await resolveWithAddress(payload, newUrl);
-        return;
-      }
       const saved = await submitSettings("/api/settings", payload);
       if (!saved) return;
       applyForm(saved.form);
@@ -277,20 +260,6 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
     } finally {
       setBusy(false);
     }
-  }
-
-  // The form and the address in one request: nothing is saved unless the server can start with the
-  // result, and a refused or stale request changes nothing.
-  async function resolveWithAddress(payload: { revision: string; settings: PluginSettings }, address: string) {
-    const response = await postJson("/api/settings/legacy-https", { action: "tailscale", externalUrl: address, revision: payload.revision, settings: payload.settings });
-    const snapshot: PanelSnapshot = await response.json();
-    onSnapshot(snapshot);
-    await load();
-    // The text follows what the server does now.
-    const result = snapshot.servers.find((entry) => entry.index === server.index) ?? snapshot.servers[0];
-    if (result?.state === "error") showSettingsError(`Built-in HTTPS is off and the address is saved, but the server didn't start. ${result.error}`);
-    else if (result?.state === "running") setNotice({ message: "Settings saved. Built-in HTTPS is off; the server uses the Tailscale address.", error: false });
-    else setNotice({ message: "Settings saved. Built-in HTTPS is off and the Tailscale address is saved for later. No viewer is running: add a library, then start the server.", error: false });
   }
 
   function showSettingsError(message: string) {
@@ -322,23 +291,35 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
 
   async function legacyHttps(action: "set_up" | "http" | "dismiss") {
     if (!form || busy) return;
+    // The hold is resolved only by a confirmation here, for the address saved in the settings this
+    // form was loaded with (their revision); Save settings keeps it.
+    const saved = String(form.settings.externalUrl || "").trim();
+    let body: Record<string, unknown> = { action };
     if (action === "set_up") {
-      setExpanded(true);
-      setTab("general");
-      setLegacySetUp(true);
-      setNotice({ message: "Enter the HTTPS address, or check the one shown, then click Save settings: built-in HTTPS turns off and the server starts at that address.", error: false });
-      return;
+      if (!saved) {
+        // Saved first, then chosen here.
+        setExpanded(true);
+        setTab("general");
+        setNotice({ message: "Enter the HTTPS address in General and save it, then choose Set up Tailscale again.", error: false });
+        return;
+      }
+      const use = dialogs.useSavedAddress(saved, "Settings, General");
+      if (!window.confirm(`${use.message}\n${use.detail}`)) return;
+      body = { action: "tailscale", externalUrl: saved, revision: form.revision };
     }
     if (action === "http") {
       const d6 = dialogs.d6();
       if (!window.confirm(`${d6.message}\n${d6.detail}`)) return;
+      body = { action, revision: form.revision };
     }
     setBusy(true);
     try {
-      const response = await postJson("/api/settings/legacy-https", action === "dismiss" ? { action } : { action, revision: form.revision });
+      const response = await postJson("/api/settings/legacy-https", body);
       onSnapshot(await response.json());
       if (action !== "dismiss") await load();
     } catch (error) {
+      // Nothing was written. The address is changed in General.
+      if (action === "set_up") setTab("general");
       showSettingsError(errorMessage(error));
     } finally {
       setBusy(false);

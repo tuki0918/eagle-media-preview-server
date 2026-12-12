@@ -53,6 +53,14 @@ function legacyHttpsResolutionChange(resolution: LegacyHttpsResolution) {
   throw new Error("Choose Tailscale or plain HTTP");
 }
 
+/** A resolution refused by the start check: nothing was written, the old settings stay. */
+function legacyResolutionBlocked(block: { code: string; fix: string }) {
+  const reason = block.code === "remote_requires_password"
+    ? "Add a user with a password in Settings → Access, and turn on Password protection."
+    : block.fix;
+  return `Nothing was changed. ${reason}`;
+}
+
 /**
  * Why a resolution no longer applies to the settings it would change, or null. Read under the
  * settings lock, so an action chosen for other settings (another window resolved first, or the same
@@ -68,10 +76,15 @@ function legacyHttpsResolutionRefusal(value: LegacyHttpsValue) {
  * command line), a server entry in standalone.json, or the plugin's shared libraries in the settings
  * file, which take no address there.
  */
-type LegacyHttpsLaunch =
-  | { kind: "library"; settingsPath: string }
-  | { kind: "entry"; configPath: string; settingsPath: string }
-  | { kind: "shared"; configPath: string; settingsPath: string };
+type LegacyHttpsLaunch = (
+  | { kind: "library" }
+  | { kind: "entry"; configPath: string }
+  | { kind: "shared"; configPath: string }
+) & {
+  settingsPath: string;
+  /** Settings named with --settings: users and password protection come from that file, not the plugin's. */
+  customSettings: boolean;
+};
 
 /** The CLI lines for a held server: why, then what to change and where. */
 function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
@@ -88,7 +101,9 @@ function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
     : "it uses the removed built-in HTTPS.";
   const lines = [`Server ${index + 1} (port ${port}, from ${source}) was not started:`, reason];
   const off = `set "httpsEnabled": false in ${launch.settingsPath}`;
-  const password = "turn on password protection in the plugin";
+  const password = launch.customSettings
+    ? `turn on password protection in ${launch.settingsPath} (open it with --panel --settings ${launch.settingsPath})`
+    : "turn on password protection in the plugin";
   if (launch.kind === "library") {
     lines.push(
       `  For Tailscale: ${off}, ${password},`,
@@ -128,6 +143,7 @@ module.exports = {
   legacyHttpsResolutionRefusal,
   legacyHttpsStatus,
   legacyHttpsValue,
+  legacyResolutionBlocked,
 };
 
 export type { LegacyHttpsLaunch, LegacyHttpsNotice, LegacyHttpsResolution, LegacyHttpsValue };

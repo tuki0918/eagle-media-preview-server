@@ -350,7 +350,7 @@ test("held CLI: one held server among several is skipped with what to change; th
   const dir = await tempDir();
   const { certPath, keyPath, untouched } = await certificates(dir);
   const [first, second] = [await freePort(), await freePort()];
-  const { configPath, lines, run } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }]);
+  const { configPath, lines, run, settingsPath } = await cli(dir, [{ port: first }, { port: second, httpsEnabled: true, httpsCertPath: certPath, httpsKeyPath: keyPath }]);
   const running = await run;
   cleanups.push(() => running.stop());
   assert.equal(await listening(first), true);
@@ -361,7 +361,8 @@ test("held CLI: one held server among several is skipped with what to change; th
     `Server 2 (port ${second}, from ${source}) was not started:`,
     "it uses the removed built-in HTTPS.",
     `  For Tailscale: in server 2 of ${source}, set "httpsEnabled": false and "host": "127.0.0.1",`,
-    "    add \"externalUrl\": \"https://<name>.ts.net\", and turn on password protection in the plugin.",
+    // Users and password protection come from the settings file named with --settings.
+    `    add "externalUrl": "https://<name>.ts.net", and ${password(settingsPath)}.`,
     `  For unencrypted access on this network: in server 2 of ${source}, set "httpsEnabled": false and remove "externalUrl".`,
   ].join("\n")), text);
   // The marker is the entry's own, so no other server depends on it.
@@ -388,6 +389,7 @@ test("held CLI: every server held exits with the documented code and one message
 });
 
 const tilde = (path: string) => path.replace(require("node:os").homedir(), "~");
+const password = (settingsPath: string) => `turn on password protection in ${tilde(settingsPath)} (open it with --panel --settings ${tilde(settingsPath)})`;
 
 test("held CLI: an entry that inherits true says to change the entry, and that the others stay held", async () => {
   const dir = await tempDir();
@@ -399,7 +401,7 @@ test("held CLI: an entry that inherits true says to change the entry, and that t
     `Server 1 (port ${first}, from ${tilde(settingsPath)}) was not started:`,
     "it uses the removed built-in HTTPS.",
     `  For Tailscale: in server 1 of ${tilde(configPath)}, set "httpsEnabled": false and "host": "127.0.0.1",`,
-    "    add \"externalUrl\": \"https://<name>.ts.net\", and turn on password protection in the plugin.",
+    `    add "externalUrl": "https://<name>.ts.net", and ${password(settingsPath)}.`,
     `  For unencrypted access on this network: in server 1 of ${tilde(configPath)}, set "httpsEnabled": false and remove "externalUrl".`,
     `  Other servers that take "httpsEnabled" from ${tilde(settingsPath)} stay held.`,
   ].join("\n")), text);
@@ -428,7 +430,7 @@ test("held CLI: with --library, the address goes on the command line and the mar
   assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
   const text = lines.join("\n");
   assert.ok(text.includes([
-    `  For Tailscale: set "httpsEnabled": false in ${tilde(settingsPath)}, turn on password protection in the plugin,`,
+    `  For Tailscale: set "httpsEnabled": false in ${tilde(settingsPath)}, ${password(settingsPath)},`,
     "    and add --host 127.0.0.1 --external-url https://<name>.ts.net to this command.",
     `  For unencrypted access on this network: set "httpsEnabled": false in ${tilde(settingsPath)}, and leave out --external-url.`,
   ].join("\n")), text);
@@ -442,16 +444,18 @@ test("held CLI: with --library, the address goes on the command line and the mar
   assert.equal(await listening(port), true);
 });
 
-test("held CLI: the plugin's shared libraries take no address, so the lines say to name the server", async () => {
+test("held CLI: the plugin's shared libraries take no address, so the lines say to name the server; with the plugin's own settings, password protection is set in the plugin", async () => {
   const dir = await tempDir();
   const photos = await createLibrary(dir);
-  const settingsPath = await settingsFile(dir, { port: await freePort(), httpsEnabled: true, externalUrl: TAILSCALE, libraryProtectionEnabled: true, sharedLibraries: [{ path: photos, name: "Photos" }] });
-  // The default standalone.json lives in the home folder; this one has none.
+  // The plugin's own settings file and no standalone.json, in this home folder.
+  const stateDir = join(dir, ".eagle-media-preview-server");
+  await mkdir(stateDir, { recursive: true });
+  const settingsPath = await settingsFile(stateDir, { port: await freePort(), httpsEnabled: true, externalUrl: TAILSCALE, libraryProtectionEnabled: true, sharedLibraries: [{ path: photos, name: "Photos" }] });
   const home = process.env.HOME;
   process.env.HOME = dir;
   try {
     const lines: string[] = [];
-    const error = await runStandalone(["--settings", settingsPath, "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] })
+    const error = await runStandalone(["--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] })
       .then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
     assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
     const text = lines.join("\n");
@@ -571,6 +575,41 @@ test("a stale, repeated or unconfirmed resolution writes nothing, keeps the epoc
     // No revision at all.
     assert.equal((await path.resolve({ to: "http" })).ok, false, `${kind} unconfirmed`);
     await unchanged("unconfirmed");
+  }
+});
+
+test("a resolution is refused, writing nothing (not even the epoch), after a raw marker edit since its revision, or for settings that can't start", async () => {
+  const epochOrNone = (filePath: string) => epochOf(filePath).catch(() => "none");
+  const refused = async (kind: string, label: string, path: Awaited<ReturnType<typeof managementPath>>, port: number, resolution: Resolution, revision: string, error: RegExp) => {
+    const before = await readFile(path.filePath, "utf8");
+    const epoch = await epochOrNone(path.filePath);
+    const result = await path.resolve(resolution, revision);
+    assert.equal(result.ok, false, `${kind} ${label}`);
+    assert.match(String(result.error), error, `${kind} ${label}`);
+    assert.equal(await readFile(path.filePath, "utf8"), before, `${kind} ${label}: settings`);
+    assert.equal(await epochOrNone(path.filePath), epoch, `${kind} ${label}: epoch`);
+    assert.equal(await listening(port), false, `${kind} ${label}: listener`);
+  };
+  for (const kind of PATHS) {
+    // true and "false" both hold, so the edit reads the same; the revision still covers it.
+    for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
+      const dir = await tempDir();
+      const port = await freePort();
+      const path = await managementPath(kind, dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, host: "127.0.0.1", httpsEnabled: true });
+      const shown = await path.revision();
+      await writeFile(path.filePath, JSON.stringify({ ...(await stored(path.filePath)), httpsEnabled: "false" }, null, 2));
+      await refused(kind, `raw marker edit, ${resolution.to}`, path, port, resolution, shown, /Settings changed on disk/);
+    }
+    // The settings it would write fail the start check.
+    for (const [label, extra, address] of [
+      ["an address with a path", { authEnabled: true, authUsers: USERS, externalUrl: `${TAILSCALE}/path` }, `${TAILSCALE}/path`],
+      ["no password user", {}, TAILSCALE],
+    ] as const) {
+      const dir = await tempDir();
+      const port = await freePort();
+      const path = await managementPath(kind, dir, { port, httpsEnabled: true, ...extra });
+      await refused(kind, label, path, port, { to: "tailscale", externalUrl: address }, await path.revision(), /^Nothing was changed\./);
+    }
   }
 });
 
