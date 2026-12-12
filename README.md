@@ -109,11 +109,11 @@ The viewer can show **Success** before a file is really in the library. If Eagle
 
 #### Server Status
 
-Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, and **Public Network**. In Tailscale mode, a line under the URL appears only when you need to act, for example when another app uses the forwarded port; the Tailscale switch and its lines are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
+Start or stop the server, copy the endpoint URL, or scan the QR code to open the viewer on your phone. The toggles below the URL control **Auto start**, **Password protection**, and **Public Network**. The Tailscale switch, the address and the command are in **Settings → Tailscale**. See [Opening your library on your other devices](docs/remote-access.md).
 
 ![](docs/server_panel.png)
 
-Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch, and the HTTPS address when Tailscale runs from a Terminal command, can be changed while it runs.
+Settings are locked while the server is running. Stop the server to edit them. The Tailscale switch and the HTTPS address can be changed while it runs.
 
 #### General
 
@@ -167,11 +167,11 @@ Eagle's API doesn't support sorting items, so when the server starts it scans ev
 
 #### Tailscale
 
-The Tailscale switch, its status, and a line for anything that needs your attention.
+The Tailscale switch, the HTTPS address, and the command that forwards it.
 
 ![](docs/server_panel_tailscale.png)
 
-Turn on **Tailscale** here. Each time the server starts, the plugin reads this Mac's Tailscale name and uses it as the address, such as `https://studio-mac.tail1234.ts.net`; where it can't read the name (the App Store version of Tailscale, Windows), an **HTTPS address** field is shown instead. Where the plugin can read Tailscale, the switch also turns Tailscale's forwarding to the server on and off, after asking, and checks the connection each time the server starts. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
+Turn on **Tailscale** here, run the `tailscale serve` command it shows in Terminal (a command window on Windows) and keep the window open, then paste the `https://….ts.net` address it prints in **HTTPS address** and save. The plugin doesn't install, run, read or change Tailscale; it only shows the command. Turning **Tailscale** off keeps the address for next time. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
 Built-in HTTPS (your own certificate files) was removed. A server whose settings still use it doesn't start until you choose Tailscale or plain HTTP; see [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 

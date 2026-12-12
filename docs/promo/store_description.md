@@ -55,6 +55,12 @@ Start it with one click, then browse your library from any browser on your local
 - Advanced Sort is off by default. When on, it reads item details from Eagle in the background when the server starts. The library itself is never changed.
 - If an uploaded file is already in the library, Eagle shows its duplicate dialog on the host computer, and someone has to answer it there.
 
+### Privacy and local access
+
+- Tailscale is optional. The plugin doesn't install, run or change Tailscale; you run one Tailscale command yourself.
+- Settings, sign-in data and the activity log are kept in `~/.eagle-media-preview-server/` on the host computer.
+- The plugin talks to Eagle's local API on the host computer to read the open library and, with File Upload, to add files.
+
 ### Disclaimer
 
 This plugin is intended for a local or trusted LAN, not for public internet access.
