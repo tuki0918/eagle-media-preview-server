@@ -2,7 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { allTexts, copyPathHelp, serveCommand, servePortOf, DIALOG_TITLE, dialogs, endpointState, forwardingReminder, httpsAddressError, startBlockedMessage } from "./remoteAccess";
+import { allTexts, CONNECTION_HELP, copyPathHelp, serveCommand, servePortOf, DIALOG_TITLE, dialogs, endpointState, httpsAddressError, serveCommandHelp, startBlockedMessage } from "./remoteAccess";
 
 // The panel's words for Tailscale: the address errors, the command, the dialogs and the Endpoint, as the panel shows them.
 
@@ -43,17 +43,19 @@ test("the command from the real ports: --set-path=/, foreground (no --bg), the k
   assert.doesNotMatch(help.command!, /--bg/);
   assert.equal(help.keepOpen, "Keep the Terminal window open while your devices connect. To stop, press Control-C.");
   // The standalone panel: run, paste and save, then start; the command doesn't need the server.
-  const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true, standalone: true });
-  assert.deepEqual([standalone.intro, standalone.paste], ["Run this in Terminal and keep the window open:", "Paste the https://….ts.net address it prints above, save, then start the server."]);
+  const standalone = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
+  assert.deepEqual([standalone.intro, standalone.command, standalone.paste], ["Run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, save, then start the server."]);
   // macOS and Windows: the same command; only the window's name differs.
   const windows = copyPathHelp(serveCommand(443, 41532), { windows: true });
   assert.equal(windows.command, help.command!.replace("8443", "443").replace("41600", "41532"));
   assert.equal(windows.keepOpen, "Keep the command window open while your devices connect. To stop, press Control-C.");
-  assert.equal(forwardingReminder(), "Devices connect while tailscale serve runs in a Terminal window.");
-  assert.equal(forwardingReminder(true), "Devices connect while tailscale serve runs in a command window.");
-  // First run: start, run, then paste the printed address.
-  const first = copyPathHelp(serveCommand(443, 41532), { firstRun: true });
-  assert.deepEqual([first.intro, first.command, first.paste], ["Start the server, then run this in Terminal and keep the window open:", "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532", "Paste the https://….ts.net address it prints above, then click Save address."]);
+  // The plugin's tab: one sentence above the command, the same before and after an address is saved;
+  // the address is saved with Save settings.
+  assert.equal(serveCommandHelp(), "Run this in Terminal and keep the window open; Control-C stops access.");
+  assert.equal(serveCommandHelp(true), "Run this in a command window and keep the window open; Control-C stops access.");
+  assert.equal(CONNECTION_HELP.pasteAddress, "Paste the https://….ts.net address it prints, then click Save settings.");
+  assert.doesNotMatch(allTexts().join("\n"), /Save address|Show command|Devices connect while/);
+  const first = standalone;
   // No off command and no background mode anywhere in the help.
   assert.doesNotMatch(JSON.stringify(help) + JSON.stringify(first) + JSON.stringify(windows), /\boff\b|--bg/);
   const d3 = dialogs.d3();

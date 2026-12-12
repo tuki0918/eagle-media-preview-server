@@ -385,7 +385,7 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             enabled={form.settings.tailscaleEnabled}
             onEnabledChange={(checked) => void changeSwitch("tailscaleEnabled", checked)}
             onChange={(externalUrl) => update({ externalUrl })}
-            onCopy={(command) => void navigator.clipboard.writeText(command).catch((error) => showSettingsError(errorMessage(error)))}
+            onCopy={(command) => navigator.clipboard.writeText(command).then(() => true, (error) => { showSettingsError(errorMessage(error)); return false; })}
           />
         )}
         authEnabled={Boolean(draft.authEnabled)}

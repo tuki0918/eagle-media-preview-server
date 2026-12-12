@@ -20,7 +20,8 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, switc
   enabled?: boolean;
   onEnabledChange?: (checked: boolean) => void;
   onChange: (value: string) => void;
-  onCopy: (command: string) => void;
+  /** Resolves to false when the copy failed, so the copy icon shows no Copied. */
+  onCopy: (command: string) => unknown;
 }) {
   const error = value.trim() ? httpsAddressError(value, true) : null;
   const input = (
@@ -53,7 +54,6 @@ export function StandaloneTailscaleSection({ value, saved, port, disabled, switc
         <CopyCommandsBlock
           command={serveCommand(servePortOf(saved || value), port)}
           firstRun={!saved.trim()}
-          standalone
           onCopy={onCopy}
           onOpenGuide={() => window.open(REMOTE_ACCESS_GUIDE_URL, "_blank", "noopener")}
           afterCommand={input}

@@ -30,7 +30,7 @@ const settings: PluginSettings = {
   sharedLibraries,
 };
 const noop = () => {};
-// Tailscale on with a saved address: the field and the reminder with Show command.
+// Tailscale on with a saved address: the command with its copy icon, then the field.
 const origin = "https://studio-mac.tail1234.ts.net";
 const root = document.getElementById("root")!;
 const tab = (new URLSearchParams(location.search).get("tab") || "general") as SettingsTab;
@@ -60,7 +60,7 @@ createRoot(root).render(
         firstRun={false}
         tailscaleOn
         mode={{ checked: true, disabled: false, onChange: noop }}
-        address={{ value: origin, saved: origin, disabled: false, onChange: noop, onSave: noop }}
+        address={{ value: origin, saved: origin, disabled: true, onChange: noop }}
         onCopyCommand={noop}
         onOpenLink={noop}
       />

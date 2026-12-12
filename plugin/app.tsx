@@ -7,7 +7,7 @@ import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
 import { TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { DIALOG_TITLE, dialogs, endpointState, LEGACY_RESOLVED, RESTART_FOR_ADDRESS, servePortOf, startBlockedMessage, type DialogSpec, type Route, type StartFix } from "./remoteAccess";
+import { DIALOG_TITLE, dialogs, endpointState, httpsAddressError, LEGACY_RESOLVED, RESTART_FOR_ADDRESS, servePortOf, startBlockedMessage, type DialogSpec, type Route, type StartFix } from "./remoteAccess";
 import { authUserKey, SettingsForm } from "./components/SettingsForm";
 import { connectionModeChange, publicNetworkOn, serverRestartSettingsChanged, settingsPayloadChanged, tailscaleSwitchOn, type ConnectionMode } from "./settingsChange";
 import type { AccessLogEventFilter, AccessLogFilter, AccessLogRange, AccessLogSearchKeys, AccessLogSummary, AuthUser, LibraryCandidate, LibraryList, PluginSettings, PluginStatus, ServerState, SettingsTab, SharedLibrary, UserRole } from "./types";
@@ -894,15 +894,25 @@ function App() {
   }
 
   /**
-   * Save settings and every other path that saves a new address or port (the power button, Save
-   * address): the add-a-user dialog for an address served without users, the Public Network one
-   * when a first address would be served with Same network on, and the stop-forwarding reminder
-   * when the served address is emptied.
+   * Save settings and the power button, which save the form with the HTTPS address and the port:
+   * an address typed in a form the server refuses stops the save with its error, nothing saved;
+   * then the add-a-user dialog for an address served without users, the Public Network one when a
+   * first address would be served with Same network on, and the stop-forwarding reminder when the
+   * served address is emptied.
    */
   async function saveWithChecks({ patch = {}, starting = false, successMessage = "Saved", own = false }: { patch?: Record<string, unknown>; starting?: boolean; successMessage?: string; own?: boolean } = {}) {
     if (panelBusy(own)) return false;
     const base = formBaseRef.current || {};
     const draft = { ...settings, ...patch };
+    // Only a changed, non-empty address: an empty one clears it, and one saved earlier (a file
+    // edited by hand) doesn't keep the other fields from saving; its start is blocked instead.
+    const typedUrl = String(draft.externalUrl || "").trim();
+    const addressProblem = typedUrl && typedUrl !== String(base.externalUrl || "").trim() ? httpsAddressError(typedUrl, tailscaleOn) : null;
+    if (addressProblem) {
+      openSettingsTab("tailscale");
+      setMessage(addressProblem, true);
+      return false;
+    }
     const oldUrl = servedAddress(base);
     const newUrl = servedAddress(draft);
     const nextPatch: Record<string, unknown> = { ...patch };
@@ -989,11 +999,14 @@ function App() {
     await saveSettings({ patch, scoped: true });
   }
 
+  // False when the copy failed, so the copy icon doesn't show Copied.
   async function copyText(value: string) {
     try {
       await globalThis.eagle?.clipboard?.writeText?.(value);
+      return true;
     } catch (error) {
       setPanelError({ title: "Could not copy the command", message: errorMessage(error) });
+      return false;
     }
   }
 
@@ -1155,12 +1168,11 @@ function App() {
               address={{
                 value: String(settings.externalUrl || ""),
                 saved: savedExternalUrl,
-                // Saved here also while the server runs; the save restarts it with the address.
-                disabled: formDisabled,
+                // Saved with Save settings, like the other fields: locked while the server runs.
+                disabled: settingsInputDisabled,
                 onChange: (value) => updateSettings({ externalUrl: value }),
-                onSave: () => void saveWithChecks(),
               }}
-              onCopyCommand={(command) => void copyText(command)}
+              onCopyCommand={copyText}
               onOpenLink={(url) => void openLink(url)}
             />
           )}

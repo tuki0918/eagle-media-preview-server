@@ -87,34 +87,34 @@ export function servePortOf(externalUrl: unknown) {
   return validPort(port) ? Number(port) : null;
 }
 
-/** The one reminder in the tab once an address is saved: the panel can't see the forwarding. */
-export function forwardingReminder(windows = false) {
-  return `Devices connect while tailscale serve runs in ${windows ? "a command window" : "a Terminal window"}.`;
+/**
+ * The plugin's Tailscale tab, above the command: what to do with it. The command runs in the
+ * foreground, so the open window is the forwarding, and Control-C ends it.
+ */
+export function serveCommandHelp(windows = false) {
+  return `Run this in ${windows ? "a command window" : "Terminal"} and keep the window open; Control-C stops access.`;
 }
 
 export const CONNECTION_HELP = {
   port: (defaultPort: number) => `The port on this computer. Default: ${defaultPort}.`,
-  httpsAddressCopy: "Paste the https://….ts.net address that tailscale serve printed.",
-  pasteAddress: "Paste the https://….ts.net address it prints above, then click Save address.",
+  pasteAddress: "Paste the https://….ts.net address it prints, then click Save settings.",
   pasteAddressStandalone: "Paste the https://….ts.net address it prints above, save, then start the server.",
   hostname: "For devices on this Wi-Fi without Tailscale, such as studio-mac.local. Not used for Tailscale.",
 };
 
 /**
- * The copy path, from the real ports. Before an address is saved (`firstRun`) the order is:
- * start, run the command, paste the address it prints. The standalone panel saves settings only
- * while the server is stopped, so there the order is: run the command, paste and save, then start
- * (the command doesn't need the server running). The rest of the details are in the guide.
+ * The standalone panel's copy path, from the real ports. It saves settings only while the server is
+ * stopped, so before an address is saved (`firstRun`) the order is: run the command, paste and save,
+ * then start (the command doesn't need the server running). The rest of the details are in the guide.
  */
-export function copyPathHelp(command: string | null, { windows = false, firstRun = false, standalone = false }: { windows?: boolean; firstRun?: boolean; standalone?: boolean } = {}) {
+export function copyPathHelp(command: string | null, { windows = false, firstRun = false }: { windows?: boolean; firstRun?: boolean } = {}) {
   const where = windows ? "a command window" : "Terminal";
   const windowName = windows ? "command window" : "Terminal window";
-  const intro = standalone ? `Run this in ${where} and keep the window open:` : `Start the server, then run this in ${where} and keep the window open:`;
   return {
-    intro: firstRun ? intro : null,
+    intro: firstRun ? `Run this in ${where} and keep the window open:` : null,
     command,
     keepOpen: firstRun ? null : `Keep the ${windowName} open while your devices connect. To stop, press Control-C.`,
-    paste: firstRun ? (standalone ? CONNECTION_HELP.pasteAddressStandalone : CONNECTION_HELP.pasteAddress) : null,
+    paste: firstRun ? CONNECTION_HELP.pasteAddressStandalone : null,
   };
 }
 
@@ -169,10 +169,9 @@ export function allTexts(): string[] {
   const add = (spec: DialogSpec) => texts.push(spec.message, spec.detail, ...spec.buttons);
   add(dialogs.d1()); add(dialogs.d2("same_network")); add(dialogs.d2("tailscale")); add(dialogs.d3()); add(dialogs.d3("command window")); add(dialogs.d4()); add(dialogs.d6());
   add(dialogs.d11(41532)); add(dialogs.useSavedAddress("https://a.ts.net", "Settings, Tailscale")); add(dialogs.useSavedAddress("https://a.ts.net", null));
-  const help = copyPathHelp("tailscale serve", { firstRun: true });
-  const standalone = copyPathHelp("tailscale serve", { firstRun: true, standalone: true });
+  const standalone = copyPathHelp("tailscale serve", { firstRun: true });
   const later = copyPathHelp("tailscale serve");
-  texts.push(RESTART_FOR_ADDRESS, forwardingReminder(), forwardingReminder(true), help.intro!, help.paste!, standalone.intro!, later.keepOpen!);
+  texts.push(RESTART_FOR_ADDRESS, serveCommandHelp(), serveCommandHelp(true), standalone.intro!, standalone.paste!, later.keepOpen!);
   texts.push(banners.b1.message, banners.b1.detail, LEGACY_RESOLVED, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }
