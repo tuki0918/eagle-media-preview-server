@@ -75,7 +75,8 @@ export function TailscaleTab({ port, servePort, firstRun, tailscaleOn, windows =
 /** Settings → Tailscale → HTTPS address. Saved with Save settings, while the server is stopped. */
 function AddressInput({ address, tailscaleOn }: { address: AddressField; tailscaleOn: boolean }) {
   const { value, saved, disabled, onChange } = address;
-  const error = httpsAddressError(value, tailscaleOn);
+  // An empty field shows only the paste instruction; Save settings says what is wrong with the rest.
+  const error = httpsAddressError(value, false);
   return (
     <div className={sectionClassName} data-testid="httpsAddressSection">
       <label className="text-[12px] font-semibold text-[#171717]" htmlFor="externalUrlInput">HTTPS address</label>

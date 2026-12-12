@@ -843,16 +843,17 @@ function externalOrigin(externalUrl: string) {
 
 /**
  * A saved or typed Tailscale address as the manager reads it: the
- * canonical origin ("" when unset or invalid), whether it names a Tailscale host, and its HTTPS port
- * (null when unset or invalid). The panel compares and shows only these, never its own parse.
+ * canonical origin ("" when unset or invalid), whether it names a Tailscale host, its HTTPS port
+ * (null when unset or invalid), and for a set address it refuses, why (`error`). The panel compares,
+ * shows and checks only these, never its own parse.
  */
-function describeExternalUrl(value: unknown): { origin: string; tailscaleName: boolean; servePort: number | null } {
+function describeExternalUrl(value: unknown): { origin: string; tailscaleName: boolean; servePort: number | null; error?: string } {
   if (!externalUrlIsSet(value)) return { origin: "", tailscaleName: false, servePort: null };
   try {
     const { origin, authority } = normalizeExternalUrl(value);
     return { origin, tailscaleName: isTailscaleHost(authority.host), servePort: authority.port ?? 443 };
-  } catch {
-    return { origin: "", tailscaleName: false, servePort: null };
+  } catch (error) {
+    return { origin: "", tailscaleName: false, servePort: null, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

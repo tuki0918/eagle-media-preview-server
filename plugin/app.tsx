@@ -31,7 +31,7 @@ interface ServerManager {
   resolveLegacyHttps?(input: { to: "tailscale" | "http"; externalUrl?: string; revision?: string }): Promise<PluginStatus>;
   dismissLegacyHttpsNotice?(): Promise<PluginStatus>;
   /** A typed address as the manager reads it: canonical origin ("" unset or invalid), Tailscale name, HTTPS port. */
-  describeAddress?(value: string): { origin: string; tailscaleName: boolean; servePort: number | null };
+  describeAddress?(value: string): { origin: string; tailscaleName: boolean; servePort: number | null; error?: string };
 }
 
 interface EagleRuntime {
@@ -895,7 +895,8 @@ function App() {
 
   /**
    * Save settings and the power button, which save the form with the HTTPS address and the port:
-   * an address typed in a form the server refuses stops the save with its error, nothing saved;
+   * a changed address the server's own reading refuses stops the save with its error before
+   * anything is written (so neither the file nor the sign-in epoch changes);
    * then the add-a-user dialog for an address served without users, the Public Network one when a
    * first address would be served with Same network on, and the stop-forwarding reminder when the
    * served address is emptied.
@@ -907,7 +908,7 @@ function App() {
     // Only a changed, non-empty address: an empty one clears it, and one saved earlier (a file
     // edited by hand) doesn't keep the other fields from saving; its start is blocked instead.
     const typedUrl = String(draft.externalUrl || "").trim();
-    const addressProblem = typedUrl && typedUrl !== String(base.externalUrl || "").trim() ? httpsAddressError(typedUrl, tailscaleOn) : null;
+    const addressProblem = typedUrl && typedUrl !== String(base.externalUrl || "").trim() ? refusedAddress(typedUrl) : null;
     if (addressProblem) {
       openSettingsTab("tailscale");
       setMessage(addressProblem, true);
@@ -928,6 +929,19 @@ function App() {
     if (!saved) return false;
     if (oldUrl && !newUrl) await ask(dialogs.d3(windowName));
     return true;
+  }
+
+  // Why the manager's reading (the viewer's own parser) refuses a typed address, or null. The field's
+  // own wording when it has one; otherwise the parser's reason. Without the manager, the field's check.
+  function refusedAddress(value: string) {
+    const fieldError = httpsAddressError(value, false);
+    const describe = managerRef.current?.describeAddress;
+    if (!describe) return fieldError;
+    const reading = describe(value);
+    if (reading.origin) return null;
+    if (fieldError) return fieldError;
+    const reason = (reading.error || "").trim();
+    return `The HTTPS address isn't valid.${reason ? ` ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : ""}`;
   }
 
   // Two typed addresses are the same when the manager reads them as one origin (a trailing dot, case,
@@ -1002,7 +1016,9 @@ function App() {
   // False when the copy failed, so the copy icon doesn't show Copied.
   async function copyText(value: string) {
     try {
-      await globalThis.eagle?.clipboard?.writeText?.(value);
+      const writeText = globalThis.eagle?.clipboard?.writeText;
+      if (typeof writeText !== "function") throw new Error("The clipboard isn't available.");
+      await writeText.call(globalThis.eagle?.clipboard, value);
       return true;
     } catch (error) {
       setPanelError({ title: "Could not copy the command", message: errorMessage(error) });
