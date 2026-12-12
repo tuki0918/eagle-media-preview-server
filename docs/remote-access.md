@@ -66,15 +66,15 @@ A saved address that isn't a Tailscale name, such as one for your own reverse pr
 
 ### Turning Tailscale off
 
-Turning **Tailscale** off keeps the saved address, but the server no longer uses it: it serves this computer only, or your network with **Public Network** on. Devices signed in through the address sign in again next time. The plugin then reminds you to press Control-C in the Terminal window running `tailscale serve`, also when you turn it off before saving an address.
+Turning **Tailscale** off keeps the saved address, but the server no longer uses it: it serves this computer only, or your network with **Public Network** on. Devices signed in through the address sign in again next time. The plugin and the standalone panel then remind you to press Control-C in the Terminal window running `tailscale serve`, also when you turn it off before saving an address.
 
 Turning **Tailscale** on again uses the saved address, without pasting it again. The field shows it, so you can change it if this computer's name in Tailscale changed.
 
 ### The standalone server
 
-In the standalone server's management panel, the same switch and field are in **Settings → General**. Settings are saved only while the server is stopped, so the order there is different. The command doesn't need the server running:
+In the standalone server's management panel, the same switch and field are in **Settings → General**. The **Tailscale** switch saves at once, like **Public Network**, also while the server runs. The address is saved with the other settings, only while the server is stopped, so the order there is different. The command doesn't need the server running:
 
-1. Turn on **Tailscale**, run the command and keep its window open. With **Public Network** on, the panel first asks to turn it off; the save then keeps the server on this computer only.
+1. Turn on **Tailscale**, run the command and keep its window open. With **Public Network** on, the panel first asks to turn it off; the switch then saves Tailscale on and this computer only together.
 2. Paste the `https://` address it printed in **HTTPS address**, and save.
 3. Start the server.
 
