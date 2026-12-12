@@ -680,8 +680,8 @@ async function runStandalone(argv: string[], {
   }
 
   // The built-in HTTPS banner in the panel: Set up Tailscale, Use without encryption, or
-  // Close. A resolution is written under the settings lock with a new epoch, then the server starts:
-  // the hold was all that kept it from starting. Close hides the notice and changes nothing else.
+  // Close. A resolution only resolves: it is written under the settings lock with a new epoch, and
+  // the server stays stopped until an ordinary Start. Close hides the notice and changes nothing else.
   // A resolution applies only to the settings the banner was shown for: `revision` is the
   // fileRevision /api/settings returned with them, checked against the file as stored under the
   // lock, so any edit since then refuses it; and the file must still use built-in HTTPS. Otherwise it is
@@ -739,9 +739,6 @@ async function runStandalone(argv: string[], {
       if (fields.length) recorder.record({ type: "system", event: "settings_changed", ip: "this computer", fields });
       await Promise.all([...running.keys()].map(stopServer));
       adoptConfig(result);
-      for (const [index, server] of config.servers.entries()) {
-        if (server.libraries.length) await startServer(index);
-      }
       await releaseUnusedBackends();
       void scanLibraries();
       return snapshot();

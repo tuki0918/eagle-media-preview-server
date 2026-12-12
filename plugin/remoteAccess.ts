@@ -66,11 +66,14 @@ export const dialogs = {
   // Change address only opens the tab where the address can be edited; the new address is saved
   // there, then chosen here again.
   useSavedAddress: (origin: string, changeIn: string | null) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
-    `Built-in HTTPS turns off and the server starts at ${origin}.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
+    `Built-in HTTPS turns off, and the server uses ${origin} when you start it.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
     [["Cancel", "cancel"], ...(changeIn ? [["Change address", "change"] as [string, "change"]] : []), ["Use this address", "use"]], "use"),
 };
 
 /** A write found Tailscale's settings changed since the read its click was made on. */
+/** After a built-in HTTPS resolution: it only resolves, and the server is started as usual. */
+export const LEGACY_RESOLVED = "Built-in HTTPS is off. Start the server to connect.";
+
 export const CHANGED_MEANWHILE = "Tailscale's settings changed meanwhile. Nothing was changed.";
 
 /**
@@ -354,6 +357,6 @@ export function allTexts(): string[] {
   for (const outcome of ["no_answer", "certificate", "another_server", "address_mismatch"] as const) texts.push(checkFailureText(outcome)!);
   for (const kind of ["stale", "failed", "no_answer", "unknown_applied", "unexpected_after", "account_changed", "applied_unverified"] as const) texts.push(actFailureText({ kind } as ActResult, 41532)!);
   for (const reason of ["https_off", "port_in_use", "port_unknown"] as const) texts.push(actFailureText({ kind: "refused", reason } as ActResult, 41532)!);
-  texts.push(banners.b1.message, banners.b1.detail, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
+  texts.push(banners.b1.message, banners.b1.detail, LEGACY_RESOLVED, ...Object.values(CONNECTION_HELP).map((value) => typeof value === "function" ? value(41532) : value));
   return texts;
 }

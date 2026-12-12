@@ -15,7 +15,7 @@ const { LEGACY_HTTPS_EXIT_CODE } = require(`${GENERATED}/legacyHttps.cjs`);
 const { createServerManager, createSettingsStore, hashPassword } = require(`${GENERATED}/runtime.cjs`);
 const { createAccessLog } = require(`${GENERATED}/accessLog.cjs`);
 const { resolveStandaloneConfig } = require(`${GENERATED}/standaloneConfig.cjs`);
-const { runStandalone } = require(`${GENERATED}/standalone.cjs`);
+const { parseArgs, runStandalone } = require(`${GENERATED}/standalone.cjs`);
 const { epochPathFor, resolveSettingsPath } = require(`${GENERATED}/settingsLock.cjs`);
 
 const TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
@@ -256,7 +256,7 @@ test("held: Close hides the notice and resolves nothing; the previous release's 
   assert.equal(status.startBlock.code, "legacy_https_unresolved");
 });
 
-test("held: resolve to Tailscale or to plain HTTP starts the server, signs everyone out, and leaves the certificates alone (plugin)", async () => {
+test("held: resolve to Tailscale or to plain HTTP leaves the server stopped and signs everyone out; the next Start is an ordinary start; the certificates are left alone (plugin)", async () => {
   for (const resolution of [{ to: "tailscale", externalUrl: TAILSCALE }, { to: "http" }] as const) {
     const dir = await tempDir();
     const { certPath, keyPath, untouched } = await certificates(dir);
@@ -266,9 +266,13 @@ test("held: resolve to Tailscale or to plain HTTP starts the server, signs every
     assert.equal((await manager.start()).state, "blocked");
     // A held start creates no epoch: none exists until the resolution writes a new one.
     const epoch = await epochOf(filePath).catch(() => "");
-    const status = await manager.resolveLegacyHttps({ ...resolution, revision: (await manager.status()).settingsRevision });
+    const resolved = await manager.resolveLegacyHttps({ ...resolution, revision: (await manager.status()).settingsRevision });
+    assert.equal(resolved.state, "stopped", resolution.to);
+    assert.equal(resolved.startBlock ?? null, null, "the hold's refusal is gone");
+    assert.deepEqual(resolved.legacyHttps, { value: "off", held: false, notice: null });
+    assert.equal(await listening(port), false, "nothing listens until Start");
+    const status = await manager.start();
     assert.equal(status.state, "running", resolution.to);
-    assert.deepEqual(status.legacyHttps, { value: "off", held: false, notice: null });
     const file = await stored(filePath);
     assert.equal(file.httpsEnabled, false);
     if (resolution.to === "tailscale") {
@@ -299,7 +303,7 @@ async function standalonePanel(dir: string, settings: Record<string, unknown>) {
   return { get, post, settingsPath };
 }
 
-test("held: the panel's Auto start skips the server; saves keep the marker; Close resolves nothing; both resolutions start it", async () => {
+test("held: the panel's Auto start skips the server; saves keep the marker; Close resolves nothing; both resolutions leave it stopped for an ordinary Start", async () => {
   for (const resolution of [{ action: "tailscale", externalUrl: TAILSCALE }, { action: "http" }]) {
     const dir = await tempDir();
     const { certPath, keyPath, untouched } = await certificates(dir);
@@ -326,7 +330,10 @@ test("held: the panel's Auto start skips the server; saves keep the marker; Clos
     const epoch = await epochOf(panel.settingsPath);
     const reply = await panel.post("/api/settings/legacy-https", { ...resolution, revision: (await panel.get("/api/settings")).fileRevision });
     assert.equal(reply.status, 200, await reply.clone().text());
-    const resolved = (await reply.json()).servers[0];
+    assert.equal((await reply.json()).servers[0].state, "stopped", resolution.action);
+    assert.equal(await listening(port), false, "nothing listens until Start");
+    assert.equal((await panel.post("/api/servers/0/start")).status, 200);
+    const resolved = (await panel.get("/api/status")).servers[0];
     assert.equal(resolved.state, "running", resolution.action);
     assert.deepEqual(resolved.legacyHttps, { value: "off", held: false, notice: null });
     assert.equal((await stored(panel.settingsPath)).httpsEnabled, false);
@@ -389,24 +396,32 @@ test("held CLI: every server held exits with the documented code and one message
 });
 
 const tilde = (path: string) => path.replace(require("node:os").homedir(), "~");
-const password = (settingsPath: string) => `turn on password protection in ${tilde(settingsPath)} (open it with --panel --settings ${settingsPath})`;
+const password = (settingsPath: string) => `turn on password protection in ${tilde(settingsPath)} (open it with --panel --settings <file>)`;
+// The settings file named with --settings, on a line of its own after the instructions.
+const fileLines = (settingsPath: string) => ["  <file>, as one argument:", `    ${settingsPath}`].join("\n");
 
-test("held CLI: a --settings path with spaces or a quote is one shell argument in the command to open it", async () => {
+test("held CLI: a --settings path with spaces or a quote is printed on its own line, as it is, and the command names it with a placeholder", async () => {
   const dir = join(await tempDir(), "migration with spaces");
   await mkdir(dir, { recursive: true });
   const photos = await createLibrary(dir);
   const port = await freePort();
-  const settingsPath = join(dir, "variant's settings.json");
+  const settingsPath = join(dir, "variant's $folder settings.json");
   await writeFile(settingsPath, JSON.stringify({ settingsVersion: 2, sessionSecret: SECRET, host: "127.0.0.1", port, httpsEnabled: true }, null, 2));
   const lines: string[] = [];
   const error = await runStandalone(["--settings", settingsPath, "--library", photos, "--port", String(port), "--access-log", join(dir, "log.jsonl")], { log: (line: string) => lines.push(line), lanAddresses: [] })
     .then(() => null, (failure: unknown) => failure as Error & { exitCode?: number });
   assert.equal(error?.exitCode, LEGACY_HTTPS_EXIT_CODE);
   const text = lines.join("\n");
-  const fragment = /\(open it with (--panel --settings .*)\),$/m.exec(text)?.[1];
-  assert.ok(fragment, text);
-  // A shell splits the fragment into exactly these arguments.
-  const words = require("node:child_process").execFileSync("/bin/sh", ["-c", `printf '%s\\n' ${fragment}`], { encoding: "utf8" }).split("\n").slice(0, -1);
+  // No quoting for a guessed shell: the command has the placeholder, and the path is a line of its own.
+  assert.match(text, /\(open it with --panel --settings <file>\),$/m);
+  assert.ok(text.includes(fileLines(settingsPath)), text);
+  // The printed path, as one argument, names that file.
+  const all = text.split("\n");
+  const printed = all[all.indexOf("  <file>, as one argument:") + 1].slice(4);
+  assert.equal(parseArgs(["--panel", "--settings", printed]).settingsPath, settingsPath);
+  // POSIX: the path, single-quoted, stays one argument with its spaces, quote and dollar sign.
+  const quoted = `'${printed.replace(/'/g, "'\\''")}'`;
+  const words = require("node:child_process").execFileSync("/bin/sh", ["-c", `printf '%s\\n' --panel --settings ${quoted}`], { encoding: "utf8" }).split("\n").slice(0, -1);
   assert.deepEqual(words, ["--panel", "--settings", settingsPath]);
 });
 
@@ -520,6 +535,11 @@ async function managementPath(kind: "plugin" | "panel", dir: string, settings: R
         }
       },
       state: async () => (await manager.status()).state as string,
+      // An ordinary Start.
+      start: async () => {
+        const status = await manager.start();
+        return { state: status.state as string, url: status.url as string };
+      },
       saveAutoStart: async () => manager.saveSettings({ revision: (await manager.status()).settingsRevision, autoStart: true }),
     };
   }
@@ -537,6 +557,12 @@ async function managementPath(kind: "plugin" | "panel", dir: string, settings: R
       return { ok: true, state: server.state === "running" ? "running" : server.state, url: server.url as string, legacyHttps: server.legacyHttps };
     },
     state: async () => (await panel.get("/api/status")).servers[0].state as string,
+    start: async () => {
+      const reply = await panel.post("/api/servers/0/start");
+      assert.equal(reply.status, 200, await reply.clone().text());
+      const server = (await panel.get("/api/status")).servers[0];
+      return { state: server.state as string, url: server.url as string };
+    },
     saveAutoStart: async () => {
       const reply = await panel.post("/api/settings/switch", { revision: (await panel.get("/api/settings")).revision, field: "autoStart", checked: true });
       assert.equal(reply.status, 200, await reply.clone().text());
@@ -555,7 +581,8 @@ test("a resolution writes false and reads off, also for a stored null, 0, \"\" o
         const path = await managementPath(kind, dir, { port: await freePort(), authEnabled: true, authUsers: USERS, httpsEnabled });
         const result = await path.resolve(resolution, await path.revision());
         assert.ok(result.ok, `${label}: ${result.error}`);
-        assert.equal(result.state, "running", label);
+        assert.equal(result.state, "stopped", label);
+        assert.equal((await path.start()).state, "running", label);
         assert.deepEqual(result.legacyHttps, { value: "off", held: false, notice: null }, label);
         assert.equal((await stored(path.filePath)).httpsEnabled, false, label);
         assert.equal((await createSettingsStore({ filePath: path.filePath }).load()).legacyHttps, "off", label);
@@ -638,18 +665,17 @@ test("a resolution is refused, writing nothing (not even the epoch), after a raw
   }
 });
 
-test("the verified plugin: Set up Tailscale asks about this Mac's name read now; a different name at the resolution refuses it, writing nothing and starting nothing; the first start serves exactly the confirmed address, later starts read the name again", async () => {
+test("the verified plugin: Set up Tailscale asks about this Mac's name read now; a different or unreadable name at the resolution refuses it, writing nothing; the resolution leaves the server stopped, and the next Start is the ordinary start with its own name read", async () => {
   const other = "https://mac.tail9999.ts.net";
   const dir = await tempDir();
   const port = await freePort();
   const filePath = await settingsFile(dir, { port, authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, httpsEnabled: true });
-  // The names the reader answers, one per read; the last one repeats.
-  const answers: string[] = [];
-  let last = TAILSCALE;
-  const tailscaleName = async () => {
-    last = answers.shift() ?? last;
-    return { kind: "name", dnsName: new URL(last).host, origin: last };
-  };
+  // What the reader answers, one per read; the last one repeats.
+  type Read = { kind: "name"; dnsName: string; origin: string } | { kind: "unusable"; reason: string };
+  const name = (origin: string): Read => ({ kind: "name", dnsName: new URL(origin).host, origin });
+  const answers: Read[] = [];
+  let last: Read = name(TAILSCALE);
+  const tailscaleName = async () => (last = answers.shift() ?? last);
   const served: string[] = [];
   const viewerServerFactory = (options: { host: string; port: number; externalUrl: string }) => {
     served.push(options.externalUrl);
@@ -659,30 +685,41 @@ test("the verified plugin: Set up Tailscale asks about this Mac's name read now;
   const manager = pluginManager(filePath, { tailscaleName, viewerServerFactory });
   await manager.status();
   // Asked about: this Mac's name now, not the saved one.
-  answers.push(other);
+  answers.push(name(other));
   assert.equal(await manager.legacyTailscaleAddress(), other);
-  // The name changes while the question is open: refused, the file and the epoch as they were.
+  const revision = (await manager.status()).settingsRevision;
   const before = await readFile(filePath, "utf8");
   const epoch = await epochOf(filePath).catch(() => "none");
-  answers.push(TAILSCALE);
-  const revision = (await manager.status()).settingsRevision;
-  await assert.rejects(manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision }), /This Mac's Tailscale address is now https:\/\/mac\.tail1234\.ts\.net\. Nothing was changed\./);
-  assert.equal(await readFile(filePath, "utf8"), before);
-  assert.equal(await epochOf(filePath).catch(() => "none"), epoch);
-  assert.deepEqual(served, [], "no viewer");
-  // Confirmed for the name it reads at the resolution; a later read already answers another
-  // name, but the first start serves the confirmed address and the settings keep it.
-  answers.push(TAILSCALE, other);
-  const status = await manager.resolveLegacyHttps({ to: "tailscale", externalUrl: TAILSCALE, revision });
-  assert.equal(status.state, "running");
+  // While the question is open the name changes, or can't be read: refused, the file and the epoch
+  // as they were, no viewer.
+  for (const [read, error] of [
+    [name(TAILSCALE), /This Mac's Tailscale address is now https:\/\/mac\.tail1234\.ts\.net\. Nothing was changed\./],
+    [{ kind: "unusable", reason: "https_off" }, /Tailscale couldn't confirm this Mac's name, so nothing was changed\./],
+  ] as const) {
+    answers.push(read);
+    await assert.rejects(manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision }), error);
+    assert.equal(await readFile(filePath, "utf8"), before);
+    assert.equal(await epochOf(filePath).catch(() => "none"), epoch);
+    assert.deepEqual(served, [], "no viewer");
+  }
+  // The same name at the resolution: it only resolves, and the server stays stopped.
+  answers.push(name(other));
+  const resolved = await manager.resolveLegacyHttps({ to: "tailscale", externalUrl: other, revision });
+  assert.equal(resolved.state, "stopped");
+  assert.equal(resolved.startBlock, null);
+  assert.deepEqual(served, [], "no viewer until Start");
+  assert.deepEqual([(await stored(filePath)).externalUrl, (await stored(filePath)).httpsEnabled], [other, false]);
+  assert.notEqual(await epochOf(filePath).catch(() => "none"), epoch);
+  // The next Start is the ordinary start: it reads the name again and serves what it reads now.
+  answers.push(name(TAILSCALE));
+  assert.equal((await manager.start()).state, "running");
   assert.deepEqual(served, [TAILSCALE]);
   assert.equal((await stored(filePath)).externalUrl, TAILSCALE);
-  assert.equal((await stored(filePath)).httpsEnabled, false);
-  // A later start reads the name as usual.
+  // An unusable name at a Start: the ordinary start without the external route.
   await manager.stop();
-  await manager.start();
-  assert.deepEqual(served, [TAILSCALE, other]);
-  assert.equal((await stored(filePath)).externalUrl, other);
+  answers.push({ kind: "unusable", reason: "https_off" });
+  assert.equal((await manager.start()).state, "running");
+  assert.deepEqual(served, [TAILSCALE, ""]);
 });
 
 test("Use without encryption clears a saved Tailscale address and keeps where the server listens", async () => {
@@ -694,9 +731,11 @@ test("Use without encryption clears a saved Tailscale address and keeps where th
       const path = await managementPath(kind, dir, { port, host, externalUrl: TAILSCALE, authEnabled: true, authUsers: USERS, httpsEnabled: true });
       const result = await path.resolve({ to: "http" }, await path.revision());
       assert.ok(result.ok, `${label}: ${result.error}`);
-      assert.equal(result.state, "running", label);
-      assert.match(result.url, /^http:\/\//, label);
-      assert.ok(!result.url.includes("ts.net"), `${label}: ${result.url}`);
+      assert.equal(result.state, "stopped", label);
+      const started = await path.start();
+      assert.equal(started.state, "running", label);
+      assert.match(started.url, /^http:\/\//, label);
+      assert.ok(!started.url.includes("ts.net"), `${label}: ${started.url}`);
       const file = await stored(path.filePath);
       assert.equal(file.externalUrl, "", label);
       assert.equal(file.host, host, label);
@@ -756,8 +795,10 @@ test("a panel resolution checks the forwarded-address switch like start-up, relo
     // Use without encryption clears the address, so the switch no longer applies: Activity says so at once.
     const reply = await panel.post("/api/settings/legacy-https", { action: "http", revision: (await panel.get("/api/settings")).fileRevision });
     assert.equal(reply.status, 200, await reply.clone().text());
-    assert.equal((await reply.json()).servers[0].state, "running", host);
+    assert.equal((await reply.json()).servers[0].state, "stopped", host);
     assert.equal(await ignored(panel), 1, `${host}: after the resolution`);
+    assert.equal((await panel.post("/api/servers/0/start")).status, 200);
+    assert.equal((await panel.get("/api/status")).servers[0].state, "running", host);
     assert.equal((await panel.post("/api/servers/0/stop")).status, 200);
     assert.equal((await panel.post("/api/servers/0/start")).status, 200);
     assert.equal((await panel.get("/api/status")).servers[0].state, "running", host);

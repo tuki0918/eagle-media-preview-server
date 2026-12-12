@@ -89,14 +89,6 @@ type LegacyHttpsLaunch = (
   customSettingsFile: string | null;
 };
 
-/** A path as one argument of a shell command: quoted when it has anything a shell would split or expand. */
-function shellArgument(path: string) {
-  if (/^[\w@%+=:,./-]+$/.test(path)) return path;
-  // Windows paths can't contain a double quote.
-  if (process.platform === "win32") return `"${path}"`;
-  return `'${path.replace(/'/g, "'\\''")}'`;
-}
-
 /** The CLI lines for a held server: why, then what to change and where. */
 function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
   index: number;
@@ -113,7 +105,7 @@ function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
   const lines = [`Server ${index + 1} (port ${port}, from ${source}) was not started:`, reason];
   const off = `set "httpsEnabled": false in ${launch.settingsPath}`;
   const password = launch.customSettingsFile
-    ? `turn on password protection in ${launch.settingsPath} (open it with --panel --settings ${shellArgument(launch.customSettingsFile)})`
+    ? `turn on password protection in ${launch.settingsPath} (open it with --panel --settings <file>)`
     : "turn on password protection in the plugin";
   if (launch.kind === "library") {
     lines.push(
@@ -138,6 +130,8 @@ function legacyHttpsHoldLines({ index, port, source, value, raw, launch }: {
       `  For unencrypted access on this network: ${off}.`,
     );
   }
+  // The path on a line of its own, as it is: quoting it for a guessed shell could change it in another.
+  if (launch.customSettingsFile) lines.push("  <file>, as one argument:", `    ${launch.customSettingsFile}`);
   return lines;
 }
 

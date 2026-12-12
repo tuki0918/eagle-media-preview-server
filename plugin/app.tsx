@@ -7,7 +7,7 @@ import { ServerAlert, ServerStartAlert } from "./components/ServerAlert";
 import { ServerStatusPanel } from "./components/ServerStatusPanel";
 import { statusForwardingLine, TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
-import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, forwardingLines, HTTPS_OFF_TEXT, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
+import { actFailureText, CHANGED_MEANWHILE, checkFailureText, DIALOG_TITLE, dialogs, endpointState, forwardingLines, HTTPS_OFF_TEXT, LEGACY_RESOLVED, lineOrigin, portTakenText, RESTART_FOR_ADDRESS, startBlockedMessage, statusLine, tailscaleProblemLine, type DialogSpec, type ForwardingButton, type Route, type StartFix } from "./remoteAccess";
 import type { ActResult, CheckOffer, CheckOutcome, Offer, View } from "./service/tailscaleForwarding.cjs";
 import { authUserKey, SettingsForm } from "./components/SettingsForm";
 import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
@@ -1473,10 +1473,11 @@ function App() {
       const choice = await ask(dialogs.useSavedAddress(address, showAddress ? "Settings, Tailscale" : null));
       if (choice === "change") openSettingsTab("tailscale");
       if (choice !== "use") return;
-      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { action: "restarting", savingSettings: true });
-      // Refused (the settings changed, or the address can't start): nothing was written; the tab
-      // is where the address is changed.
-      if (!resolved) openSettingsTab("tailscale");
+      const resolved = await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "tailscale", externalUrl: address, revision }), { savingSettings: true });
+      // Refused (the settings changed, the address can't start, or this Mac's name changed or
+      // can't be read): nothing was written; the tab is where the address is changed.
+      if (resolved) setMessage(LEGACY_RESOLVED);
+      else openSettingsTab("tailscale");
       void refreshTailscale();
       return;
     }
@@ -1488,7 +1489,7 @@ function App() {
     if (panelBusy()) return;
     const revision = status.settingsRevision;
     if (await ask(dialogs.d6()) !== "http") return;
-    await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "http", revision }), { action: "restarting", savingSettings: true });
+    if (await runCommand(() => managerRef.current?.resolveLegacyHttps?.({ to: "http", revision }), { savingSettings: true })) setMessage(LEGACY_RESOLVED);
   }
 
   async function openLink(url: string) {

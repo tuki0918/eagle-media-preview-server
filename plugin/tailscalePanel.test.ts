@@ -1311,7 +1311,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
       let state = "stopped";
       return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
     };
-    const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "unusable", reason: "app_store" }) });
+    const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [], tailscaleName: async () => ({ kind: "copy", reason: "app_store" }) });
     // The copy path: the tab has the address field.
     const p = await panel({ status: {}, forwarding: fakeForwarding({ available: false, reason: "app_store", commands: copyCommands(443, 41532) }), answers, real });
     const stored = async () => JSON.parse(await readFile(filePath, "utf8"));
@@ -1337,7 +1337,7 @@ test("one resolve action in the plugin: ordinary actions after an unfinished or 
   }
 }, 90000);
 
-test("the verified plugin: Set up Tailscale asks about this Mac's name read now, and uses that one; a name that changes while it asks refuses the resolution and keeps the hold", async () => {
+test("the verified plugin: Set up Tailscale asks about this Mac's name read now, and resolves to that one, leaving the server stopped with one line; Start is the ordinary start; a name that changes while it asks refuses the resolution and keeps the hold", async () => {
   const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const now = "https://studio-mac.tail9999.ts.net";
@@ -1367,7 +1367,7 @@ test("the verified plugin: Set up Tailscale asks about this Mac's name read now,
       p.button("Set up Tailscale")!.click();
       await waitFor(() => p.names().includes(changes ? "refused" : "resolve"), { timeoutMs: 5000 });
       const question = p.dialogs.find((shown) => shown.message === "Use the saved Tailscale address?")!;
-      assert.equal(question.detail, `Built-in HTTPS turns off and the server starts at ${now}.`, `${changes}: the name read now`);
+      assert.equal(question.detail, `Built-in HTTPS turns off, and the server uses ${now} when you start it.`, `${changes}: the name read now`);
       assert.deepEqual(question.buttons, ["Cancel", "Use this address"]);
       const file = JSON.parse(await readFile(filePath, "utf8"));
       if (changes) {
@@ -1378,7 +1378,17 @@ test("the verified plugin: Set up Tailscale asks about this Mac's name read now,
       } else {
         assert.equal(file.httpsEnabled, false);
         assert.equal(file.externalUrl, now);
-        assert.deepEqual(served, [now]);
+        // Resolved only: stopped, with the line; no viewer until Start.
+        await waitFor(() => p.text().includes("Built-in HTTPS is off. Start the server to connect."), { timeoutMs: 5000 });
+        assert.deepEqual(served, []);
+        assert.equal(p.names().includes("start"), false);
+        assert.equal(p.doc.querySelector('[data-testid="bannerB1"]'), null);
+        // Start: the ordinary start, with its own name read.
+        name = ORIGIN;
+        await waitFor(() => !p.doc.querySelector<HTMLInputElement>('[aria-label="Start or stop server"] input')!.disabled, { timeoutMs: 5000 });
+        power(p);
+        await waitFor(() => served.length === 1, { timeoutMs: 5000 });
+        assert.deepEqual(served, [ORIGIN]);
       }
     } finally {
       p.close();

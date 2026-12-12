@@ -168,7 +168,7 @@ const toggle = async (container: HTMLElement, label: string) => {
   await act(async () => { input.click(); });
 };
 
-test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved address; one request with the revision shown, HTTPS off and the server started. Without a saved address it is saved first", async () => {
+test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved address; one request with the revision shown, HTTPS off, and the server left stopped with one line for an ordinary Start. Without a saved address it is saved first", async () => {
   let sent: unknown = null;
   const p = await standalone({ authEnabled: true, authUsers: USERS, ...await builtInHttps() }, async (path, init) => {
     if (path === "/api/settings/legacy-https") sent = JSON.parse(String(init?.body));
@@ -189,7 +189,8 @@ test("the built-in HTTPS resolution: Set up Tailscale asks to use the saved addr
   await p.waitFor(() => sent !== null, "the resolution");
   assert.deepEqual(sent, { action: "tailscale", externalUrl: TAILSCALE, revision });
   assert.deepEqual([(await p.stored()).httpsEnabled, (await p.stored()).externalUrl], [false, TAILSCALE]);
-  assert.equal((await p.status()).servers[0].state, "running");
+  assert.equal((await p.status()).servers[0].state, "stopped");
+  await p.waitFor(() => p.text().includes("Built-in HTTPS is off. Start the server to connect."), "the line");
 });
 
 test("one resolve action: ordinary actions after an unfinished or closed setup keep the marker; a raw marker edit since the form loaded, or an address that can't start, is refused and writes nothing", async () => {
@@ -258,7 +259,7 @@ test("one resolve action: ordinary actions after an unfinished or closed setup k
     } else {
       assert.equal((await p.stored()).httpsEnabled, true, `${label}: the marker stays`);
     }
-    if (label !== "Close, then Set up Tailscale") assert.notEqual((await p.status()).servers[0].state, "running", label);
+    assert.notEqual((await p.status()).servers[0].state, "running", label);
     await act(async () => { await Promise.all(cleanups.splice(0).reverse().map(async (cleanup) => cleanup())); });
     vi.resetModules();
   }

@@ -3,7 +3,7 @@ import { authUserKey, SettingsForm } from "../components/SettingsForm";
 import { ServerAlert, ServerStartAlert } from "../components/ServerAlert";
 import { ServerStatusPanel } from "../components/ServerStatusPanel";
 import { LegacyHttpsBanner } from "../components/LegacyHttpsBanner";
-import { banners, dialogs } from "../remoteAccess";
+import { banners, dialogs, LEGACY_RESOLVED } from "../remoteAccess";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 import { createQrDataUrl } from "../qrCode";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
@@ -319,7 +319,10 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       }
       const response = await postJson("/api/settings/legacy-https", body);
       onSnapshot(await response.json());
-      if (action !== "dismiss") await load();
+      if (action !== "dismiss") {
+        await load();
+        setNotice({ message: LEGACY_RESOLVED, error: false });
+      }
     } catch (error) {
       // Nothing was written. The address is changed in General.
       if (action === "set_up") setTab("general");

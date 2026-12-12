@@ -1026,14 +1026,13 @@ function createServerManager({
    * - a path that can't read the name keeps the saved address.
    * Only a saved address that names a Tailscale host is derived.
    */
-  async function planStart(loaded: PluginSettings, confirmed: TailscaleNameRead | null = null): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
+  async function planStart(loaded: PluginSettings): Promise<{ block: StartBlock; settings: PluginSettings } | { settings: PluginSettings; served: PluginSettings; read: TailscaleNameRead | null }> {
     let settings = loaded;
     for (let attempt = 0; ; attempt += 1) {
       const block = startBlockFor(settings);
       if (block) return { block, settings };
       if (!tailscaleName || !namesTailscaleHost(settings.externalUrl)) return { settings, served: settings, read: null };
-      // `confirmed`: the read a built-in HTTPS resolution was confirmed with, used once instead of a new one.
-      const read = attempt === 0 && confirmed ? confirmed : await readTailscaleName();
+      const read = await readTailscaleName();
       const readFor = settings.externalUrl;
       let observed: PluginSettings | null = null;
       let blockedNow: StartBlock | null = null;
@@ -1074,7 +1073,7 @@ function createServerManager({
       : answered;
   }
 
-  async function startNow(confirmed: TailscaleNameRead | null = null) {
+  async function startNow() {
     const loaded = await settingsStore.load();
     await noteIgnoredForwardedFor(loaded);
     if (viewer?.status().state === "running") return snapshot(loaded);
@@ -1084,7 +1083,7 @@ function createServerManager({
     // read, before anything is created, and the viewer is built from those same settings.
     let plan: Awaited<ReturnType<typeof planStart>>;
     try {
-      plan = await planStart(loaded, confirmed);
+      plan = await planStart(loaded);
     } catch (error) {
       blocked = null;
       stateOverride = "error";
@@ -1307,22 +1306,25 @@ function createServerManager({
 
     // Sign out all devices: a new epoch for this settings file. This viewer refuses
     // every earlier token at once; another process's viewer within its read interval.
-    // The legacy banner's Set up Tailscale and Use without encryption. It writes
-    // the resolution under the settings lock with a new epoch, then starts the server: the hold
-    // was all that kept it from starting. The certificate files are never read or touched.
+    // The legacy banner's Set up Tailscale and Use without encryption. It only resolves: under the
+    // settings lock it writes the resolution with a new epoch, and the server stays stopped; the
+    // next Start is an ordinary start. The certificate files are never read or touched.
     // It applies only to the settings the banner was shown for: `revision` is that snapshot's
     // settingsRevision, and the file must still use built-in HTTPS. Otherwise nothing is written,
     // no epoch changes and the server is left as it is.
     // On the verified path the address confirmed is this Mac's name as legacyTailscaleAddress read
-    // it: it is read again here, a different one refuses before anything is written, and the first
-    // start serves exactly the confirmed one. Later starts read the name as usual.
+    // it: it is read again here, and a name that differs or can't be read refuses before anything
+    // is written.
     resolveLegacyHttps: ({ revision, ...resolution }: LegacyHttpsResolution & { revision?: unknown }) => serialized(async () => {
       if (typeof revision !== "string") throw new SettingsConflictError("Reload settings and choose again.");
       const change = legacyHttpsResolutionChange(resolution);
       const confirmedUrl = "externalUrl" in change ? change.externalUrl : "";
-      let read: TailscaleNameRead | null = null;
       if (tailscaleName && namesTailscaleHost(confirmedUrl)) {
-        read = await readTailscaleName();
+        const read = await readTailscaleName();
+        if (read.kind === "unusable") {
+          throw new SettingsConflictError("Tailscale couldn't confirm this Mac's name, so nothing was changed. Settings, Tailscale says why; then choose Set up Tailscale again.");
+        }
+        // The copy path has no name to compare: the saved address shown is the one confirmed.
         if (read.kind === "name" && read.origin !== externalOrigin(confirmedUrl)) {
           throw new SettingsConflictError(`This Mac's Tailscale address is now ${read.origin}. Nothing was changed. Choose Set up Tailscale again.`);
         }
@@ -1341,13 +1343,13 @@ function createServerManager({
       const changedFields = current ? changedSettingFields(current, settings) : [];
       if (changedFields.length) logSystemEvent("settings_changed", { fields: changedFields });
       for (const target of new Set([viewer, starting, ...draining])) target?.refreshSessionEpoch?.();
-      await stopNow();
-      return startNow(read);
+      // Stopped, without the hold's refusal: ready for an ordinary Start.
+      return stopNow();
     }),
 
     /**
      * The address Set up Tailscale asks to use for a held server: the saved one, or on the verified
-     * path this Mac's name read now, the one the resolution's first start serves.
+     * path this Mac's name read now, which the resolution reads again.
      */
     legacyTailscaleAddress: async (): Promise<string> => {
       const saved = (await settingsStore.load()).externalUrl;
