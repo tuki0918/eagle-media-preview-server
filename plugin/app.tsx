@@ -9,7 +9,7 @@ import { TailscaleTab } from "./components/TailscaleSettings";
 import { LegacyHttpsBanner } from "./components/LegacyHttpsBanner";
 import { DIALOG_TITLE, dialogs, endpointState, LEGACY_RESOLVED, RESTART_FOR_ADDRESS, servePortOf, startBlockedMessage, type DialogSpec, type Route, type StartFix } from "./remoteAccess";
 import { authUserKey, SettingsForm } from "./components/SettingsForm";
-import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
+import { connectionModeChange, serverRestartSettingsChanged, settingsPayloadChanged, tailscaleSwitchOn, type ConnectionMode } from "./settingsChange";
 import type { AccessLogEventFilter, AccessLogFilter, AccessLogRange, AccessLogSearchKeys, AccessLogSummary, AuthUser, LibraryCandidate, LibraryList, PluginSettings, PluginStatus, ServerState, SettingsTab, SharedLibrary, UserRole } from "./types";
 
 interface ServerManager {
@@ -177,7 +177,7 @@ function App() {
   // saved address. Off keeps the address, which the next turn on uses again.
   const savedSettings = formBaseRef.current ?? settings;
   const savedExternalUrl = String(savedSettings.externalUrl || "").trim();
-  const tailscaleOn = typeof savedSettings.tailscaleEnabled === "boolean" ? savedSettings.tailscaleEnabled : savedExternalUrl !== "";
+  const tailscaleOn = tailscaleSwitchOn(savedSettings);
   // The origin the running viewer answers on, as the manager reports it; null while stopped or from a
   // manager that doesn't report it (then the saved address is the running one).
   const activeOrigin = serverState === "running" && typeof status.activeOrigin === "string" ? status.activeOrigin : null;
@@ -866,38 +866,31 @@ function App() {
   // an address was saved.
   async function changeTailscaleMode(checked: boolean) {
     if (panelBusy()) return;
-    if (checked) {
-      if (usersMissing()) {
-        if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
-        return;
-      }
-      if (publicNetwork && await ask(dialogs.d2("same_network")) !== "continue") return;
-      const patch = { tailscaleEnabled: true, host: "127.0.0.1" };
-      updateSettings(patch);
-      if (!await saveSettings({ patch, scoped: true })) return;
-      // With a saved address the server starts at once; a held server waits for the banner.
-      if (savedExternalUrl && serverState !== "running" && !legacyHeld) await startServer();
+    if (checked && usersMissing()) {
+      if (await ask(dialogs.d1()) === "access") openSettingsTab("access");
       return;
     }
-    const patch = { tailscaleEnabled: false };
-    updateSettings(patch);
-    if (!await saveSettings({ patch, scoped: true })) return;
-    if (tailscaleOn) await ask(dialogs.d3(windowName));
+    if (!await changeMode("tailscale", checked)) return;
+    // With a saved address the server starts at once; a held server waits for the banner.
+    if (checked && savedExternalUrl && serverState !== "running" && !legacyHeld) await startServer();
   }
 
   async function changeSameNetwork(checked: boolean) {
     if (panelBusy()) return;
-    const patch: Record<string, unknown> = { host: checked ? "0.0.0.0" : "127.0.0.1" };
-    const leaving = checked && tailscaleOn;
-    if (checked) {
-      if (leaving && await ask(dialogs.d2("tailscale")) !== "continue") return;
-      if (await ask(dialogs.d4()) !== "turn_on") return;
-      // Tailscale turns off; its address stays saved.
-      if (leaving) patch.tailscaleEnabled = false;
-    }
-    updateSettings(patch);
-    if (!await saveSettings({ patch, scoped: true })) return;
-    if (leaving) await ask(dialogs.d3(windowName));
+    await changeMode("publicNetwork", checked);
+  }
+
+  // Tailscale and Public Network are modes: one scoped save of both and the bind (the address stays),
+  // the same change the standalone panel's server makes. Turning one on asks before turning the
+  // other off; the unencrypted warning comes before Public Network turns on.
+  async function changeMode(mode: ConnectionMode, checked: boolean) {
+    const change = connectionModeChange(savedSettings, mode, checked);
+    if (change.turnsOff && await ask(dialogs.d2(change.turnsOff === "tailscale" ? "tailscale" : "same_network")) !== "continue") return false;
+    if (mode === "publicNetwork" && checked && await ask(dialogs.d4()) !== "turn_on") return false;
+    updateSettings(change.patch);
+    if (!await saveSettings({ patch: change.patch, scoped: true })) return false;
+    if (change.stopForwarding) await ask(dialogs.d3(windowName));
+    return true;
   }
 
   /**

@@ -18,7 +18,7 @@ const { defaultAccessLogPath, defaultConfigPath, expandPath, isLoopback, resolve
 const { formatLogEntry, printLogFile } = require("./standaloneLog.cjs");
 const { createViewerServer } = require("./viewerServer.cjs");
 const { StartBlockedError, planServer, startBlock } = require("./startPlan.cjs");
-const { externalUrlIsSet, serveCommandFor } = require("./externalUrl.cjs");
+const { externalUrlIsSet, serveCommandFor, servedExternalUrl } = require("./externalUrl.cjs");
 const { LEGACY_HTTPS_EXIT_CODE, legacyHttpsHoldLines, legacyResolutionBlocked, legacyHttpsNotice, legacyHttpsResolutionChange, legacyHttpsResolutionRefusal, legacyHttpsStatus } = require("./legacyHttps.cjs");
 const { resolveAuthUsers } = require("./auth.cjs");
 
@@ -617,7 +617,7 @@ async function runStandalone(argv: string[], {
           throw new PanelRequestError("Settings changed on disk. Reload settings and try again.", 409);
         }
         return {
-          ...(switchOnly ? settingsSwitchPatch(payload.field, payload.checked) : settingsPatch(payload.settings, current.settings)),
+          ...(switchOnly ? settingsSwitchPatch(payload.field, payload.checked, current.settings) : settingsPatch(payload.settings, current.settings)),
           sessionSecret: current.settings.sessionSecret || config.common.sessionSecret,
         };
       }, async (next) => {
@@ -635,8 +635,10 @@ async function runStandalone(argv: string[], {
         return proposed;
       });
       const fields = changedSettingFields(before, settings);
-      // Auto start only matters when the CLI starts, so changing it never restarts the viewer.
-      const switchChanged = fields.some((field) => field !== "autoStart")
+      // Auto start only matters when the CLI starts, so changing it never restarts the viewer; nor
+      // does Tailscale on or off when the address it serves stays the same (none saved yet).
+      const servedChanged = servedExternalUrl(before) !== servedExternalUrl(settings);
+      const switchChanged = fields.some((field) => field !== "autoStart" && (field !== "tailscaleEnabled" || servedChanged))
         || Boolean(config.common.authUsers.length) !== Boolean(result.common.authUsers.length)
         || config.servers[0].host !== result.servers[0].host;
       const restart = switchOnly && switchChanged && running.has(0);

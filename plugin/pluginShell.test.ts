@@ -174,7 +174,7 @@ test("plugin window uses per-user roles for metadata permissions", async () => {
   assert.match(app, /function authUsersMissingPassword\(users: AuthUser\[\], values: Record<string, string>\)/);
   assert.doesNotMatch(app, /Object\.fromEntries\(effectiveAuthUsers\s*\n\s*\.map/);
   assert.doesNotMatch(app, /authUsers\.some\(\(user, index\) => !user\.passwordHash && !userPasswords/);
-  assert.match(app, /import \{ serverRestartSettingsChanged, settingsPayloadChanged \} from "\.\/settingsChange";/);
+  assert.match(app, /import \{[^}]*\bserverRestartSettingsChanged\b[^}]*\bsettingsPayloadChanged\b[^}]*\} from "\.\/settingsChange";/);
   assert.doesNotMatch(app, /function settingsPayloadChanged\(current:/);
   assert.doesNotMatch(app, /function serverSettingsChanged\(current:/);
   assert.doesNotMatch(app, /function serverRestartSettingsChanged\(current:/);

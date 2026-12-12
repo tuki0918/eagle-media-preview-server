@@ -96,3 +96,41 @@ function storedAddress(value: unknown) {
 function switchOn(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {
   return typeof settings.tailscaleEnabled === "boolean" ? settings.tailscaleEnabled : storedAddress(settings.externalUrl).replace(/^ +| +$/g, "") !== "";
 }
+
+export type ConnectionMode = "tailscale" | "publicNetwork";
+
+export interface ConnectionModeChange {
+  /** Both modes and the bind, saved as one update; the address is never part of it, so it stays. */
+  patch: { tailscaleEnabled: boolean; host: string };
+  /** The other mode, which this change turns off (the panel asks first). */
+  turnsOff: ConnectionMode | null;
+  /** Tailscale was on and is now off: the panel reminds to stop the command it showed. */
+  stopForwarding: boolean;
+}
+
+/**
+ * Tailscale and Public Network are exclusive. Turning one on turns the other off in the same update:
+ * Tailscale on listens on this computer only, Public Network on turns Tailscale off. Turning one off
+ * leaves the other as it is. The switch counts, also before an address is saved. Both the plugin and
+ * the standalone panel's server save their mode switches through this.
+ */
+export function connectionModeChange(current: { host?: unknown; tailscaleEnabled?: unknown; externalUrl?: unknown }, mode: ConnectionMode, checked: boolean): ConnectionModeChange {
+  const tailscale = switchOn(current);
+  const host = String(current.host || "127.0.0.1").trim() || "127.0.0.1";
+  const publicNetwork = host === "0.0.0.0";
+  let patch: ConnectionModeChange["patch"];
+  let turnsOff: ConnectionMode | null = null;
+  if (mode === "tailscale") {
+    patch = checked ? { tailscaleEnabled: true, host: "127.0.0.1" } : { tailscaleEnabled: false, host };
+    if (checked && publicNetwork) turnsOff = "publicNetwork";
+  } else {
+    patch = checked ? { tailscaleEnabled: false, host: "0.0.0.0" } : { tailscaleEnabled: tailscale, host: publicNetwork ? "127.0.0.1" : host };
+    if (checked && tailscale) turnsOff = "tailscale";
+  }
+  return { patch, turnsOff, stopForwarding: tailscale && !patch.tailscaleEnabled };
+}
+
+/** Tailscale on as saved: the switch, or for a file saved before it existed, a saved address. */
+export function tailscaleSwitchOn(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {
+  return switchOn(settings);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
+import { connectionModeChange, serverRestartSettingsChanged, settingsPayloadChanged } from "./settingsChange";
 
 const baseSettings = {
   authEnabled: false,
@@ -103,4 +103,31 @@ test("a save writes the stored address and switch even when the address they ser
   expect(settingsPayloadChanged({ ...local, tailscaleEnabled: true }, { ...local, tailscaleEnabled: undefined })).toBe(false);
   // The restart decision still follows the served address.
   expect(serverRestartSettingsChanged(local, { tailscaleEnabled: true })).toBe(false);
+});
+
+test("every mode change from every stored state saves both modes and the bind, never both on, and never the address", () => {
+  const address = "https://studio-mac.tail1234.ts.net";
+  for (const tailscaleEnabled of [true, false, undefined]) {
+    for (const host of ["127.0.0.1", "0.0.0.0"]) {
+      for (const externalUrl of [address, ""]) {
+        const current = { host, externalUrl, ...(tailscaleEnabled === undefined ? {} : { tailscaleEnabled }) };
+        const tailscale = tailscaleEnabled ?? externalUrl !== "";
+        const publicNetwork = host === "0.0.0.0";
+        for (const mode of ["tailscale", "publicNetwork"] as const) {
+          for (const checked of [true, false]) {
+            const name = JSON.stringify({ current, mode, checked });
+            const change = connectionModeChange(current, mode, checked);
+            expect(Object.keys(change.patch).sort(), name).toEqual(["host", "tailscaleEnabled"]);
+            expect(change.patch.tailscaleEnabled && change.patch.host === "0.0.0.0", name).toBe(false);
+            expect(mode === "tailscale" ? change.patch.tailscaleEnabled : change.patch.host === "0.0.0.0", name).toBe(checked);
+            // The other mode is turned off only by turning this one on, and asked about first.
+            const otherWasOn = mode === "tailscale" ? publicNetwork : tailscale;
+            expect(change.turnsOff, name).toBe(checked && otherWasOn ? (mode === "tailscale" ? "publicNetwork" : "tailscale") : null);
+            if (!checked) expect(mode === "tailscale" ? change.patch.host === "0.0.0.0" : change.patch.tailscaleEnabled, name).toBe(otherWasOn);
+            expect(change.stopForwarding, name).toBe(tailscale && !change.patch.tailscaleEnabled);
+          }
+        }
+      }
+    }
+  }
 });

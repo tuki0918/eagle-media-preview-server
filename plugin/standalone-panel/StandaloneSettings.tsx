@@ -4,6 +4,7 @@ import { ServerAlert, ServerStartAlert } from "../components/ServerAlert";
 import { ServerStatusPanel } from "../components/ServerStatusPanel";
 import { LegacyHttpsBanner } from "../components/LegacyHttpsBanner";
 import { banners, dialogs, LEGACY_RESOLVED } from "../remoteAccess";
+import { connectionModeChange } from "../settingsChange";
 import { StandaloneTailscaleSection } from "./StandaloneTailscale";
 import { createQrDataUrl } from "../qrCode";
 import type { PanelServer, PanelSnapshot } from "../service/standalonePanel.cjs";
@@ -274,14 +275,27 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
       showSettingsError("Save a password for each user in Settings → Access before enabling password protection.");
       return;
     }
+    // Tailscale and Public Network are modes: the server saves both and the bind in one update, as
+    // the plugin does; turning one on asks before turning the other off.
+    const mode = field === "host" ? "publicNetwork" : field === "tailscaleEnabled" ? "tailscale" : null;
+    const change = mode ? connectionModeChange(form.settings, mode, checked) : null;
+    if (change?.turnsOff) {
+      const d2 = dialogs.d2(change.turnsOff === "tailscale" ? "tailscale" : "same_network");
+      if (!window.confirm(`${d2.message}\n${d2.detail}`)) return;
+    }
     setSwitching(field);
     try {
       const saved = await submitSettings("/api/settings/switch", { revision: form.revision, field, checked });
       if (!saved) return;
-      const { authEnabled, autoStart, host } = saved.form.settings;
       setForm(saved.form);
-      update({ authEnabled, autoStart, host });
+      // Only what this switch saved goes into the form; every other draft stays as typed.
+      const { tailscaleEnabled, host } = saved.form.settings;
+      update(mode ? { tailscaleEnabled, host } : { [field]: saved.form.settings[field] });
       onSnapshot(saved.snapshot);
+      if (change?.stopForwarding) {
+        const d3 = dialogs.d3(/Win/i.test(navigator.platform || "") ? "command window" : "Terminal window");
+        window.alert(`${d3.message}\n${d3.detail}`);
+      }
     } catch (error) {
       showSettingsError(errorMessage(error));
     } finally {
@@ -366,19 +380,10 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             saved={String(form.settings.externalUrl || "")}
             port={Number(draft.port) || server.port}
             disabled={locked}
-            // The file says on or off (an older file with an address reads as on); off keeps the address.
-            enabled={typeof draft.tailscaleEnabled === "boolean" ? draft.tailscaleEnabled : String(draft.externalUrl || "").trim() !== ""}
-            onEnabledChange={(tailscaleEnabled) => {
-              // Tailscale and Public Network can't be on together (as the plugin's D2): turning
-              // Tailscale on asks to turn Public Network off, and the save writes this computer's bind.
-              if (tailscaleEnabled && (draft.host || "127.0.0.1") === "0.0.0.0") {
-                const d2 = dialogs.d2("same_network");
-                if (!window.confirm(`${d2.message}\n${d2.detail}`)) return;
-                update({ tailscaleEnabled, host: "127.0.0.1" });
-                return;
-              }
-              update({ tailscaleEnabled });
-            }}
+            // Saved at once, like Public Network, also while the server runs; off keeps the address.
+            switchDisabled={pending !== null || busy || switching !== null}
+            enabled={form.settings.tailscaleEnabled}
+            onEnabledChange={(checked) => void changeSwitch("tailscaleEnabled", checked)}
             onChange={(externalUrl) => update({ externalUrl })}
             onCopy={(command) => void navigator.clipboard.writeText(command).catch((error) => showSettingsError(errorMessage(error)))}
           />

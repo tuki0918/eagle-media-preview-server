@@ -81,6 +81,8 @@ async function standalone(settings: Record<string, unknown>, between: (path: str
     return response;
   });
   vi.stubGlobal("confirm", () => true);
+  const alerts: string[] = [];
+  vi.stubGlobal("alert", (message: string) => { alerts.push(message); });
   sessionStorage.setItem("standalone-panel-token", url.hash.slice(1));
   const { StandaloneSettings } = await import("./StandaloneSettings");
   const container = document.createElement("div");
@@ -115,7 +117,7 @@ async function standalone(settings: Record<string, unknown>, between: (path: str
   };
   const stored = async () => JSON.parse(await readFile(settingsPath, "utf8"));
   await waitFor(() => Boolean(address()) && !address().disabled, "the form loads");
-  return { url, requests, settingsPath, status, show, text, address, waitFor, type, save, stored, container };
+  return { url, requests, settingsPath, status, show, text, address, waitFor, type, save, stored, container, alerts };
 }
 
 const builtInHttps = async () => {
@@ -135,15 +137,17 @@ test("first run in the standalone panel: run the command, paste and save while s
   assert.equal(tailscale().checked, false);
   assert.doesNotMatch(p.text(), /Run this in Terminal/);
   await act(async () => { tailscale().click(); });
-  // The order the panel gives is one the panel allows: the field is editable while stopped.
-  assert.match(p.text(), /Run this in Terminal and keep the window open:/);
+  // The switch saves at once; the order the panel gives is one the panel allows: the field is
+  // editable while stopped.
+  await p.waitFor(() => /Run this in Terminal and keep the window open:/.test(p.text()), "the switch saved");
+  assert.equal((await p.stored()).tailscaleEnabled, true);
   assert.match(p.text(), /Paste the https:\/\/….ts.net address it prints above, save, then start the server\./);
   assert.doesNotMatch(p.text(), /Start the server, then run this/);
   await p.type(p.address(), TAILSCALE);
   await p.save();
   await p.waitFor(() => /Settings saved\. They apply when the viewer starts\./.test(p.text()), "the address saves while stopped");
   assert.deepEqual([(await p.stored()).externalUrl, (await p.stored()).tailscaleEnabled], [TAILSCALE, true]);
-  assert.deepEqual(p.requests, ["/api/settings"]);
+  assert.deepEqual(p.requests, ["/api/settings/switch", "/api/settings"]);
   // After the address: the keep-open text, no first-run order.
   assert.match(p.text(), /Keep the Terminal window open while your devices connect\./);
   // Start, as the power button does.
@@ -157,7 +161,7 @@ test("first run in the standalone panel: run the command, paste and save while s
   assert.match(p.text(), /Settings are locked while the server is running\. Stop the server to edit them\./);
 });
 
-test("Tailscale off in the standalone panel keeps the address and serves this computer only, with the sign-ins ended; on again serves the same address without a paste", async () => {
+test("Tailscale off in the standalone panel saves at once, keeps the address and serves this computer only, with the sign-ins ended and the reminder to stop the command; on again serves the same address without a paste", async () => {
   // Saved before the switch existed: an address and no tailscaleEnabled reads as on.
   const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE });
   const tailscale = () => p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Tailscale"]')!;
@@ -166,26 +170,26 @@ test("Tailscale off in the standalone panel keeps the address and serves this co
   assert.equal(tailscale().checked, true);
   const before = await epoch();
   await act(async () => { tailscale().click(); });
+  await p.waitFor(() => !tailscale().checked && p.alerts.length === 1, "the switch saved");
+  assert.equal(p.alerts[0], "Also stop Tailscale forwarding?\nPress Control-C in the Terminal window running tailscale serve.");
   assert.equal(p.address().value, TAILSCALE, "the field keeps the address while off");
   assert.doesNotMatch(p.text(), /tailscale serve/);
-  await p.save();
-  await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
   assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).externalUrl], [false, TAILSCALE]);
   assert.notEqual(await epoch(), before, "off ends the external sign-ins");
   assert.equal((await post("/api/servers/0/start")).status, 200);
   assert.match((await p.status()).servers[0].url, /^http:\/\/(localhost|127\.0\.0\.1):/);
   assert.equal((await post("/api/servers/0/stop")).status, 200);
   await p.show((await p.status()).servers[0]);
-  await p.waitFor(() => !p.address().disabled, "the form unlocks");
+  await p.waitFor(() => !tailscale().disabled, "the switch is enabled");
   await act(async () => { tailscale().click(); });
-  await p.save();
-  for (let tries = 0; tries < 100 && (await p.stored()).tailscaleEnabled !== true; tries += 1) await new Promise((done) => setTimeout(done, 20));
+  await p.waitFor(() => tailscale().checked, "the switch saved");
   assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).externalUrl], [true, TAILSCALE]);
+  assert.equal(p.alerts.length, 1);
   assert.equal((await post("/api/servers/0/start")).status, 200);
   assert.equal((await p.status()).servers[0].url, TAILSCALE);
 });
 
-test("standalone, a saved address with Tailscale off: Public Network on, then Tailscale on asks to turn Public Network off, and the save writes Tailscale on with this computer's bind, so the server starts on the address", async () => {
+test("standalone, a saved address with Tailscale off: Public Network on, then Tailscale on asks to turn Public Network off and saves Tailscale on with this computer's bind at once, so the server starts on the address", async () => {
   const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, tailscaleEnabled: false });
   const confirm = vi.fn(() => true);
   vi.stubGlobal("confirm", confirm);
@@ -198,9 +202,7 @@ test("standalone, a saved address with Tailscale off: Public Network on, then Ta
   await p.waitFor(() => !tailscale().disabled, "the switch saved");
   await act(async () => { tailscale().click(); });
   assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /^Turn off Public Network\?\nTailscale and Public Network can't be on together\.$/);
-  assert.equal(tailscale().checked, true);
-  await p.save();
-  await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+  await p.waitFor(() => tailscale().checked, "the switch saved");
   assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).host, (await p.stored()).externalUrl], [true, "127.0.0.1", TAILSCALE]);
   assert.equal((await post("/api/servers/0/start")).status, 200);
   const server = (await p.status()).servers[0];
@@ -364,3 +366,54 @@ test("after Close, a start refused by the hold offers Show options, which brings
   await p.waitFor(() => p.requests.filter((path) => path === "/api/settings/legacy-https").length === 3, "the resolution");
   assert.equal((await p.stored()).httpsEnabled, false);
 }, 30000);
+
+// Every mode change in the standalone panel, from each mode, with and without a saved address,
+// stopped and running, followed by an unrelated Auto start save (and, while stopped, Save settings):
+// the file never has Tailscale and Public Network both on, and the server starts or keeps running.
+const MODE_STARTS = {
+  tailscale: { tailscaleEnabled: true, host: "127.0.0.1" },
+  publicNetwork: { tailscaleEnabled: false, host: "0.0.0.0" },
+  local: { tailscaleEnabled: false, host: "127.0.0.1" },
+} as const;
+for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
+  for (const address of [TAILSCALE, ""]) {
+    for (const running of [false, true]) {
+      for (const flip of ["Tailscale", "Public Network"] as const) {
+        test(`mode table, standalone: from ${start}, ${address ? "an address saved" : "no address"}, ${running ? "running" : "stopped"}: ${flip} switched, then Auto start${running ? "" : " and Save settings"}`, async () => {
+          const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: address, ...startSettings });
+          const post = (path: string) => realFetch(`${p.url.origin}${path}`, { method: "POST", headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } });
+          const both = (stored: Record<string, unknown>) => stored.tailscaleEnabled === true && stored.host === "0.0.0.0";
+          if (running) {
+            assert.equal((await post("/api/servers/0/start")).status, 200);
+            const server = (await p.status()).servers[0];
+            assert.equal(server.state, "running", server.error);
+            await p.show(server);
+          }
+          const input = () => p.container.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${flip}"]`)!;
+          const before = await p.stored();
+          const wasOn = input().checked;
+          await p.waitFor(() => !input().disabled, "the switch is enabled");
+          await act(async () => { input().click(); });
+          for (let tries = 0; tries < 100 && JSON.stringify(await p.stored()) === JSON.stringify(before); tries += 1) await new Promise((done) => setTimeout(done, 20));
+          const switched = await p.stored();
+          assert.equal(both(switched), false, JSON.stringify(switched));
+          assert.equal(flip === "Tailscale" ? switched.tailscaleEnabled : switched.host === "0.0.0.0", !wasOn);
+          assert.equal(switched.externalUrl, address, "the address stays");
+          await p.waitFor(() => !p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Auto start"]')!.disabled, "Auto start is enabled");
+          await toggle(p.container, "Auto start");
+          for (let tries = 0; tries < 100 && (await p.stored()).autoStart !== true; tries += 1) await new Promise((done) => setTimeout(done, 20));
+          if (!running) {
+            await p.save();
+            await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+          }
+          const saved = await p.stored();
+          assert.deepEqual([saved.autoStart, saved.tailscaleEnabled, saved.host, saved.externalUrl], [true, switched.tailscaleEnabled, switched.host, address]);
+          if (!running) assert.equal((await post("/api/servers/0/start")).status, 200);
+          const server = (await p.status()).servers[0];
+          assert.equal(server.state, "running", server.error);
+          await post("/api/servers/0/stop");
+        });
+      }
+    }
+  }
+}

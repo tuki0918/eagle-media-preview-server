@@ -1053,7 +1053,6 @@ test("panel power refuses every start-check code from settings.json, and a fixed
 test("a panel switch that restarts the running server is refused by the start check", async () => {
   const cases: Array<[string, boolean, string]> = [
     ["authEnabled", false, "remote_requires_password"],
-    ["host", true, "remote_and_lan"],
   ];
   for (const [field, checked, code] of cases) {
     const panel = await startPanel(PANEL_VALID);
@@ -1066,6 +1065,24 @@ test("a panel switch that restarts the running server is refused by the start ch
     } finally {
       await panel.running.stop();
     }
+  }
+});
+
+test("Public Network on over a running Tailscale server turns Tailscale off in the same save and keeps it running on the network, the address kept; a file edited by hand to both is still refused", async () => {
+  const panel = await startPanel(PANEL_VALID);
+  try {
+    assert.equal((await panel.power(true)).servers[0].state, "running");
+    const response = await panel.toggle("host", true);
+    assert.equal(response.status, 200);
+    const { snapshot } = await response.json();
+    assert.equal(snapshot.servers[0].state, "running", snapshot.servers[0].error);
+    const stored = JSON.parse(await readFile(panel.settingsPath, "utf8"));
+    assert.deepEqual([stored.host, stored.tailscaleEnabled, stored.externalUrl], ["0.0.0.0", false, REMOTE_URL]);
+    await panel.power(false);
+    await panel.edit({ tailscaleEnabled: true, host: "0.0.0.0" });
+    assert.equal((await panel.power(true)).servers[0].error, "blocked: remote_and_lan");
+  } finally {
+    await panel.running.stop();
   }
 });
 

@@ -771,3 +771,68 @@ test("the real settings manager on an empty localhost file: Tailscale on writes 
     await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+// Every mode change in the plugin, from each mode, with and without a saved address, stopped and
+// running, followed by an unrelated Auto start save (and, while stopped, Save settings), against the
+// real settings manager: the file never has Tailscale and Public Network both on, the address stays,
+// and the server starts or keeps running.
+const MODE_STARTS = {
+  tailscale: { tailscaleEnabled: true, host: "127.0.0.1" },
+  publicNetwork: { tailscaleEnabled: false, host: "0.0.0.0" },
+  local: { tailscaleEnabled: false, host: "127.0.0.1" },
+} as const;
+for (const [start, startSettings] of Object.entries(MODE_STARTS)) {
+  for (const savedAddress of [ORIGIN, ""]) {
+    for (const running of [false, true]) {
+      for (const flip of ["Tailscale", "Public Network"] as const) {
+        test(`mode table, plugin: from ${start}, ${savedAddress ? "an address saved" : "no address"}, ${running ? "running" : "stopped"}: ${flip} switched, then Auto start${running ? "" : " and Save settings"}`, async () => {
+          const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+          const { tmpdir } = await import("node:os");
+          const dir = await mkdtemp(path.join(tmpdir(), "emps-modes-"));
+          const filePath = path.join(dir, "settings.json");
+          await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "modes-test-secret-0123456789abcdef", port: 41532, autoStart: false, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], externalUrl: savedAddress, ...startSettings }, null, 2));
+          let viewerState = "stopped";
+          const viewerServerFactory = (options: Json) => ({ start: async () => { viewerState = "running"; }, stop: async () => { viewerState = "stopped"; }, status: () => ({ state: viewerState, host: options.host, port: options.port }) });
+          const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [] });
+          const tailscaleWasOn = start === "tailscale";
+          const publicWasOn = start === "publicNetwork";
+          const answers = flip === "Tailscale"
+            ? (tailscaleWasOn ? ["Done"] : publicWasOn ? ["Turn off and continue"] : [])
+            : (publicWasOn ? [] : tailscaleWasOn ? ["Turn off and continue", "Turn on", "Done"] : ["Turn on"]);
+          const p = await panel({ status: {}, answers, real });
+          const stored = async () => JSON.parse(await readFile(filePath, "utf8"));
+          const both = (settings: Json) => settings.tailscaleEnabled === true && settings.host === "0.0.0.0";
+          try {
+            if (running) {
+              power(p);
+              await waitFor(() => viewerState === "running");
+            }
+            await waitFor(() => !p.toggle(flip).disabled);
+            const wasOn = p.toggle(flip).checked;
+            assert.equal(wasOn, flip === "Tailscale" ? tailscaleWasOn : publicWasOn);
+            p.toggle(flip).click();
+            await waitFor(() => p.saves().length === 1 && p.dialogs.length === answers.length && !p.toggle(flip).disabled && p.toggle(flip).checked === !wasOn, { timeoutMs: 5000 });
+            const switched = await stored();
+            assert.equal(both(switched), false, JSON.stringify(switched));
+            assert.equal(switched.externalUrl, savedAddress, "the address stays");
+            await waitFor(() => !p.toggle("Auto start").disabled);
+            p.toggle("Auto start").click();
+            await waitFor(() => p.saves().length === 2 && !p.toggle("Auto start").disabled);
+            if (!running && viewerState !== "running") {
+              submitForm(p);
+              await waitFor(() => p.saves().length === 3 || /Saved/.test(p.text()));
+            }
+            const saved = await stored();
+            assert.deepEqual([saved.autoStart, saved.tailscaleEnabled, saved.host, saved.externalUrl], [true, switched.tailscaleEnabled, switched.host, savedAddress]);
+            const status = viewerState === "running" ? await real.status() : await real.start();
+            assert.equal(status.state, "running", JSON.stringify(status.startBlock ?? null));
+          } finally {
+            p.close();
+            await real.stop().catch(() => {});
+            await rm(dir, { recursive: true, force: true });
+          }
+        }, 30000);
+      }
+    }
+  }
+}

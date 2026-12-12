@@ -4,6 +4,7 @@ import { SettingsValidationError, type PluginSettings, type SettingsInput } from
 const { libraryPathKey } = require("./libraryAccess.cjs");
 const { expandPath } = require("./standaloneConfig.cjs");
 const { tailscaleOn } = require("./externalUrl.cjs");
+const { connectionModeChange } = require("./settingsChange.cjs");
 
 type SettingsFields = Pick<PluginSettings,
   "authEnabled" | "autoStart" | "customDomain" | "experimentalSort" | "externalUrl" | "host" |
@@ -78,12 +79,18 @@ function object(value: unknown, message: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export type PanelSettingSwitch = "authEnabled" | "autoStart" | "host";
+export type PanelSettingSwitch = "authEnabled" | "autoStart" | "host" | "tailscaleEnabled";
 
-export function settingsSwitchPatch(field: unknown, checked: unknown): SettingsInput {
+/**
+ * One switch, saved on its own. Public Network (`host`) and Tailscale are modes: each saves both
+ * modes and the bind in one update from the settings as stored (the address stays), so the file
+ * never has both on through the panel. A file edited by hand to both is still refused at start.
+ */
+export function settingsSwitchPatch(field: unknown, checked: unknown, current: PluginSettings): SettingsInput {
   if (typeof checked !== "boolean") throw new SettingsValidationError("Switch needs a boolean value");
   switch (field) {
-    case "host": return { host: checked ? "0.0.0.0" : "127.0.0.1" };
+    case "host": return connectionModeChange(current, "publicNetwork", checked).patch;
+    case "tailscaleEnabled": return connectionModeChange(current, "tailscale", checked).patch;
     case "authEnabled": return { authEnabled: checked };
     case "autoStart": return { autoStart: checked };
     default: throw new SettingsValidationError("Unknown settings switch");
