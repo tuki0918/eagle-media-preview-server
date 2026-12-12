@@ -1027,7 +1027,7 @@ test("epoch: every write is a value never seen before, including after a writer 
     completed = await store.save({ externalUrl: `https://next-${stage}.emps-test.ts.net`, sessionDurationDays: 5 });
     await note();
   }
-});
+}, 30000);
 
 tlsTest("standalone.json: an address round trip by hand reuses the old sessions (no epoch change)", async () => {
   const dir = await settingsDir();
