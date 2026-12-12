@@ -61,14 +61,28 @@ async function acquire(lockPath: string, waitMs: number) {
   const flags = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | flag;
   const deadline = Date.now() + waitMs;
   for (;;) {
+    let handle;
     try {
       // Never deleted, so every process locks the same file.
-      return await open(lockPath, flags, 0o600);
+      handle = await open(lockPath, flags, 0o600);
     } catch (error) {
       if (!BUSY_CODES.has((error as NodeJS.ErrnoException)?.code || "")) throw error;
       if (Date.now() >= deadline) throw new SettingsBusyError();
       await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_RETRY_MS));
+      continue;
     }
+    // macOS refuses a folder at open (EISDIR); Windows can open one without an error (libuv opens
+    // with FILE_FLAG_BACKUP_SEMANTICS). The lock must be a regular file, so anything else fails.
+    let stats;
+    try {
+      stats = await handle.stat();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
+    if (stats.isFile()) return handle;
+    await handle.close().catch(() => {});
+    throw Object.assign(new Error(`The settings lock ${lockPath} is not a file.`), { code: stats.isDirectory() ? "EISDIR" : "EINVAL" });
   }
 }
 

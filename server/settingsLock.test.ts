@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
-import { afterEach, test } from "vitest";
+import { afterEach, test, type TestContext } from "vitest";
 
 // The settings lock and epoch file. Writers in other processes are real
 // child processes using the real store (server/fixtures/settingsWriter.cjs); nothing is mocked.
@@ -72,6 +72,19 @@ async function settingsDir() {
 
 async function seed(filePath: string, settings: Record<string, unknown> = {}) {
   await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "s".repeat(43), port: 41532, ...settings }, null, 2));
+}
+
+// Windows creates a file symlink only as an administrator or with Developer Mode on; without
+// that privilege (EPERM) the test is skipped. Anywhere else a failure fails the test.
+async function fileSymlink(context: TestContext, target: string, path: string) {
+  try {
+    await symlink(target, path, "file");
+  } catch (error) {
+    if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+      context.skip("Windows refused to create a file symlink (EPERM): run as administrator or turn on Developer Mode");
+    }
+    throw error;
+  }
 }
 
 const onDisk = async (filePath: string) => JSON.parse(await readFile(filePath, "utf8"));
@@ -174,14 +187,14 @@ lockTest("first creation and migration by two processes at once leave one valid 
   }
 });
 
-lockTest("a symlinked folder and a symlink to the file share the file's lock", async () => {
+lockTest("a symlinked folder and a symlink to the file share the file's lock", async (context) => {
   const dir = await settingsDir();
   const realDir = join(dir, "real");
   await mkdir(realDir);
   const filePath = join(realDir, "settings.json");
   await seed(filePath);
   await symlink(realDir, join(dir, "linked"), process.platform === "win32" ? "junction" : "dir");
-  await symlink(filePath, join(dir, "settings-link.json"));
+  await fileSymlink(context, filePath, join(dir, "settings-link.json"));
   const holder = await writer(filePath);
   for (const viaPath of [join(dir, "linked", "settings.json"), join(dir, "settings-link.json")]) {
     const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
@@ -307,13 +320,13 @@ lockTest("a plugin form save sends its revision: a change saved by the panel sin
   assert.equal((await onDisk(filePath)).port, 41600);
 });
 
-lockTest("a link retargeted while a save waits for the lock doesn't mix two settings files", async () => {
+lockTest("a link retargeted while a save waits for the lock doesn't mix two settings files", async (context) => {
   const dir = await settingsDir();
   const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
   await seed(a, { port: 41600 });
   await seed(b, { port: 41700 });
   const link = join(dir, "settings.json");
-  await symlink(a, link);
+  await fileSymlink(context, a, link);
   const holder = await writer(a);
   const held = holder.request({ type: "save", pause: "before-rename", input: { sessionDurationDays: 2 } });
   await holder.paused();
