@@ -66,7 +66,7 @@ export const dialogs = {
   // Change address only opens the tab where the address can be edited; the new address is saved
   // there, then chosen here again.
   useSavedAddress: (origin: string, changeIn: string | null) => dialog("UseSavedAddress", "question", "Use the saved Tailscale address?",
-    `Built-in HTTPS turns off, and the server uses ${origin} when you start it.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
+    `Built-in HTTPS turns off and ${origin} is saved. The server stays stopped until you start it.${changeIn ? ` To use another address, save it in ${changeIn}, then choose Set up Tailscale again.` : ""}`,
     [["Cancel", "cancel"], ...(changeIn ? [["Change address", "change"] as [string, "change"]] : []), ["Use this address", "use"]], "use"),
 };
 
