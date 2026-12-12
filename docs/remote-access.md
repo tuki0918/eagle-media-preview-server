@@ -17,9 +17,9 @@ Claims about Tailscale below link to Tailscale's own pages. They were read on 20
 4. **Make the `tailscale` command available:**
    - macOS, Tailscale app from Tailscale's website: turn on **CLI integration** in the app's settings.
    - macOS, App Store app: it has no `tailscale` command. Use the app's own executable in its place, for example `"/Applications/Tailscale.app/Contents/MacOS/Tailscale" serve --https=443 --set-path=/ http://127.0.0.1:41532`.
-   - Windows: the installer adds `tailscale` to the command prompt.
+   - Windows: the installer adds `tailscale` to the command prompt. Tailscale's own Serve examples run it in an Administrator terminal: right-click **Start** and choose **Terminal (Admin)**. If the command reports that it isn't allowed, run it again there.
 
-   See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
+   See [Tailscale's command-line reference](https://tailscale.com/docs/reference/tailscale-cli?tab=macos) and its [Serve examples](https://tailscale.com/docs/reference/examples/serve).
 5. **Add a user** with a password in **Settings → Access**, and turn on **Password protection**. The plugin asks for a user name and password for every Tailscale connection, and the server doesn't start with a Tailscale address without both.
 
 The plugin doesn't install, run, read or change Tailscale. You run one Tailscale command yourself, and the plugin only shows it.
@@ -39,7 +39,7 @@ Read the linked pages for the full terms. They can change.
 
 ## 3. Set up
 
-The steps are the same on macOS and Windows. Where this guide says Terminal, on Windows use a command window.
+The steps are the same on macOS and Windows. Where this guide says Terminal, on Windows use an Administrator terminal (**Terminal (Admin)**), as Tailscale's Serve examples do.
 
 1. Open **Settings → Tailscale** and turn on **Tailscale**. The server then listens only on this computer.
 2. The tab shows the command with the server's own port, for example with the default port 41532:
@@ -66,7 +66,7 @@ A saved address that isn't a Tailscale name, such as one for your own reverse pr
 
 ### Turning Tailscale off
 
-Turning **Tailscale** off keeps the saved address, but the server no longer uses it: it serves this computer only, or your network with **Public Network** on. Devices signed in through the address sign in again next time. The plugin then reminds you to press Control-C in the Terminal window running `tailscale serve`.
+Turning **Tailscale** off keeps the saved address, but the server no longer uses it: it serves this computer only, or your network with **Public Network** on. Devices signed in through the address sign in again next time. The plugin then reminds you to press Control-C in the Terminal window running `tailscale serve`, also when you turn it off before saving an address.
 
 Turning **Tailscale** on again uses the saved address, without pasting it again. The field shows it, so you can change it if this computer's name in Tailscale changed.
 
@@ -74,7 +74,7 @@ Turning **Tailscale** on again uses the saved address, without pasting it again.
 
 In the standalone server's management panel, the same switch and field are in **Settings → General**. Settings are saved only while the server is stopped, so the order there is different. The command doesn't need the server running:
 
-1. Turn on **Tailscale**, run the command and keep its window open.
+1. Turn on **Tailscale**, run the command and keep its window open. With **Public Network** on, the panel first asks to turn it off; the save then keeps the server on this computer only.
 2. Paste the `https://` address it printed in **HTTPS address**, and save.
 3. Start the server.
 

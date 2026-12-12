@@ -171,7 +171,7 @@ The Tailscale switch, the HTTPS address, and the command that forwards it.
 
 ![](docs/server_panel_tailscale.png)
 
-Turn on **Tailscale** here, run the `tailscale serve` command it shows in Terminal (a command window on Windows) and keep the window open, then paste the `https://….ts.net` address it prints in **HTTPS address** and save. The plugin doesn't install, run, read or change Tailscale; it only shows the command. Turning **Tailscale** off keeps the address for next time. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
+Turn on **Tailscale** here, run the `tailscale serve` command it shows in Terminal (on Windows, Terminal (Admin), as Tailscale's Serve examples do) and keep the window open, then paste the `https://….ts.net` address it prints in **HTTPS address** and save. The plugin doesn't install, run, read or change Tailscale; it only shows the command. Turning **Tailscale** off keeps the address for next time. **Tailscale** and **Public Network** are exclusive. Activity shows each Tailscale device's own address.
 
 Built-in HTTPS (your own certificate files) was removed. A server whose settings still use it doesn't start until you choose Tailscale or plain HTTP; see [Moving from built-in HTTPS](docs/remote-access.md#7-moving-from-built-in-https).
 

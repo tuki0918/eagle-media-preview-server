@@ -25,7 +25,7 @@ export interface AddressField {
  */
 export function TailscaleTab({ port, servePort, firstRun, tailscaleOn, windows = false, mode, problem = null, address, onCopyCommand, onOpenLink }: {
   port: number;
-  servePort: number;
+  servePort: number | null;
   /** No address saved yet: start, run, then paste the address it prints. */
   firstRun: boolean;
   tailscaleOn: boolean;

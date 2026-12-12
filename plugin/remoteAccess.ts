@@ -64,14 +64,27 @@ export const REMOTE_ACCESS_GUIDE_URL = "https://github.com/tuki0918/eagle-media-
  * The forwarding command the user runs, from the real ports (as externalUrl.cts serveCommandFor).
  * In the foreground: it runs while its window is open, and Control-C stops it.
  */
-export function serveCommand(servePort: number, port: number) {
-  return `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
+export function serveCommand(servePort: number | null, port: number) {
+  return servePort === null ? null : `tailscale serve --https=${servePort} --set-path=/ http://127.0.0.1:${port}`;
 }
 
-/** P of an address: 443 without a port. */
+const PORT_ERROR = "The port must be a number from 1 to 65535, without leading zeros.";
+
+/** The port of an address as typed; undefined without one. As externalUrl.cts, which refuses the rest. */
+function typedPort(externalUrl: unknown) {
+  const authority = /^https:\/\/([^/?#]*)\/?$/i.exec(String(externalUrl || "").trim())?.[1] ?? "";
+  return /^[^\[]*:([^:]*)$/.exec(authority)?.[1];
+}
+
+function validPort(port: string) {
+  return /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535;
+}
+
+/** P of an address: 443 without a port, null for a port the server refuses (no command then). */
 export function servePortOf(externalUrl: unknown) {
-  const match = /^https:\/\/[^/:?#]+:(\d+)\/?$/i.exec(String(externalUrl || "").trim());
-  return match ? Number(match[1]) : 443;
+  const port = typedPort(externalUrl);
+  if (port === undefined) return 443;
+  return validPort(port) ? Number(port) : null;
 }
 
 /** The one reminder in the tab once an address is saved: the panel can't see the forwarding. */
@@ -114,6 +127,8 @@ export function httpsAddressError(value: string, tailscaleOn: boolean): string |
   if (/[/?#]/.test(rest.replace(/\/$/, ""))) return "Enter only the address, ending in .ts.net, with nothing after it.";
   const host = rest.replace(/\/$/, "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return "Use the name address that ends in .ts.net, not the numbers.";
+  const port = typedPort(trimmed);
+  if (port !== undefined && !validPort(port)) return PORT_ERROR;
   return null;
 }
 

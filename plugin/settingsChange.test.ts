@@ -92,3 +92,15 @@ test("the served Tailscale address restarts the server: off and on with a saved 
   expect(serverRestartSettingsChanged(on, { externalUrl: undefined, tailscaleEnabled: undefined })).toBe(false);
   expect(serverRestartSettingsChanged({ host: "127.0.0.1", port: 41532, externalUrl: "" }, { tailscaleEnabled: true })).toBe(false);
 });
+
+test("a save writes the stored address and switch even when the address they serve is the same: on or off with no address, an address saved while off", () => {
+  const local = { host: "127.0.0.1", port: 41532, externalUrl: "" };
+  expect(settingsPayloadChanged(local, { ...local, tailscaleEnabled: true })).toBe(true);
+  expect(settingsPayloadChanged({ ...local, tailscaleEnabled: true }, { ...local, tailscaleEnabled: false })).toBe(true);
+  expect(settingsPayloadChanged({ ...local, tailscaleEnabled: false }, { ...local, externalUrl: "https://studio-mac.tail1234.ts.net" })).toBe(true);
+  // Nothing stored changes: no write. An absent switch with no address reads as off.
+  expect(settingsPayloadChanged(local, { ...local, tailscaleEnabled: false })).toBe(false);
+  expect(settingsPayloadChanged({ ...local, tailscaleEnabled: true }, { ...local, tailscaleEnabled: undefined })).toBe(false);
+  // The restart decision still follows the served address.
+  expect(serverRestartSettingsChanged(local, { tailscaleEnabled: true })).toBe(false);
+});

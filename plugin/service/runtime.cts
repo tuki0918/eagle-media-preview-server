@@ -431,9 +431,11 @@ function startBlockFor(settings: PluginSettings): StartBlock | null {
 
 async function prepareSettings(current: PluginSettings, change: SettingsInput, { resolveLegacyHttps = false }: LegacyHttpsWrite = {}) {
   // Only a resolution changes the HTTPS fields; any other save keeps them as stored.
-  const input: SettingsInput = resolveLegacyHttps
-    ? change
-    : Object.fromEntries(Object.entries(change).filter(([field]) => !(LEGACY_HTTPS_FIELDS as readonly string[]).includes(field)));
+  // An address or switch given as undefined is absent: it keeps the stored value (as the restart
+  // decision reads it), rather than dropping an explicit off.
+  const input: SettingsInput = Object.fromEntries(Object.entries(change).filter(([field, value]) =>
+    !(value === undefined && (field === "externalUrl" || field === "tailscaleEnabled"))
+    && (resolveLegacyHttps || !(LEGACY_HTTPS_FIELDS as readonly string[]).includes(field))));
   if (resolveLegacyHttps && input.httpsEnabled !== false) throw new Error("A resolution turns built-in HTTPS off");
   validateAuthUsersInput(input.authUsers);
   const next = withSessionSecret(normalizeSettings({ ...current, ...input }));

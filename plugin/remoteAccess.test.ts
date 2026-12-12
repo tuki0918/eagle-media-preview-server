@@ -85,6 +85,19 @@ test("HTTPS address errors", () => {
   assert.equal(httpsAddressError(`https://${DNS}:8443/`, true), null);
 });
 
+test("a port the server refuses (out of range, 0 or a leading zero) is a field error and gives no command; the default and a valid port give one", () => {
+  const PORT_ERROR = "The port must be a number from 1 to 65535, without leading zeros.";
+  for (const port of ["65536", "99999", "0", "0443"]) {
+    assert.equal(httpsAddressError(`https://${DNS}:${port}`, true), PORT_ERROR, port);
+    assert.equal(httpsAddressError(`https://${DNS}:${port}`, false), PORT_ERROR, port);
+    assert.equal(servePortOf(`https://${DNS}:${port}`), null, port);
+    assert.equal(serveCommand(servePortOf(`https://${DNS}:${port}`), 41532), null, port);
+  }
+  assert.equal(httpsAddressError(`https://${DNS}:65535`, true), null);
+  assert.equal(serveCommand(servePortOf(`https://${DNS}:65535`), 41532), "tailscale serve --https=65535 --set-path=/ http://127.0.0.1:41532");
+  assert.equal(serveCommand(servePortOf(`https://${DNS}`), 41532), "tailscale serve --https=443 --set-path=/ http://127.0.0.1:41532");
+});
+
 test("no keyboard hints and no middle-dot separators in any text the panel shows", () => {
   for (const text of allTexts()) {
     assert.doesNotMatch(text, /⌘|Ctrl\+|Cmd\+/, text);

@@ -21,6 +21,11 @@ export type SettingsPatch = Record<string, unknown>;
 export function settingsPayloadChanged(current: ServerRestartSettings | undefined, nextSettings: SettingsPatch) {
   if (!current) return true;
   if (Boolean(nextSettings.autoStart ?? current.autoStart) !== Boolean(current.autoStart)) return true;
+  // The stored address and switch, not only the address they serve: with no address both switch
+  // positions serve none, and an address saved while off serves none either, but each is a write.
+  const next = merged(current, nextSettings);
+  if (storedAddress(next.externalUrl) !== storedAddress(current.externalUrl)) return true;
+  if (switchOn(next) !== switchOn(current)) return true;
   return serverSettingsChanged(current, nextSettings);
 }
 
@@ -81,7 +86,13 @@ function merged(current: ServerRestartSettings, nextSettings: SettingsPatch) {
 // The address a server answers on: the saved one while Tailscale is on (an older file without the
 // switch: on when an address is saved), none while it is off. As externalUrl.cts servedExternalUrl.
 function servedAddress(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {
-  const address = typeof settings.externalUrl === "string" ? settings.externalUrl : settings.externalUrl == null ? "" : JSON.stringify(settings.externalUrl);
-  const on = typeof settings.tailscaleEnabled === "boolean" ? settings.tailscaleEnabled : address.replace(/^ +| +$/g, "") !== "";
-  return on ? address : "";
+  return switchOn(settings) ? storedAddress(settings.externalUrl) : "";
+}
+
+function storedAddress(value: unknown) {
+  return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+}
+
+function switchOn(settings: { externalUrl?: unknown; tailscaleEnabled?: unknown }) {
+  return typeof settings.tailscaleEnabled === "boolean" ? settings.tailscaleEnabled : storedAddress(settings.externalUrl).replace(/^ +| +$/g, "") !== "";
 }

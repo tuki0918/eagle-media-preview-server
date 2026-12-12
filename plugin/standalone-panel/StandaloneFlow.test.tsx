@@ -185,6 +185,39 @@ test("Tailscale off in the standalone panel keeps the address and serves this co
   assert.equal((await p.status()).servers[0].url, TAILSCALE);
 });
 
+test("standalone, a saved address with Tailscale off: Public Network on, then Tailscale on asks to turn Public Network off, and the save writes Tailscale on with this computer's bind, so the server starts on the address", async () => {
+  const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, tailscaleEnabled: false });
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirm);
+  const post = (path: string) => realFetch(`${p.url.origin}${path}`, { method: "POST", headers: { Authorization: `Bearer ${p.url.hash.slice(1)}`, Origin: p.url.origin } });
+  const tailscale = () => p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Tailscale"]')!;
+  assert.equal(tailscale().checked, false);
+  await toggle(p.container, "Public Network");
+  for (let tries = 0; tries < 100 && (await p.stored()).host !== "0.0.0.0"; tries += 1) await new Promise((done) => setTimeout(done, 20));
+  assert.equal((await p.stored()).host, "0.0.0.0");
+  await p.waitFor(() => !tailscale().disabled, "the switch saved");
+  await act(async () => { tailscale().click(); });
+  assert.match(String((confirm.mock.calls.at(-1) as unknown[] | undefined)?.[0]), /^Turn off Public Network\?\nTailscale and Public Network can't be on together\.$/);
+  assert.equal(tailscale().checked, true);
+  await p.save();
+  await p.waitFor(() => /Settings saved\./.test(p.text()), "the save");
+  assert.deepEqual([(await p.stored()).tailscaleEnabled, (await p.stored()).host, (await p.stored()).externalUrl], [true, "127.0.0.1", TAILSCALE]);
+  assert.equal((await post("/api/servers/0/start")).status, 200);
+  const server = (await p.status()).servers[0];
+  assert.equal(server.state, "running", server.error);
+  assert.equal(server.url, TAILSCALE);
+  assert.equal((await post("/api/servers/0/stop")).status, 200);
+});
+
+test("standalone: Cancel on the Public Network question leaves Tailscale off and Public Network on", async () => {
+  const p = await standalone({ authEnabled: true, authUsers: USERS, externalUrl: TAILSCALE, tailscaleEnabled: false, host: "0.0.0.0" });
+  vi.stubGlobal("confirm", vi.fn(() => false));
+  const tailscale = () => p.container.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Tailscale"]')!;
+  await act(async () => { tailscale().click(); });
+  assert.equal(tailscale().checked, false);
+  assert.equal((await p.stored()).host, "0.0.0.0");
+});
+
 const click = async (container: HTMLElement, label: string) => {
   const button = Array.from(container.querySelectorAll("button")).find((element) => element.textContent === label);
   assert.ok(button, `no "${label}" button: ${container.textContent}`);

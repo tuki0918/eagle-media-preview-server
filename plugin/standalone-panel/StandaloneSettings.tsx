@@ -368,7 +368,17 @@ export function StandaloneSettings({ server, pending, onPower, onSnapshot }: {
             disabled={locked}
             // The file says on or off (an older file with an address reads as on); off keeps the address.
             enabled={typeof draft.tailscaleEnabled === "boolean" ? draft.tailscaleEnabled : String(draft.externalUrl || "").trim() !== ""}
-            onEnabledChange={(tailscaleEnabled) => update({ tailscaleEnabled })}
+            onEnabledChange={(tailscaleEnabled) => {
+              // Tailscale and Public Network can't be on together (as the plugin's D2): turning
+              // Tailscale on asks to turn Public Network off, and the save writes this computer's bind.
+              if (tailscaleEnabled && (draft.host || "127.0.0.1") === "0.0.0.0") {
+                const d2 = dialogs.d2("same_network");
+                if (!window.confirm(`${d2.message}\n${d2.detail}`)) return;
+                update({ tailscaleEnabled, host: "127.0.0.1" });
+                return;
+              }
+              update({ tailscaleEnabled });
+            }}
             onChange={(externalUrl) => update({ externalUrl })}
             onCopy={(command) => void navigator.clipboard.writeText(command).catch((error) => showSettingsError(errorMessage(error)))}
           />

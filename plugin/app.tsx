@@ -861,8 +861,9 @@ function App() {
   }
 
   // The Tailscale switch: on keeps a saved address and uses it again; without one the tab shows the
-  // command and the field for the address it prints. Off keeps the address, and the
-  // reminder to stop the command follows when one was saved.
+  // command and the field for the address it prints. Off keeps the address. Leaving Tailscale is
+  // followed by the reminder to stop the command, which the tab showed while it was on, also before
+  // an address was saved.
   async function changeTailscaleMode(checked: boolean) {
     if (panelBusy()) return;
     if (checked) {
@@ -881,7 +882,7 @@ function App() {
     const patch = { tailscaleEnabled: false };
     updateSettings(patch);
     if (!await saveSettings({ patch, scoped: true })) return;
-    if (savedExternalUrl) await ask(dialogs.d3(windowName));
+    if (tailscaleOn) await ask(dialogs.d3(windowName));
   }
 
   async function changeSameNetwork(checked: boolean) {
@@ -896,7 +897,7 @@ function App() {
     }
     updateSettings(patch);
     if (!await saveSettings({ patch, scoped: true })) return;
-    if (leaving && savedExternalUrl) await ask(dialogs.d3(windowName));
+    if (leaving) await ask(dialogs.d3(windowName));
   }
 
   /**

@@ -290,13 +290,14 @@ test("turning Tailscale off keeps the address and reminds to stop the command; t
   } finally {
     p.close();
   }
-  // Without a saved address there is nothing to stop: no reminder.
-  const q = await panel({ status: stoppedLocal({ tailscaleEnabled: true }) });
+  // Before an address is saved the tab showed the command, which may be running: the reminder too.
+  const q = await panel({ status: stoppedLocal({ tailscaleEnabled: true }), answers: ["Done"] });
   try {
+    assert.ok(q.doc.querySelector('[data-testid="setupCommand"]'));
     q.toggle("Tailscale").click();
-    await waitFor(() => q.saves().length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(q.dialogs.length, 0);
+    await waitFor(() => q.dialogs.length === 1);
+    assert.deepEqual([q.saves().length, q.saves()[0].tailscaleEnabled], [1, false]);
+    assert.equal(q.dialogs[0].message, "Also stop Tailscale forwarding?");
   } finally {
     q.close();
   }
@@ -689,6 +690,81 @@ test("the real settings manager: off keeps the address in the file and renews th
     assert.equal(served[2], ORIGIN);
     assert.deepEqual([(await stored()).tailscaleEnabled, (await stored()).externalUrl], [true, ORIGIN]);
     assert.notEqual(await epoch(), afterOff);
+  } finally {
+    p.close();
+    await real.stop().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("first run before an address is saved: Public Network turns Tailscale off and reminds to stop the command the tab showed", async () => {
+  const p = await panel({ status: stoppedLocal({ tailscaleEnabled: true }), answers: ["Turn off and continue", "Turn on", "Done"] });
+  try {
+    assert.ok(p.doc.querySelector('[data-testid="setupCommand"]'));
+    p.toggle("Public Network").click();
+    await waitFor(() => p.dialogs.length === 3);
+    assert.deepEqual(p.dialogs.map((entry) => entry.message), ["Turn off Tailscale?", "Devices on this Wi-Fi connect without encryption.", "Also stop Tailscale forwarding?"]);
+    assert.deepEqual([p.saves()[0].host, p.saves()[0].tailscaleEnabled], ["0.0.0.0", false]);
+  } finally {
+    p.close();
+  }
+});
+
+test("an address with a port the server refuses: the field says so and the tab offers no command; a valid port gives its command", async () => {
+  const p = await panel({ status: stoppedTailscale({ externalUrl: `${ORIGIN}:65536`, tailscaleEnabled: true }) });
+  try {
+    await waitFor(() => /The port must be a number from 1 to 65535, without leading zeros\./.test(p.text()));
+    p.button("Show command")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(p.doc.querySelector('[data-testid="setupCommand"]'), null);
+    assert.doesNotMatch(p.text(), /--https=65536/);
+  } finally {
+    p.close();
+  }
+  const q = await panel({ status: stoppedTailscale({ externalUrl: `${ORIGIN}:8443`, tailscaleEnabled: true }) });
+  try {
+    await waitFor(() => Boolean(q.button("Show command")));
+    q.button("Show command")!.click();
+    await waitFor(() => q.doc.querySelector('[data-testid="setupCommand"]')?.textContent === "tailscale serve --https=8443 --set-path=/ http://127.0.0.1:41532");
+    assert.doesNotMatch(q.text(), /The port must be/);
+  } finally {
+    q.close();
+  }
+});
+
+test("the real settings manager on an empty localhost file: Tailscale on writes the switch, shows the command and leaves the running server as it is; off writes it and reminds to stop the command", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(path.join(tmpdir(), "emps-firstrun-"));
+  const filePath = path.join(dir, "settings.json");
+  await writeFile(filePath, JSON.stringify({ settingsVersion: 2, sessionSecret: "firstrun-test-secret-0123456789abcdef", host: "127.0.0.1", port: 41532, authEnabled: true, authUsers: [{ username: "admin", role: "admin", passwordHash: hashPassword("pass-1234") }], externalUrl: "" }, null, 2));
+  const served: string[] = [];
+  const viewerServerFactory = (options: Json) => {
+    served.push(options.externalUrl);
+    let state = "stopped";
+    return { start: async () => { state = "running"; }, stop: async () => { state = "stopped"; }, status: () => ({ state, host: options.host, port: options.port }) };
+  };
+  const real = createServerManager({ settingsStore: createSettingsStore({ filePath }), viewerServerFactory, lanAddressProvider: () => [] });
+  const p = await panel({ status: {}, answers: ["Done"], real });
+  const stored = async () => JSON.parse(await readFile(filePath, "utf8"));
+  try {
+    assert.equal(p.toggle("Tailscale").checked, false);
+    power(p);
+    await waitFor(() => served.length === 1);
+    await waitFor(() => !p.toggle("Tailscale").disabled);
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.saves().length === 1);
+    await waitFor(() => p.toggle("Tailscale").checked && Boolean(p.doc.querySelector('[data-testid="setupCommand"]')));
+    assert.equal((await stored()).tailscaleEnabled, true);
+    assert.deepEqual(served, [""], "nothing to serve yet: no restart");
+    assert.deepEqual(p.names(), ["start", "save"]);
+    await waitFor(() => !p.toggle("Tailscale").disabled);
+    p.toggle("Tailscale").click();
+    await waitFor(() => p.dialogs.length === 1);
+    assert.equal((await stored()).tailscaleEnabled, false);
+    assert.equal(p.dialogs[0].message, "Also stop Tailscale forwarding?");
+    await waitFor(() => !p.toggle("Tailscale").checked);
+    assert.deepEqual(served, [""]);
   } finally {
     p.close();
     await real.stop().catch(() => {});

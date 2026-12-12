@@ -127,6 +127,31 @@ test("on without an address saves the setting and serves nothing", async () => {
   assert.deepEqual(m.served, [""]);
 });
 
+test("a save that gives the address or the switch as undefined keeps them: an explicit off stays off on disk and after a restart, with no new epoch", async () => {
+  const m = await manager({ externalUrl: ORIGIN, tailscaleEnabled: false });
+  await m.real.init();
+  await m.real.saveSettings({ autoStart: true });
+  await m.real.start();
+  const before = await m.epoch();
+  await m.real.saveSettings({ tailscaleEnabled: undefined, externalUrl: undefined });
+  const stored = await m.stored();
+  assert.deepEqual([stored.tailscaleEnabled, stored.externalUrl], [false, ORIGIN]);
+  assert.equal(await m.epoch(), before);
+  await m.real.restart();
+  assert.deepEqual(m.served, ["", ""]);
+});
+
+test("the address check refuses the ports the command can't use: out of range or with leading zeros, as the panel's field does", () => {
+  const { normalizeExternalUrl, servePortOf } = require(`${GENERATED}/externalUrl.cjs`);
+  for (const port of ["65536", "0", "0443", "99999"]) {
+    assert.throws(() => normalizeExternalUrl(`${ORIGIN}:${port}`), /The port must be a number from 1 to 65535, without leading zeros/);
+    assert.equal(servePortOf(`${ORIGIN}:${port}`), null);
+  }
+  assert.equal(servePortOf(ORIGIN), 443);
+  assert.equal(servePortOf(`${ORIGIN}:8443`), 8443);
+  assert.equal(servePortOf(`${ORIGIN}:65535`), 65535);
+});
+
 test("the CLI shows the command for a server with an address, foreground with Control-C to stop it, and runs nothing; without one it shows none", async () => {
   for (const [label, external, command] of [["no address", [], false], ["--external-url", ["--external-url", ORIGIN], true]] as const) {
     const dir = await workspace();
