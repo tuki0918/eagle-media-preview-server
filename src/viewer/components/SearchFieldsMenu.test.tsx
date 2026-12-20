@@ -38,6 +38,9 @@ afterEach(async () => {
 
 async function openMenu() {
   const trigger = container.querySelector<HTMLButtonElement>("#searchFieldsButton")!;
+  // Let a previous close finish first: Radix returns focus to the trigger in a setTimeout(0), and if
+  // that runs after the reopen, the focus counts as outside the new menu and dismisses it (flaky on CI).
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await act(async () => {
     trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
   });
