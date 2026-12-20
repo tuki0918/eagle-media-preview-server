@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { SlideshowDialog, SlideshowPlayer } from "./Slideshow";
+import { SlideshowDialog, SlideshowLauncher, SlideshowPlayer } from "./Slideshow";
+import { appliedQueryKey, getSearchControlsState, setSearchControlsState, type AppliedQuery } from "../searchControlsState";
+import { setResultSurfaceState } from "../resultSurfaceState";
 import type { EagleItem } from "../types";
 import type { SlideshowQuery, SlideshowSettings } from "../slideshow";
 
@@ -470,4 +472,72 @@ test("the launcher slides with the desktop sidebar instead of jumping ahead of i
   // The content follows the sidebar gap's width transition; the fixed launcher must use the same timing.
   expect(sidebar).toContain("relative w-[var(--sidebar-width)] bg-sidebar transition-[width] duration-100 ease-out");
   expect(css).toMatch(/\.slideshow-launcher \{\s*transition: left 100ms cubic-bezier\(0, 0, 0\.2, 1\);/);
+});
+
+// The launcher plays the list as last loaded (appliedQuery), and ends when another list is asked for.
+const applied: AppliedQuery = { libraryId: "lib-A", sessionEpoch: 3, query: "fox", searchField: "annotation", tags: ["wild"], folderId: "folder-1", smartFolderId: "", ext: "jpg", rating: "3", sort: "", order: "" };
+function showList(overrides: Partial<ReturnType<typeof getSearchControlsState>> = {}) {
+  setResultSurfaceState({ kind: "list", items: [{ id: "shown", ext: "jpg" }], onOpenPreview: () => {}, viewMode: "tiles" });
+  // The live controls differ from the applied list (the user typed after it loaded).
+  setSearchControlsState({ ...getSearchControlsState(), searchQuery: "typed later", selectedExt: "png", appliedQuery: applied, listQueryKey: appliedQueryKey(applied), ...overrides });
+}
+async function startLauncher() {
+  await act(async () => { button("Slideshow").click(); });
+  const start = Array.from(document.querySelectorAll("button")).find((element) => element.textContent === "START")!;
+  await act(async () => { start.click(); });
+}
+
+test("the launcher is off until a list has loaded, and plays the applied list with its library, not the live controls", async () => {
+  setResultSurfaceState({ kind: "list", items: [{ id: "shown", ext: "jpg" }], onOpenPreview: () => {}, viewMode: "tiles" });
+  setSearchControlsState({ ...getSearchControlsState(), appliedQuery: null, listQueryKey: "pending" });
+  await act(async () => { root.render(<SlideshowLauncher />); });
+  expect(button("Slideshow").disabled).toBe(true);
+
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ items: [{ id: "a", ext: "jpg" }], total: 1, searchFields: "annotation" })));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { showList(); });
+  expect(button("Slideshow").disabled).toBe(false);
+  await startLauncher();
+  const params = new URLSearchParams(String(fetcher.mock.calls[0][0]).split("?")[1]);
+  expect(Object.fromEntries([...params].filter(([key]) => key !== "offset" && key !== "limit"))).toEqual({ q: "fox", searchFields: "annotation", tags: "wild", folderId: "folder-1", ext: "jpg", rating: "3" });
+  expect(fetcher.mock.calls[0][1]?.headers).toEqual({ "X-Library-Id": "lib-A" });
+});
+
+test("the slideshow closes and cancels its pending page when another list (or none) is asked for, and stays for the same list", async () => {
+  const signals: AbortSignal[] = [];
+  const released: Array<() => void> = [];
+  vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+    signals.push(init!.signal!);
+    return new Promise<Response>((resolve) => {
+      released.push(() => resolve(new Response(JSON.stringify({ items: [{ id: "late", ext: "jpg" }], total: 1, searchFields: "annotation" }))));
+    });
+  }));
+  showList();
+  await act(async () => { root.render(<SlideshowLauncher />); });
+  await startLauncher();
+  expect(document.querySelector('[aria-label="Slideshow player"]')).not.toBeNull();
+
+  // The same list loaded again (an upload refresh): the applied snapshot is cleared while it loads,
+  // but the list asked for is the same one, so the slideshow keeps playing.
+  await act(async () => { setSearchControlsState({ ...getSearchControlsState(), appliedQuery: null }); });
+  expect(document.querySelector('[aria-label="Slideshow player"]')).not.toBeNull();
+
+  // Search in waits for one rating (no request), or a sign-out or library switch: no list at all.
+  await act(async () => { setSearchControlsState({ ...getSearchControlsState(), listQueryKey: "" }); });
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(signals.length).toBeGreaterThan(0);
+  expect(signals.every((signal) => signal.aborted)).toBe(true);
+  // A page released afterwards shows nothing.
+  await act(async () => { for (const release of released) release(); });
+  expect(document.querySelector("img")).toBeNull();
+});
+
+test("a same-scope list in a new viewer session (another epoch) also closes the slideshow", async () => {
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  showList();
+  await act(async () => { root.render(<SlideshowLauncher />); });
+  await startLauncher();
+  const next = { ...applied, sessionEpoch: applied.sessionEpoch + 1 };
+  await act(async () => { setSearchControlsState({ ...getSearchControlsState(), appliedQuery: null, listQueryKey: appliedQueryKey(next) }); });
+  expect(document.querySelector("dialog")).toBeNull();
 });

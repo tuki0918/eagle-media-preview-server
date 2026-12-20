@@ -34,6 +34,7 @@ import {
   toggleFilters,
 } from "../shellActions";
 import { SearchIcon } from "./Icons";
+import { SearchFieldsMenu } from "./SearchFieldsMenu";
 import { TagChips } from "./TagChips";
 import { TagSuggestions } from "./TagSuggestions";
 
@@ -87,13 +88,17 @@ export function SearchControls({
       hidden={!displayFiltersOpen}
     >
       <div className="search-row grid items-stretch gap-3 max-[540px]:gap-2">
-        <InputGroup className="search-box min-h-[46px] rounded-xl transition-colors hover:bg-muted/20 max-[540px]:min-h-11">
-          <SearchInput value={displaySearchQuery} />
-          <InputGroupAddon>
-            <Search />
-          </InputGroupAddon>
-          <TagSuggestions />
-        </InputGroup>
+        <div className="flex min-w-0 items-stretch gap-2">
+          <InputGroup className="search-box min-h-[46px] min-w-0 flex-1 rounded-xl transition-colors hover:bg-muted/20 max-[540px]:min-h-11">
+            <SearchInput value={displaySearchQuery} />
+            <InputGroupAddon>
+              <Search />
+            </InputGroupAddon>
+            <TagSuggestions />
+          </InputGroup>
+          {/* "Search in": only when the server offers it; off in smart folders, which ignore the text. */}
+          {state.searchFieldsAvailable ? <SearchFieldsMenu disabled={Boolean(state.selectedSmartFolderId)} /> : null}
+        </div>
         <TagChips />
       </div>
 

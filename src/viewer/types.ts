@@ -73,8 +73,8 @@ export interface ConnectResponse {
   uploadMaxBytes?: number;
   /** The server can't change the library (the standalone server): everyone may only browse. */
   readOnly?: boolean;
-  /** Optional server features; `sort` is the experimental sort. */
-  features?: { sort?: boolean };
+  /** Optional server features; `sort` is the experimental sort, `searchFields` the "Search in" choice. */
+  features?: { searchFields?: boolean; sort?: boolean };
   /** With the experimental sort, how far the server's background index of this library has got. */
   sortIndex?: SortIndexState;
 }
@@ -126,6 +126,8 @@ export interface LoadItemsResponse {
    * the server's index is missing some items, so the list may be short.
    */
   sort?: { complete?: boolean; status?: "failed" | "indexing" | "ready"; loaded?: number; total?: number };
+  /** The field a limited search ("Search in") was answered for; absent for every other listing. */
+  searchFields?: string;
 }
 
 export interface TagSuggestionApiItem {

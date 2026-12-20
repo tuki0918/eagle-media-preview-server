@@ -2,6 +2,12 @@ import { DEFAULT_VIEW_MODE } from "./constants";
 import type { ListFilters } from "./components/ResultList";
 import type { EagleItem, ViewerMode } from "./types";
 
+export interface ResultMessageAction {
+  id?: string;
+  label: string;
+  onClick: () => void;
+}
+
 export type ResultSurfaceState =
   | {
     kind: "list";
@@ -11,6 +17,8 @@ export type ResultSurfaceState =
     viewMode: ViewerMode;
   }
   | {
+    /** Buttons under the message (e.g. Retry). */
+    actions?: ReadonlyArray<ResultMessageAction>;
     className?: string;
     detail?: string;
     kind: "message";

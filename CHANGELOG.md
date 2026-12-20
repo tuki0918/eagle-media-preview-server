@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Search in:** a button beside the search box limits the search text to an item's **Name** (every word), **Note**, or **URL** (the text as one piece), or keeps **All fields**, the default and unchanged search. The choice is remembered in the browser and shown in the results header; Reset filters and Clear filters return it to All fields. Filters still apply, with one rating at a time, and a limited search is shown in the default order. Through the plugin each page is one Eagle `item/get`; the standalone server matches the items it has read, still leaving out locked folders. `GET /api/items` takes `searchFields` (`name`, `annotation`, or `url`), and `/api/connect` and `/api/health` advertise `features.searchFields`. As with the plugin's other listings, items in password-protected folders can appear through the plugin.
 - Editors and Admins can add, change, and clear an item's note (annotation) and source URL from the preview panel. URLs can be web links (`https://…`) or app links such as `eagle://item/…`; `javascript:`, `data:`, `file:`, and similar schemes are rejected. Saving an empty value clears the field. The list view shows the new value right away, and the access log records which fields were edited. `POST /api/items/:id/metadata` now accepts `annotation` and `url`.
 
 ## [0.8.2] - 2026-12-04

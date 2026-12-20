@@ -1,6 +1,7 @@
 import { ApiError, connectedLibraryHeaders } from "./api";
 import { browserImageExts, playableAudioExts, playableVideoExts } from "./constants";
 import { itemQueryParams, type ItemQueryState } from "./itemQuery";
+import { normalizeSearchField, searchFieldLabel } from "./searchFieldsState";
 import type { EagleItem, LoadItemsResponse } from "./types";
 
 export type SlideshowEffect = "none" | "fade" | "slide";
@@ -10,7 +11,10 @@ const SLIDESHOW_SETTINGS_KEY = "eagleSlideshowSettings";
 const SLIDESHOW_PAGE_SIZE = 30;
 // While the server indexes the library for a sort, a page is asked for again this often.
 const SORT_INDEXING_RETRY_MS = 1500;
-export type SlideshowQuery = Omit<ItemQueryState, "offset" | "limit">;
+export type SlideshowQuery = Omit<ItemQueryState, "offset" | "limit"> & {
+  /** The library the list was shown from: every page asks for it, never whichever is connected later. */
+  libraryId?: string;
+};
 
 export function readSlideshowSettings(): SlideshowSettings {
   try {
@@ -37,11 +41,13 @@ export function slideshowMediaKind(item: EagleItem) {
   return browserImageExts.has(ext) ? "image" : "thumbnail";
 }
 
-type PageLoader = (params: URLSearchParams, signal: AbortSignal) => Promise<LoadItemsResponse>;
-async function fetchPage(params: URLSearchParams, signal: AbortSignal): Promise<LoadItemsResponse> {
-  const response = await fetch(`/api/items?${params}`, { credentials: "same-origin", headers: connectedLibraryHeaders(), signal });
+type PageLoader = (params: URLSearchParams, signal: AbortSignal, libraryId?: string) => Promise<LoadItemsResponse>;
+async function fetchPage(params: URLSearchParams, signal: AbortSignal, libraryId?: string): Promise<LoadItemsResponse> {
+  // The server refuses a page of another library (409 LIBRARY_CHANGED), which ends the slideshow.
+  const headers = libraryId === undefined ? connectedLibraryHeaders() : libraryId ? { "X-Library-Id": libraryId } : {};
+  const response = await fetch(`/api/items?${params}`, { credentials: "same-origin", headers, signal });
   const data = await response.json();
-  if (!response.ok) throw new ApiError(response.status, data?.error || `HTTP ${response.status}`);
+  if (!response.ok) throw new ApiError(response.status, data?.error || `HTTP ${response.status}`, typeof data?.code === "string" ? data.code : "");
   return data;
 }
 
@@ -125,8 +131,20 @@ export class SlideshowSource {
   // A sorted page that the server answered in the default order (index still building) is never
   // kept: it would mix with sorted pages. Wait for the index instead, and fail if it can't sort.
   private async loadSorted(params: URLSearchParams, signal: AbortSignal): Promise<LoadItemsResponse> {
+    const searchField = normalizeSearchField(params.get("searchFields"));
     for (;;) {
-      const data = await this.loader(params, signal);
+      let data: LoadItemsResponse;
+      try {
+        data = await this.loader(params, signal, this.query.libraryId);
+      } catch (error) {
+        if (!searchField || signal.aborted) throw error;
+        throw new Error(`Search in ${searchFieldLabel(searchField)} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // A limited search is played only from pages answered for its field (an older server ignores
+      // searchFields and would answer every item).
+      if (searchField && data?.searchFields !== searchField) {
+        throw new Error(`Search in ${searchFieldLabel(searchField)} failed: this server didn't limit the search.`);
+      }
       if (data?.sort?.status === "failed") throw new Error("Sorting is unavailable right now. Please retry.");
       // Sorted pages were asked for, but the server no longer sorts (Advanced Sort turned off).
       if (params.has("sort") && !data?.sort) throw new Error("Sorting was turned off. Reload the page to continue.");

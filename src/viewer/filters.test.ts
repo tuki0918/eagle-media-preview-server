@@ -26,6 +26,13 @@ describe("filter state helpers", () => {
     expect(activeFilterLabels(emptyFilters({ rating: "5,0,4" }))).toEqual(["★5,4, None"]);
   });
 
+  test("names the Search in field next to the search text", () => {
+    expect(activeFilterLabels({ ...emptyFilters({ query: "fox", ext: "jpg" }), searchField: "annotation" })).toEqual(['"fox" in Note', "JPG"]);
+    expect(activeFilterLabels({ ...emptyFilters({ query: "fox" }), searchField: null })).toEqual(['"fox"']);
+    // The choice is not a filter: Reset and the filter count don't change because of it alone.
+    expect(hasResettableFilters(emptyFilters())).toBe(false);
+  });
+
   test("parses, formats, and toggles multi-select ratings", () => {
     expect(parseRatingFilter("")).toEqual([]);
     expect(parseRatingFilter("3")).toEqual([3]);

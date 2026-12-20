@@ -6,6 +6,7 @@ import { DEFAULT_SIDEBAR_WIDTH, readSavedSidebarWidth, writeSavedSidebarWidth, s
 import { findFolderById } from "../folderTree";
 import { getResultsStatusState, subscribeResultsStatusState } from "../resultsStatusState";
 import { getSearchControlsState, subscribeSearchControlsState } from "../searchControlsState";
+import { searchFieldLabel } from "../searchFieldsState";
 import { getTagChipsState, subscribeTagChipsState } from "../tagChipsState";
 import { getTagListState, subscribeTagListState } from "../tagListState";
 import { buildTagSections } from "../tagOverview";
@@ -65,8 +66,12 @@ export function ViewerShellLayout({ hidden = true }: ViewerShellLayoutProps) {
     rating: searchState.selectedRating,
     sort: searchState.sortAvailable ? searchState.selectedSort : "",
     order: searchState.selectedOrder,
+    searchField: searchState.section === "tags" ? null : searchState.listSearchField,
   });
   const showingTags = searchState.section === "tags";
+  // The field the shown results' search is limited to ("Search in"); none for All fields, no text or
+  // a smart folder. Shown without opening the menu or the filter panel (adapted from 27da7bf).
+  const appliedScope = showingTags ? null : searchState.listSearchField ?? null;
   const inSmartFolder = Boolean(searchState.selectedSmartFolderId);
   const tagSearchFilters = tagListState.query.trim() ? [`"${tagListState.query.trim()}"`] : [];
   const tagTotal = useMemo(() => buildTagSections(tagListState.overview).total, [tagListState.overview]);
@@ -123,6 +128,16 @@ export function ViewerShellLayout({ hidden = true }: ViewerShellLayoutProps) {
                 >
                   {headerCount.toLocaleString()}
                 </span>
+                {appliedScope ? (
+                  <span
+                    id="appliedSearchScope"
+                    className="shrink-0 rounded-full bg-primary/10 px-2 py-[3px] text-[11px] font-semibold leading-none text-primary"
+                    title={`Search in: ${searchFieldLabel(appliedScope)}`}
+                    aria-label={`Search in: ${searchFieldLabel(appliedScope)}`}
+                  >
+                    in {searchFieldLabel(appliedScope)}
+                  </span>
+                ) : null}
               </button>
               <div className="flex min-w-0 items-center justify-end gap-1">
                 <UploadButton />

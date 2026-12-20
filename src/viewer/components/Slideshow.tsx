@@ -7,8 +7,7 @@ import { displayFileName } from "../format";
 import { bindMediaSession } from "../mediaSession";
 import { subscribeDisplaySettingsReset } from "../displayPreferences";
 import { getResultSurfaceState, subscribeResultSurfaceState } from "../resultSurfaceState";
-import { getSearchControlsState } from "../searchControlsState";
-import { getTagChipsState } from "../tagChipsState";
+import { appliedQueryKey, getSearchControlsState, subscribeSearchControlsState } from "../searchControlsState";
 import { DEFAULT_SLIDESHOW_SETTINGS, readSlideshowSettings, saveSlideshowSettings, SlideshowSource, slideshowMediaKind, type SlideshowQuery, type SlideshowSettings } from "../slideshow";
 import type { EagleItem } from "../types";
 import { settingsDialogClassName, settingsDialogCloseClassName, settingsDialogFieldClassName, settingsDialogFooterClassName, settingsDialogHeaderClassName, settingsDialogPanelClassName, settingsDialogPrimaryButtonClassName, settingsDialogSelectClassName, settingsDialogTitleClassName } from "./settingsDialogStyles";
@@ -19,12 +18,36 @@ const sideNavButton = "pointer-events-auto inline-grid size-12 shrink-0 place-it
 
 export function SlideshowLauncher() {
   const surface = useSyncExternalStore(subscribeResultSurfaceState, getResultSurfaceState, getResultSurfaceState);
-  const [query, setQuery] = useState<SlideshowQuery | null>(null);
-  const close = useCallback(() => setQuery(null), []);
-  const available = surface.kind === "list" && surface.items.length > 0;
+  const search = useSyncExternalStore(subscribeSearchControlsState, getSearchControlsState, getSearchControlsState);
+  // The slideshow plays the list as it was last loaded (appliedQuery), never the live controls, and
+  // remembers which list that was.
+  const [opened, setOpened] = useState<{ key: string; query: SlideshowQuery } | null>(null);
+  const close = useCallback(() => setOpened(null), []);
+  const available = surface.kind === "list" && surface.items.length > 0 && Boolean(search.appliedQuery);
+  // Another list was asked for (a new search, a library switch or sign-out, or no list at all): the
+  // slideshow of the old one ends at once, and its cleanup cancels every page it still awaits.
+  const stale = opened !== null && search.listQueryKey !== opened.key;
+  useEffect(() => {
+    if (stale) setOpened(null);
+  }, [stale]);
   const open = () => {
-    const search = getSearchControlsState();
-    setQuery({ query: search.searchQuery, tags: [...getTagChipsState().tags], folderId: search.selectedFolderId, smartFolderId: search.selectedSmartFolderId, ext: search.selectedExt, rating: search.selectedRating, sort: search.sortAvailable ? search.selectedSort : "", order: search.selectedOrder });
+    const applied = getSearchControlsState().appliedQuery;
+    if (!applied) return;
+    setOpened({
+      key: appliedQueryKey(applied),
+      query: {
+        query: applied.query,
+        searchField: applied.searchField,
+        tags: [...applied.tags],
+        folderId: applied.folderId,
+        smartFolderId: applied.smartFolderId,
+        ext: applied.ext,
+        rating: applied.rating,
+        sort: applied.sort,
+        order: applied.order,
+        libraryId: applied.libraryId,
+      },
+    });
   };
   return (
     <>
@@ -33,7 +56,7 @@ export function SlideshowLauncher() {
           <Presentation className="size-[18px]" aria-hidden="true" />
         </button>
       </div>
-      {query ? <SlideshowDialog query={query} onClose={close} /> : null}
+      {opened && !stale ? <SlideshowDialog query={opened.query} onClose={close} /> : null}
     </>
   );
 }

@@ -251,7 +251,7 @@ Differences from the proposal above:
 
 - **Sorting needs no index of Eagle's.** The backend keeps every item in memory, so it hands the server its own sort index (`backend.sortIndexes`, shaped like `libraryIndex.cts`'s). Advanced Sort works in standalone mode without an index of Eagle's, and nothing is read twice. (Later: it is offered only with Advanced Sort on, `experimentalSort` in `settings.json`, as in the plugin; the library is read in full either way, since lists, filters, and search need it. The type menu counts from memory in both cases.)
 - **Files are refused, not just hidden.** The media code asks `backend.isItemServable(id)` first; an item in the trash or in a locked folder answers `404` on `/api/items/<id>/file|thumb` and `/file/<id>`. (Through Eagle, a trashed item's file is still served from its folder, as before.)
-- **Locked folders.** An item in any locked folder (or one inside it) is hidden, even if it is also in an unlocked one. Password fields are stripped from every folder sent.
+- **Locked folders.** An item in any locked folder (or one inside it) is hidden, even if it is also in an unlocked one, from every listing, search and total, Search in included. Password fields are stripped from every folder sent.
 - **Smart folders are not listed at all** until the evaluator (5.4) exists, rather than listed and disabled.
 - **Search** follows Eagle's `item/query` operators (all words, `-word`, `"phrase"`, `a OR b`) over name, notes, extension, URL, tags, folder names and descriptions, and comments. It doesn't search OCR text, camera, or font names.
 - **Folder `imageCount`** counts items directly in the folder. Whether Eagle's count includes sub-folders is still to be checked against Eagle (see 11).

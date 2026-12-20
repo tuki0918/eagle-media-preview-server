@@ -49,6 +49,8 @@ interface ViewerServerOptions {
   trustForwardedFor?: boolean;
   /** Experimental: sort item lists with an in-memory index of the open library, built on first use. */
   experimentalSort?: boolean;
+  /** "Search in" through Eagle (the plugin). Defaults to PLUGIN_SEARCH_IN; standalone always has it. */
+  pluginSearchIn?: boolean;
   /** How long a sorted request waits for the index before answering with its progress. */
   sortIndexWaitMs?: number;
   /** How long an index update may go without progress before item types are taken from Eagle. */
@@ -201,6 +203,10 @@ interface EagleClient {
     offset?: string | number;
     rating?: string | null;
     tags?: string[];
+    /** "Search in": at most one of these (see /api/items). */
+    nameWords?: string[];
+    annotation?: string;
+    url?: string;
   }): Promise<unknown>;
   listTags(options: { limit?: string | number; query?: string }): Promise<unknown>;
   searchItems(options: { limit?: string | number; offset?: string | number; query: string }): Promise<unknown>;
@@ -266,6 +272,8 @@ interface ApiContext {
   getSession: () => LibraryBackend;
   libraryAccess: LibraryAccessPolicy;
   libraryId: (libraryPath: unknown) => string;
+  /** Whether this request's backend serves "Search in"; one decision for advertising and serving. */
+  searchFieldsSupported: () => boolean;
 }
 
 const defaultPublicDir = resolveDefaultPublicDir();
@@ -292,6 +300,11 @@ const ITEM_TYPES_UPLOAD_SETTLE_MS = 15 * 1000;
 const itemTypesSettleUntil = new WeakMap<object, number>();
 // How long a sorted request waits for the index before answering in Eagle's order with progress.
 const SORT_INDEX_WAIT_MS = 1000;
+// "Search in" through Eagle's item/get (the plugin). The one switch for both the advertised feature
+// and /api/items; the standalone server always has it.
+const PLUGIN_SEARCH_IN = true;
+// The fields "Search in" can limit a search to (`searchFields` on /api/items).
+const SEARCH_FIELDS = new Set(["name", "annotation", "url"]);
 // An index update hears from Eagle every second or so; one that gets nowhere for this long has
 // stalled (a NAS listing that hangs, say), so item types are taken from Eagle's scan instead.
 const SORT_INDEX_STALL_MS = 15 * 1000;
@@ -369,6 +382,7 @@ function createViewerServer({
   libraryUserRules = [],
   trustForwardedFor = false,
   experimentalSort = false,
+  pluginSearchIn = PLUGIN_SEARCH_IN,
   sortIndexWaitMs = SORT_INDEX_WAIT_MS,
   sortIndexStallMs = SORT_INDEX_STALL_MS,
   uploadMaxBytes = MAX_UPLOAD_BYTES,
@@ -656,6 +670,7 @@ function createViewerServer({
           getSession: () => selected,
           libraryAccess,
           libraryId,
+          searchFieldsSupported: () => searchFieldsSupported(selected, pluginSearchIn),
           sortIndexes: selectedSortIndexes,
           sortIndexCheck: selectedSortIndexes === sortIndexes ? sortIndexCheck : sortIndexCheckFor(selectedSortIndexes),
           sortIndexStallMs,
@@ -1121,7 +1136,7 @@ async function cachedItemTypes(
   return { complete: scan.complete && !scan.stopped, items: scan.items };
 }
 
-async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
+async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { auth, confirmLibraryBeforeWrite, getSession, libraryAccess, libraryGeneration, libraryId, searchFieldsSupported, sortIndexes, sortIndexCheck, sortIndexStallMs, sortIndexWaitMs, uploadMaxBytes }: ApiContext & { auth: AuthContext }) {
   const session = getSession();
 
   if (url.pathname === "/api/connect") {
@@ -1129,7 +1144,7 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       sendMethodNotAllowed(res, ["POST"]);
       return;
     }
-    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null);
+    await handleConnect(req, res, session, libraryId, libraryAccess, authenticatedUser(req, auth), hasUploadAccess(req, auth) ? uploadMaxBytes : undefined, sortIndexes ? sortIndexCheck() : null, searchFieldsSupported());
     return;
   }
 
@@ -1155,6 +1170,7 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       // Changing the upload permission keeps sessions valid, so open viewers learn about it here.
       permissions: permissionsForUser(authenticatedUser(req, auth), { authenticated: true, readOnly: auth.readOnly }),
       uploadMaxBytes: hasUploadAccess(req, auth) ? uploadMaxBytes : undefined,
+      ...featuresField(Boolean(sortIndexes), searchFieldsSupported()),
       // Lets open viewers enable sorting once the background index is ready. Asking also restarts
       // a failed build and follows a library switch.
       ...sortIndexField(libraryStatus === "shared" && libraryInfo?.path ? checkSortIndex(String(libraryInfo.path)) : null),
@@ -1185,6 +1201,12 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       sendMethodNotAllowed(res, ["GET"]);
       return;
     }
+    // "Search in": one field, checked before anything else (docs/EAGLE_PLUGIN_SPEC.md).
+    const searchFieldValues = url.searchParams.getAll("searchFields");
+    if (searchFieldValues.length && (searchFieldValues.length > 1 || !SEARCH_FIELDS.has(searchFieldValues[0]))) {
+      sendJson(res, 400, { error: "searchFields must be one of name, annotation or url", code: "INVALID_SEARCH_FIELDS" });
+      return;
+    }
     const query = url.searchParams.get("q")?.trim();
     const offset = boundedInteger(url.searchParams.get("offset"), 0, 0, MAX_ITEMS_OFFSET);
     const limit = boundedInteger(url.searchParams.get("limit"), DEFAULT_ITEMS_LIMIT, 1, MAX_ITEMS_LIMIT);
@@ -1196,6 +1218,30 @@ async function handleApi(req: IncomingMessage, url: URL, res: ServerResponse, { 
       url.searchParams.get("folderId") || url.searchParams.get("ext") || url.searchParams.get("rating") || tags.length,
     );
     const folderId = url.searchParams.get("folderId");
+    // It applies only to a search outside smart folders; otherwise this is a plain listing.
+    const searchField = searchFieldValues.length && query && !smartFolderId ? searchFieldValues[0] : "";
+    if (searchField) {
+      if (parseRatingFilter(url.searchParams.get("rating")).length > 1) {
+        sendJson(res, 400, { error: "Search in works with one rating at a time", code: "SEARCH_FIELDS_ONE_RATING" });
+        return;
+      }
+      if (!searchFieldsSupported()) {
+        sendJson(res, 400, { error: "This server can't limit a search to one field", code: "SEARCH_FIELDS_UNSUPPORTED" });
+        return;
+      }
+      // Exactly one listing call, in the backend's own order (no sort); its page is answered as it is.
+      const result = await session.listItems({
+        offset,
+        limit,
+        ...folderScope(folderId),
+        ext: url.searchParams.get("ext"),
+        rating: url.searchParams.get("rating"),
+        tags,
+        ...(searchField === "name" ? { nameWords: query!.split(/\s+/).filter(Boolean) } : searchField === "annotation" ? { annotation: query } : { url: query }),
+      });
+      sendJson(res, 200, { ...(result as object), searchFields: searchField });
+      return;
+    }
     // Smart folders keep Eagle's order; their rules are evaluated only by Eagle.
     const sort = sortIndexes && !smartFolderId ? parseIndexSort(url.searchParams.get("sort"), url.searchParams.get("order")) : null;
     let sortStatus: { loaded?: number; status: string; total?: number } | undefined;
@@ -1713,7 +1759,7 @@ function sendLoginRateLimited(res: ServerResponse, retryAfterSeconds: number) {
 }
 
 // The Eagle API connection is fixed server-side; viewer clients can only check it, never repoint it.
-async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null) {
+async function handleConnect(req: IncomingMessage, res: ServerResponse, session: LibraryBackend, libraryId: ApiContext["libraryId"], libraryAccess: LibraryAccessPolicy, user: LibraryUser | null, uploadMaxBytes?: number, checkSortIndex: ReturnType<ApiContext["sortIndexCheck"]> | null = null, searchFields = false) {
   await readJson(req);
   try {
     const [app, library] = await Promise.all([
@@ -1736,7 +1782,8 @@ async function handleConnect(req: IncomingMessage, res: ServerResponse, session:
       // Nothing can be changed through this server, whatever the user's role (the standalone server).
       ...(session.write ? {} : { readOnly: true }),
       uploadMaxBytes,
-      ...(checkSortIndex ? { features: { sort: true }, ...sortIndexField(library?.path ? checkSortIndex(String(library.path)) : null) } : {}),
+      ...featuresField(Boolean(checkSortIndex), searchFields),
+      ...(checkSortIndex ? sortIndexField(library?.path ? checkSortIndex(String(library.path)) : null) : {}),
     });
   } catch (error) {
     sendJson(res, 502, { error: `Unable to connect to Eagle API: ${errorMessage(error)}` });
@@ -1759,6 +1806,18 @@ function sortIndexState(sortIndexes: SortIndexManager, libraryPath: string): Sor
   const index = sortIndexes.forLibrary(libraryPath);
   void index.whenReady(0);
   return describeSortIndex(index);
+}
+
+// What the viewer may offer: `sort` (Advanced Sort on) and `searchFields` ("Search in").
+function featuresField(sort: boolean, searchFields: boolean) {
+  const features = { ...(sort ? { sort: true } : {}), ...(searchFields ? { searchFields: true } : {}) };
+  return Object.keys(features).length ? { features } : {};
+}
+
+// The standalone backend always serves "Search in"; Eagle's (the plugin) only while the switch is on.
+// Read from the backend answering the request, so it follows a backend being replaced.
+function searchFieldsSupported(session: Pick<LibraryBackend, "kind">, pluginSearchIn: boolean) {
+  return session.kind === "fs" || pluginSearchIn;
 }
 
 function sortIndexField(state: SortIndexState | null) {
